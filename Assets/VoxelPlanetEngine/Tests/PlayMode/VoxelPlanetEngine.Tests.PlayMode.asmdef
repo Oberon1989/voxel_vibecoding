@@ -1,0 +1,24 @@
+{
+    "name": "VoxelPlanetEngine.Tests.PlayMode",
+    "rootNamespace": "VoxelPlanetEngine.Tests",
+    "references": [
+        "VoxelPlanetEngine",
+        "VoxelPlanetEngine.Examples",
+        "VoxelPlanetEngine.Tests.Shared",
+        "VoxelV2",
+        "UnityEngine.TestRunner"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

@@ -1,0 +1,19 @@
+{
+    "name": "VoxelPlanetEngine.Examples.Editor",
+    "rootNamespace": "VoxelPlanetEngine.EditorTools",
+    "references": [
+        "VoxelPlanetEngine",
+        "VoxelPlanetEngine.Examples"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

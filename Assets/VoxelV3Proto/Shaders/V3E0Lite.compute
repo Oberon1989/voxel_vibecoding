@@ -1,0 +1,780 @@
+// E0-Lite feasibility spike. Isolated, read-only certification experiment.
+// Supported subset only: affine plane, sphere, quadratic, product of two
+// affine fields, and min/max of two affine fields.
+//
+// Interval endpoints are float32. Every arithmetic result is expanded outward
+// by two float32 steps (four for division) and by the smallest positive normal
+// float to cover flush-to-zero subnormal behaviour. This is a conservative
+// float32 enclosure, not a proof for arbitrary fields or arbitrary GPU modes.
+
+#pragma kernel CSE0EvalBatch
+#pragma kernel CSE0GraphCertBatch
+
+struct E0Case
+{
+    int mode;
+    int axis;
+    int op;
+    int pad;
+    float4 a;
+    float4 b;
+    float4 c;
+    float4 d;
+    float4 blo;
+    float4 bhi;
+};
+
+StructuredBuffer<E0Case> E0Cases;
+RWStructuredBuffer<float> E0FloatOut;
+RWStructuredBuffer<uint> E0UintOut;
+int E0CaseCount;
+
+static const float E0_FLT_MIN = 1.17549435e-38;
+static const float E0_FLT_MAX = 3.402823466e38;
+
+#define E0_EVAL_OK 0u
+#define E0_EVAL_UNSUPPORTED 1u
+#define E0_EVAL_TIE 2u
+#define E0_EVAL_INVALID 4u
+#define E0_EVAL_NONFINITE 8u
+
+#define E0_STATUS_EVAL_ONLY 0u
+#define E0_STATUS_A_GRAPH 1u
+#define E0_STATUS_A_NO_ROOT 2u
+#define E0_STATUS_B_UNRESOLVED 3u
+#define E0_STATUS_U_UNSUPPORTED 4u
+
+#define E0_REASON_NONE 0u
+#define E0_REASON_UNSUPPORTED_MODE 1u
+#define E0_REASON_INVALID_INTERVAL 2u
+#define E0_REASON_NONFINITE 3u
+#define E0_REASON_NONSMOOTH_TIE 4u
+#define E0_REASON_DERIV_NOT_STRICT 5u
+#define E0_REASON_ENDPOINT_UNRESOLVED 6u
+#define E0_REASON_MIXED_ROOT_REGION 7u
+
+struct FI
+{
+    float lo;
+    float hi;
+};
+
+struct FV3
+{
+    FI x;
+    FI y;
+    FI z;
+};
+
+struct FM3
+{
+    FI xx;
+    FI xy;
+    FI xz;
+    FI yy;
+    FI yz;
+    FI zz;
+};
+
+struct E0Eval
+{
+    FI f;
+    FV3 g;
+    FM3 h;
+    uint flags;
+};
+
+float E0Inf() { return asfloat(0x7f800000u); }
+float E0NegInf() { return asfloat(0xff800000u); }
+
+FI E0Invalid()
+{
+    FI r;
+    r.lo = 1.0;
+    r.hi = -1.0;
+    return r;
+}
+
+bool E0Valid(FI a)
+{
+    return a.lo <= a.hi && a.lo == a.lo && a.hi == a.hi;
+}
+
+bool E0Finite(FI a)
+{
+    if (!E0Valid(a)) return false;
+    float inf = E0Inf();
+    return abs(a.lo) < inf && abs(a.hi) < inf;
+}
+
+float E0NextUp(float x)
+{
+    if (!(x == x)) return x;
+    float inf = E0Inf();
+    if (x == inf) return inf;
+    if (x == 0.0) return asfloat(1u);
+    uint u = asuint(x);
+    if ((u & 0x80000000u) == 0u) u += 1u;
+    else u -= 1u;
+    return asfloat(u);
+}
+
+float E0NextDown(float x)
+{
+    if (!(x == x)) return x;
+    float ninf = E0NegInf();
+    if (x == ninf) return ninf;
+    if (x == 0.0) return asfloat(0x80000001u);
+    uint u = asuint(x);
+    if ((u & 0x80000000u) == 0u) u -= 1u;
+    else u += 1u;
+    return asfloat(u);
+}
+
+FI FIMk(float lo, float hi)
+{
+    FI r;
+    r.lo = lo;
+    r.hi = hi;
+    if (!(lo == lo) || !(hi == hi) || lo > hi) return E0Invalid();
+    return r;
+}
+
+FI E0RoundOutN(float lo, float hi, int steps)
+{
+    if (!(lo == lo) || !(hi == hi)) return E0Invalid();
+    float inf = E0Inf();
+    if (lo == inf) lo = E0_FLT_MAX;
+    if (hi == -inf) hi = -E0_FLT_MAX;
+    for (int i = 0; i < steps; i++)
+    {
+        lo = E0NextDown(lo);
+        hi = E0NextUp(hi);
+    }
+    // Cover flush-to-zero subnormal results with a documented normal floor.
+    if (abs(lo) < E0_FLT_MIN) lo = (lo > 0.0) ? 0.0 : -E0_FLT_MIN;
+    if (abs(hi) < E0_FLT_MIN) hi = (hi < 0.0) ? 0.0 : E0_FLT_MIN;
+    if (lo > hi) return E0Invalid();
+    return FIMk(lo, hi);
+}
+
+FI E0RoundOut(float lo, float hi)
+{
+    return E0RoundOutN(lo, hi, 2);
+}
+
+FI FIConst(float c)
+{
+    if (!(c == c)) return E0Invalid();
+    if (c != 0.0 && abs(c) < E0_FLT_MIN)
+    {
+        if (c > 0.0) return FIMk(0.0, E0_FLT_MIN);
+        return FIMk(-E0_FLT_MIN, 0.0);
+    }
+    return FIMk(c, c);
+}
+
+FI FISanitize(float lo, float hi)
+{
+    if (!(lo == lo) || !(hi == hi) || lo > hi) return E0Invalid();
+    if (lo != 0.0 && abs(lo) < E0_FLT_MIN) lo = (lo > 0.0) ? 0.0 : -E0_FLT_MIN;
+    if (hi != 0.0 && abs(hi) < E0_FLT_MIN) hi = (hi < 0.0) ? 0.0 : E0_FLT_MIN;
+    return FIMk(lo, hi);
+}
+
+FI FIAdd(FI a, FI b)
+{
+    if (!E0Valid(a) || !E0Valid(b)) return E0Invalid();
+    return E0RoundOut(a.lo + b.lo, a.hi + b.hi);
+}
+
+FI FISub(FI a, FI b)
+{
+    if (!E0Valid(a) || !E0Valid(b)) return E0Invalid();
+    return E0RoundOut(a.lo - b.hi, a.hi - b.lo);
+}
+
+FI FIMul(FI a, FI b)
+{
+    if (!E0Valid(a) || !E0Valid(b)) return E0Invalid();
+    float p0 = a.lo * b.lo;
+    float p1 = a.lo * b.hi;
+    float p2 = a.hi * b.lo;
+    float p3 = a.hi * b.hi;
+    if (!(p0 == p0) || !(p1 == p1) || !(p2 == p2) || !(p3 == p3)) return E0Invalid();
+    float mn = min(min(p0, p1), min(p2, p3));
+    float mx = max(max(p0, p1), max(p2, p3));
+    return E0RoundOut(mn, mx);
+}
+
+FI FISquare(FI a)
+{
+    if (!E0Valid(a)) return E0Invalid();
+    float l2 = a.lo * a.lo;
+    float h2 = a.hi * a.hi;
+    if (!(l2 == l2) || !(h2 == h2)) return E0Invalid();
+    if (a.lo <= 0.0 && a.hi >= 0.0) return E0RoundOut(0.0, max(l2, h2));
+    return E0RoundOut(min(l2, h2), max(l2, h2));
+}
+
+FI FIDiv(FI a, FI b)
+{
+    if (!E0Valid(a) || !E0Valid(b)) return E0Invalid();
+    if (b.lo <= 0.0 && b.hi >= 0.0) return E0Invalid();
+    float q0 = a.lo / b.lo;
+    float q1 = a.lo / b.hi;
+    float q2 = a.hi / b.lo;
+    float q3 = a.hi / b.hi;
+    if (!(q0 == q0) || !(q1 == q1) || !(q2 == q2) || !(q3 == q3)) return E0Invalid();
+    float mn = min(min(q0, q1), min(q2, q3));
+    float mx = max(max(q0, q1), max(q2, q3));
+    return E0RoundOutN(mn, mx, 4);
+}
+
+FI FIMin(FI a, FI b)
+{
+    if (!E0Valid(a) || !E0Valid(b)) return E0Invalid();
+    return FIMk(min(a.lo, b.lo), min(a.hi, b.hi));
+}
+
+FI FIMax(FI a, FI b)
+{
+    if (!E0Valid(a) || !E0Valid(b)) return E0Invalid();
+    return FIMk(max(a.lo, b.lo), max(a.hi, b.hi));
+}
+
+FI FIMulC(FI a, float c)
+{
+    return FIMul(a, FIConst(c));
+}
+
+FI FIAdd3(FI a, FI b, FI c)
+{
+    return FIAdd(FIAdd(a, b), c);
+}
+
+FI FIAdd4(FI a, FI b, FI c, FI d)
+{
+    return FIAdd(FIAdd3(a, b, c), d);
+}
+
+FI FIAdd5(FI a, FI b, FI c, FI d, FI e)
+{
+    return FIAdd(FIAdd4(a, b, c, d), e);
+}
+
+FI FIAdd6(FI a, FI b, FI c, FI d, FI e, FI f)
+{
+    return FIAdd(FIAdd5(a, b, c, d, e), f);
+}
+
+FI FIAdd7(FI a, FI b, FI c, FI d, FI e, FI f, FI g)
+{
+    return FIAdd(FIAdd6(a, b, c, d, e, f), g);
+}
+
+FI FIAdd8(FI a, FI b, FI c, FI d, FI e, FI f, FI g, FI h)
+{
+    return FIAdd(FIAdd7(a, b, c, d, e, f, g), h);
+}
+
+FI FIAdd9(FI a, FI b, FI c, FI d, FI e, FI f, FI g, FI h, FI i)
+{
+    return FIAdd(FIAdd8(a, b, c, d, e, f, g, h), i);
+}
+
+FI FIAdd10(FI a, FI b, FI c, FI d, FI e, FI f, FI g, FI h, FI i, FI j)
+{
+    return FIAdd(FIAdd9(a, b, c, d, e, f, g, h, i), j);
+}
+
+FV3 FV3Zero()
+{
+    FV3 r;
+    r.x = FIMk(0.0, 0.0);
+    r.y = FIMk(0.0, 0.0);
+    r.z = FIMk(0.0, 0.0);
+    return r;
+}
+
+FM3 FM3Zero()
+{
+    FM3 r;
+    r.xx = FIMk(0.0, 0.0);
+    r.xy = FIMk(0.0, 0.0);
+    r.xz = FIMk(0.0, 0.0);
+    r.yy = FIMk(0.0, 0.0);
+    r.yz = FIMk(0.0, 0.0);
+    r.zz = FIMk(0.0, 0.0);
+    return r;
+}
+
+FI E0AffineValue(FI px, FI py, FI pz, float4 A, float4 B)
+{
+    FI dx = FISub(px, FIConst(A.x));
+    FI dy = FISub(py, FIConst(A.y));
+    FI dz = FISub(pz, FIConst(A.z));
+    FI nx = FIConst(B.x);
+    FI ny = FIConst(B.y);
+    FI nz = FIConst(B.z);
+    return FIAdd3(FIMul(dx, nx), FIMul(dy, ny), FIMul(dz, nz));
+}
+
+E0Eval E0EvalAffine(FI px, FI py, FI pz, float4 A, float4 B)
+{
+    E0Eval r;
+    r.f = E0AffineValue(px, py, pz, A, B);
+    r.g.x = FIConst(B.x);
+    r.g.y = FIConst(B.y);
+    r.g.z = FIConst(B.z);
+    r.h = FM3Zero();
+    r.flags = E0_EVAL_OK;
+    return r;
+}
+
+E0Eval E0EvalSphere(FI px, FI py, FI pz, float4 A)
+{
+    E0Eval r;
+    FI dx = FISub(px, FIConst(A.x));
+    FI dy = FISub(py, FIConst(A.y));
+    FI dz = FISub(pz, FIConst(A.z));
+    FI r2 = FISquare(FIConst(A.w));
+    r.f = FISub(FIAdd3(FISquare(dx), FISquare(dy), FISquare(dz)), r2);
+    r.g.x = FIMulC(dx, 2.0);
+    r.g.y = FIMulC(dy, 2.0);
+    r.g.z = FIMulC(dz, 2.0);
+    r.h = FM3Zero();
+    r.h.xx = FIConst(2.0);
+    r.h.yy = FIConst(2.0);
+    r.h.zz = FIConst(2.0);
+    r.flags = E0_EVAL_OK;
+    return r;
+}
+
+FI E0QuadValue(FI x, FI y, FI z, float4 A, float4 B, float4 C)
+{
+    FI qxx = FIConst(A.x);
+    FI qyy = FIConst(A.y);
+    FI qzz = FIConst(A.z);
+    FI qxy = FIConst(A.w);
+    FI qxz = FIConst(B.x);
+    FI qyz = FIConst(B.y);
+    FI lx = FIConst(B.z);
+    FI ly = FIConst(B.w);
+    FI lz = FIConst(C.x);
+    FI cc = FIConst(C.y);
+    FI xx = FISquare(x);
+    FI yy = FISquare(y);
+    FI zz = FISquare(z);
+    FI xy = FIMul(x, y);
+    FI xz = FIMul(x, z);
+    FI yz = FIMul(y, z);
+    return FIAdd10(
+        FIMul(qxx, xx), FIMul(qyy, yy), FIMul(qzz, zz),
+        FIMul(qxy, xy), FIMul(qxz, xz), FIMul(qyz, yz),
+        FIMul(lx, x), FIMul(ly, y), FIMul(lz, z), cc);
+}
+
+FV3 E0QuadGrad(FI x, FI y, FI z, float4 A, float4 B, float4 C)
+{
+    FI qxx = FIConst(A.x);
+    FI qyy = FIConst(A.y);
+    FI qzz = FIConst(A.z);
+    FI qxy = FIConst(A.w);
+    FI qxz = FIConst(B.x);
+    FI qyz = FIConst(B.y);
+    FI lx = FIConst(B.z);
+    FI ly = FIConst(B.w);
+    FI lz = FIConst(C.x);
+    FV3 g;
+    g.x = FIAdd4(FIMulC(FIMul(qxx, x), 2.0), FIMul(qxy, y), FIMul(qxz, z), lx);
+    g.y = FIAdd4(FIMul(qxy, x), FIMulC(FIMul(qyy, y), 2.0), FIMul(qyz, z), ly);
+    g.z = FIAdd4(FIMul(qxz, x), FIMul(qyz, y), FIMulC(FIMul(qzz, z), 2.0), lz);
+    return g;
+}
+
+FM3 E0QuadHess(float4 A, float4 B)
+{
+    FM3 h;
+    h.xx = FIMulC(FIConst(A.x), 2.0);
+    h.yy = FIMulC(FIConst(A.y), 2.0);
+    h.zz = FIMulC(FIConst(A.z), 2.0);
+    h.xy = FIConst(A.w);
+    h.xz = FIConst(B.x);
+    h.yz = FIConst(B.y);
+    return h;
+}
+
+E0Eval E0EvalQuadratic(FI px, FI py, FI pz, float4 A, float4 B, float4 C, float3 blo, float3 bhi)
+{
+    E0Eval r;
+    float mx = 0.5 * blo.x + 0.5 * bhi.x;
+    float my = 0.5 * blo.y + 0.5 * bhi.y;
+    float mz = 0.5 * blo.z + 0.5 * bhi.z;
+    FI cx = FIConst(mx);
+    FI cy = FIConst(my);
+    FI cz = FIConst(mz);
+    FI fm = E0QuadValue(cx, cy, cz, A, B, C);
+    FV3 gm = E0QuadGrad(cx, cy, cz, A, B, C);
+    FM3 H = E0QuadHess(A, B);
+    FI dx = FISub(px, cx);
+    FI dy = FISub(py, cy);
+    FI dz = FISub(pz, cz);
+    FI dxx = FISquare(dx);
+    FI dyy = FISquare(dy);
+    FI dzz = FISquare(dz);
+    FI dxy = FIMul(dx, dy);
+    FI dxz = FIMul(dx, dz);
+    FI dyz = FIMul(dy, dz);
+    FI quad = FIAdd6(
+        FIMul(H.xx, dxx), FIMul(H.yy, dyy), FIMul(H.zz, dzz),
+        FIMulC(FIMul(H.xy, dxy), 2.0),
+        FIMulC(FIMul(H.xz, dxz), 2.0),
+        FIMulC(FIMul(H.yz, dyz), 2.0));
+    r.f = FIAdd5(fm, FIMul(gm.x, dx), FIMul(gm.y, dy), FIMul(gm.z, dz), FIMulC(quad, 0.5));
+    r.g.x = FIAdd4(gm.x, FIMul(H.xx, dx), FIMul(H.xy, dy), FIMul(H.xz, dz));
+    r.g.y = FIAdd4(gm.y, FIMul(H.xy, dx), FIMul(H.yy, dy), FIMul(H.yz, dz));
+    r.g.z = FIAdd4(gm.z, FIMul(H.xz, dx), FIMul(H.yz, dy), FIMul(H.zz, dz));
+    r.h = H;
+    r.flags = E0_EVAL_OK;
+    return r;
+}
+
+E0Eval E0EvalProduct(FI px, FI py, FI pz, float4 A, float4 B, float4 C, float4 D)
+{
+    E0Eval r;
+    FI l1 = E0AffineValue(px, py, pz, A, B);
+    FI l2 = E0AffineValue(px, py, pz, C, D);
+    r.f = FIMul(l1, l2);
+    FI n1x = FIConst(B.x), n1y = FIConst(B.y), n1z = FIConst(B.z);
+    FI n2x = FIConst(D.x), n2y = FIConst(D.y), n2z = FIConst(D.z);
+    r.g.x = FIAdd(FIMul(l2, n1x), FIMul(l1, n2x));
+    r.g.y = FIAdd(FIMul(l2, n1y), FIMul(l1, n2y));
+    r.g.z = FIAdd(FIMul(l2, n1z), FIMul(l1, n2z));
+    r.h.xx = FIMulC(FIMul(n1x, n2x), 2.0);
+    r.h.yy = FIMulC(FIMul(n1y, n2y), 2.0);
+    r.h.zz = FIMulC(FIMul(n1z, n2z), 2.0);
+    r.h.xy = FIAdd(FIMul(n1x, n2y), FIMul(n2x, n1y));
+    r.h.xz = FIAdd(FIMul(n1x, n2z), FIMul(n2x, n1z));
+    r.h.yz = FIAdd(FIMul(n1y, n2z), FIMul(n2y, n1z));
+    r.flags = E0_EVAL_OK;
+    return r;
+}
+
+E0Eval E0EvalMinMax(FI px, FI py, FI pz, float4 A, float4 B, float4 C, float4 D, int op)
+{
+    E0Eval e1 = E0EvalAffine(px, py, pz, A, B);
+    E0Eval e2 = E0EvalAffine(px, py, pz, C, D);
+    E0Eval r;
+    r.flags = E0_EVAL_OK;
+    r.g = FV3Zero();
+    r.h = FM3Zero();
+    if (op == 0)
+    {
+        r.f = FIMin(e1.f, e2.f);
+        if (e1.f.hi < e2.f.lo)
+        {
+            r.g = e1.g;
+            r.h = e1.h;
+        }
+        else if (e2.f.hi < e1.f.lo)
+        {
+            r.g = e2.g;
+            r.h = e2.h;
+        }
+        else
+        {
+            r.flags |= E0_EVAL_TIE;
+        }
+    }
+    else
+    {
+        r.f = FIMax(e1.f, e2.f);
+        if (e1.f.lo > e2.f.hi)
+        {
+            r.g = e1.g;
+            r.h = e1.h;
+        }
+        else if (e2.f.lo > e1.f.hi)
+        {
+            r.g = e2.g;
+            r.h = e2.h;
+        }
+        else
+        {
+            r.flags |= E0_EVAL_TIE;
+        }
+    }
+    return r;
+}
+
+E0Eval E0EvalField(int mode, float4 A, float4 B, float4 C, float4 D, int op, float3 blo, float3 bhi)
+{
+    FI px = FISanitize(blo.x, bhi.x);
+    FI py = FISanitize(blo.y, bhi.y);
+    FI pz = FISanitize(blo.z, bhi.z);
+    E0Eval r;
+    if (mode == 0)
+    {
+        r = E0EvalAffine(px, py, pz, A, B);
+    }
+    else if (mode == 1)
+    {
+        r = E0EvalSphere(px, py, pz, A);
+    }
+    else if (mode == 2)
+    {
+        r = E0EvalQuadratic(px, py, pz, A, B, C, blo, bhi);
+    }
+    else if (mode == 3)
+    {
+        r = E0EvalProduct(px, py, pz, A, B, C, D);
+    }
+    else if (mode == 4)
+    {
+        r = E0EvalMinMax(px, py, pz, A, B, C, D, op);
+    }
+    else
+    {
+        r.f = E0Invalid();
+        r.g = FV3Zero();
+        r.h = FM3Zero();
+        r.flags = E0_EVAL_UNSUPPORTED;
+        return r;
+    }
+
+    if (!E0Valid(r.f) || !E0Valid(r.g.x) || !E0Valid(r.g.y) || !E0Valid(r.g.z) ||
+        !E0Valid(r.h.xx) || !E0Valid(r.h.xy) || !E0Valid(r.h.xz) ||
+        !E0Valid(r.h.yy) || !E0Valid(r.h.yz) || !E0Valid(r.h.zz))
+    {
+        r.flags |= E0_EVAL_INVALID;
+    }
+    if (!E0Finite(r.f) || !E0Finite(r.g.x) || !E0Finite(r.g.y) || !E0Finite(r.g.z) ||
+        !E0Finite(r.h.xx) || !E0Finite(r.h.xy) || !E0Finite(r.h.xz) ||
+        !E0Finite(r.h.yy) || !E0Finite(r.h.yz) || !E0Finite(r.h.zz))
+    {
+        r.flags |= E0_EVAL_NONFINITE;
+    }
+    return r;
+}
+
+void E0WriteResult(uint id, E0Eval ev, FI deriv, uint status, uint reason,
+                   uint subOne, uint subNone, uint subUnres, int axis, int mode)
+{
+    uint fb = id * 64u;
+    for (uint i = 0u; i < 64u; i++) E0FloatOut[fb + i] = 0.0;
+    E0FloatOut[fb + 0u] = ev.f.lo;
+    E0FloatOut[fb + 1u] = ev.f.hi;
+    E0FloatOut[fb + 2u] = ev.g.x.lo;
+    E0FloatOut[fb + 3u] = ev.g.x.hi;
+    E0FloatOut[fb + 4u] = ev.g.y.lo;
+    E0FloatOut[fb + 5u] = ev.g.y.hi;
+    E0FloatOut[fb + 6u] = ev.g.z.lo;
+    E0FloatOut[fb + 7u] = ev.g.z.hi;
+    E0FloatOut[fb + 8u] = ev.h.xx.lo;
+    E0FloatOut[fb + 9u] = ev.h.xx.hi;
+    E0FloatOut[fb + 10u] = ev.h.xy.lo;
+    E0FloatOut[fb + 11u] = ev.h.xy.hi;
+    E0FloatOut[fb + 12u] = ev.h.xz.lo;
+    E0FloatOut[fb + 13u] = ev.h.xz.hi;
+    E0FloatOut[fb + 14u] = ev.h.yy.lo;
+    E0FloatOut[fb + 15u] = ev.h.yy.hi;
+    E0FloatOut[fb + 16u] = ev.h.yz.lo;
+    E0FloatOut[fb + 17u] = ev.h.yz.hi;
+    E0FloatOut[fb + 18u] = ev.h.zz.lo;
+    E0FloatOut[fb + 19u] = ev.h.zz.hi;
+    E0FloatOut[fb + 20u] = deriv.lo;
+    E0FloatOut[fb + 21u] = deriv.hi;
+    E0FloatOut[fb + 22u] = ev.f.hi - ev.f.lo;
+    E0FloatOut[fb + 23u] = 0.0;
+
+    uint ub = id * 8u;
+    for (uint j = 0u; j < 8u; j++) E0UintOut[ub + j] = 0u;
+    E0UintOut[ub + 0u] = ev.flags;
+    E0UintOut[ub + 1u] = status;
+    E0UintOut[ub + 2u] = reason;
+    E0UintOut[ub + 3u] = subOne;
+    E0UintOut[ub + 4u] = subNone;
+    E0UintOut[ub + 5u] = subUnres;
+    E0UintOut[ub + 6u] = uint(axis);
+    E0UintOut[ub + 7u] = uint(mode);
+}
+
+[numthreads(64, 1, 1)]
+void CSE0EvalBatch(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(E0CaseCount)) return;
+    E0Case c = E0Cases[id];
+    E0Eval ev = E0EvalField(c.mode, c.a, c.b, c.c, c.d, c.op, c.blo.xyz, c.bhi.xyz);
+    FI deriv = E0Invalid();
+    E0WriteResult(id, ev, deriv, E0_STATUS_EVAL_ONLY, E0_REASON_NONE, 0u, 0u, 0u, c.axis, c.mode);
+}
+
+FI E0ValueOnly(int mode, float4 A, float4 B, float4 C, float4 D, float3 blo, float3 bhi)
+{
+    FI px = FISanitize(blo.x, bhi.x);
+    FI py = FISanitize(blo.y, bhi.y);
+    FI pz = FISanitize(blo.z, bhi.z);
+    if (mode == 0) return E0AffineValue(px, py, pz, A, B);
+    if (mode == 1)
+    {
+        FI dx = FISub(px, FIConst(A.x));
+        FI dy = FISub(py, FIConst(A.y));
+        FI dz = FISub(pz, FIConst(A.z));
+        return FISub(FIAdd3(FISquare(dx), FISquare(dy), FISquare(dz)), FISquare(FIConst(A.w)));
+    }
+    if (mode == 2) return E0QuadValue(px, py, pz, A, B, C);
+    if (mode == 3) return FIMul(E0AffineValue(px, py, pz, A, B), E0AffineValue(px, py, pz, C, D));
+    return E0Invalid();
+}
+
+FI E0DerivOnly(int mode, int axis, float4 A, float4 B, float4 C, float4 D, float3 blo, float3 bhi)
+{
+    FI px = FISanitize(blo.x, bhi.x);
+    FI py = FISanitize(blo.y, bhi.y);
+    FI pz = FISanitize(blo.z, bhi.z);
+    if (mode == 0)
+    {
+        if (axis == 0) return FIConst(B.x);
+        if (axis == 1) return FIConst(B.y);
+        return FIConst(B.z);
+    }
+    if (mode == 1)
+    {
+        FI d;
+        if (axis == 0) d = FISub(px, FIConst(A.x));
+        else if (axis == 1) d = FISub(py, FIConst(A.y));
+        else d = FISub(pz, FIConst(A.z));
+        return FIMulC(d, 2.0);
+    }
+    if (mode == 2)
+    {
+        FV3 g = E0QuadGrad(px, py, pz, A, B, C);
+        if (axis == 0) return g.x;
+        if (axis == 1) return g.y;
+        return g.z;
+    }
+    if (mode == 3)
+    {
+        FI l1 = E0AffineValue(px, py, pz, A, B);
+        FI l2 = E0AffineValue(px, py, pz, C, D);
+        FI n1, n2;
+        if (axis == 0) { n1 = FIConst(B.x); n2 = FIConst(D.x); }
+        else if (axis == 1) { n1 = FIConst(B.y); n2 = FIConst(D.y); }
+        else { n1 = FIConst(B.z); n2 = FIConst(D.z); }
+        return FIAdd(FIMul(l2, n1), FIMul(l1, n2));
+    }
+    return E0Invalid();
+}
+
+[numthreads(64, 1, 1)]
+void CSE0GraphCertBatch(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(E0CaseCount)) return;
+    E0Case c = E0Cases[id];
+    float3 blo = c.blo.xyz;
+    float3 bhi = c.bhi.xyz;
+    int axis = c.axis;
+    E0Eval ev;
+    ev.f = E0Invalid();
+    ev.g = FV3Zero();
+    ev.h = FM3Zero();
+    ev.flags = E0_EVAL_OK;
+    FI deriv = E0Invalid();
+    uint status = E0_STATUS_B_UNRESOLVED;
+    uint reason = E0_REASON_NONE;
+    uint one = 0u, none = 0u, unres = 0u;
+
+    if (c.mode < 0 || c.mode > 4)
+    {
+        status = E0_STATUS_U_UNSUPPORTED;
+        reason = E0_REASON_UNSUPPORTED_MODE;
+    }
+    else if (c.mode == 4)
+    {
+        FI f1 = E0AffineValue(FISanitize(blo.x, bhi.x), FISanitize(blo.y, bhi.y), FISanitize(blo.z, bhi.z), c.a, c.b);
+        FI f2 = E0AffineValue(FISanitize(blo.x, bhi.x), FISanitize(blo.y, bhi.y), FISanitize(blo.z, bhi.z), c.c, c.d);
+        if (c.op == 0) ev.f = FIMin(f1, f2);
+        else ev.f = FIMax(f1, f2);
+        status = E0_STATUS_B_UNRESOLVED;
+        reason = E0_REASON_NONSMOOTH_TIE;
+    }
+    else
+    {
+        ev.f = E0ValueOnly(c.mode, c.a, c.b, c.c, c.d, blo, bhi);
+        deriv = E0DerivOnly(c.mode, axis, c.a, c.b, c.c, c.d, blo, bhi);
+        if (!E0Valid(ev.f) || !E0Valid(deriv))
+        {
+            reason = E0_REASON_INVALID_INTERVAL;
+        }
+        else if (!E0Finite(ev.f) || !E0Finite(deriv))
+        {
+            reason = E0_REASON_NONFINITE;
+        }
+        else if (ev.f.hi < 0.0 || ev.f.lo > 0.0)
+        {
+            // Scalar exclusion is sound without a derivative certificate.
+            status = E0_STATUS_A_NO_ROOT;
+        }
+        else if (!(deriv.lo > 0.0 || deriv.hi < 0.0))
+        {
+            reason = E0_REASON_DERIV_NOT_STRICT;
+        }
+        else
+        {
+            float3 l0, h0, l1, h1;
+            if (axis == 0)
+            {
+                l0 = float3(blo.x, blo.y, blo.z); h0 = float3(blo.x, bhi.y, bhi.z);
+                l1 = float3(bhi.x, blo.y, blo.z); h1 = float3(bhi.x, bhi.y, bhi.z);
+            }
+            else if (axis == 1)
+            {
+                l0 = float3(blo.x, blo.y, blo.z); h0 = float3(bhi.x, blo.y, bhi.z);
+                l1 = float3(blo.x, bhi.y, blo.z); h1 = float3(bhi.x, bhi.y, bhi.z);
+            }
+            else
+            {
+                l0 = float3(blo.x, blo.y, blo.z); h0 = float3(bhi.x, bhi.y, bhi.z); h1 = float3(bhi.x, bhi.y, bhi.z);
+            }
+            if (axis == 2)
+            {
+                l0 = float3(blo.x, blo.y, blo.z); h0 = float3(bhi.x, bhi.y, blo.z);
+                l1 = float3(blo.x, blo.y, bhi.z); h1 = float3(bhi.x, bhi.y, bhi.z);
+            }
+            FI fl = E0ValueOnly(c.mode, c.a, c.b, c.c, c.d, l0, h0);
+            FI fu = E0ValueOnly(c.mode, c.a, c.b, c.c, c.d, l1, h1);
+            if (!E0Valid(fl) || !E0Valid(fu))
+            {
+                reason = E0_REASON_INVALID_INTERVAL;
+            }
+            else if (!E0Finite(fl) || !E0Finite(fu))
+            {
+                reason = E0_REASON_NONFINITE;
+            }
+            else
+            {
+                bool lNeg = fl.hi < 0.0;
+                bool lPos = fl.lo > 0.0;
+                bool uNeg = fu.hi < 0.0;
+                bool uPos = fu.lo > 0.0;
+                if ((lNeg && uPos) || (lPos && uNeg))
+                {
+                    one = 1u;
+                    status = E0_STATUS_A_GRAPH;
+                }
+                else if ((lNeg && uNeg) || (lPos && uPos))
+                {
+                    none = 1u;
+                    status = E0_STATUS_A_NO_ROOT;
+                }
+                else
+                {
+                    unres = 1u;
+                    reason = E0_REASON_ENDPOINT_UNRESOLVED;
+                }
+            }
+        }
+    }
+    E0WriteResult(id, ev, deriv, status, reason, one, none, unres, axis, c.mode);
+}

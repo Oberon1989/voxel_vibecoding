@@ -1,0 +1,638 @@
+#pragma kernel CSValidateQuadrants
+
+// Stage 0C diagnostic: exhaustive canonical-segment sweep over every active
+// leaf edge, with incomplete-ring classification, independent domain-bound
+// test, and sign-change sampling. Read only: no production buffer is written.
+//
+// The quadrant cell is found by direction, not by distance: start at half a
+// segment stride and halve the offset until the found cell touches the
+// segment.
+//
+// Coordinates: a canonical segment of stride s runs from start to
+// start + s * axis. World position = canonical * BASE_LATTICE_SIZE, which is
+// the same mapping GetLeafOrigin/GetLeafStep use in production.
+//
+// Doubled coordinates (p2 = 2 * canonical) keep half-stride points exact.
+
+#include "VoxelDensityTypes.hlsl"
+#include "VoxelDensityMath.hlsl"
+#include "VoxelDensityDensity.hlsl"
+#include "VoxelOctree.hlsl"
+
+
+RWStructuredBuffer<uint> QuadrantAuditBuffer;
+RWStructuredBuffer<uint> QuadrantRecordBuffer;
+RWStructuredBuffer<uint> QuadrantTraceBuffer;
+
+
+// ------------------------------------------------------------
+// Counters, one word each, in QuadrantAuditBuffer
+// ------------------------------------------------------------
+
+#define QA_LEAVES             0   // active leaves visited
+#define QA_SEGMENTS           1   // canonical segments swept
+#define QA_PROBES             2   // quadrant probes attempted
+#define QA_NOLEAF             3   // probe ended with no leaf (relation none)
+#define QA_FACE               4   // relation face  (incident)
+#define QA_EDGE               5   // relation edge  (incident)
+#define QA_INTERIOR           6   // relation interior (not incident)
+#define QA_OUTSIDE            7   // relation outside cell (not incident)
+#define QA_NOOVERLAP          8   // no overlap along the segment axis
+#define QA_INCIDENT           9   // incident probes total
+#define QA_RING0             10
+#define QA_RING1             11
+#define QA_RING2             12
+#define QA_RING3             13
+#define QA_RING4             14
+#define QA_MIXEDLOD          15   // quadrant leaf lod differs from segment leaf
+#define QA_RETRIED           16   // probes that needed a retry
+#define QA_OUT_OF_BOUNDS     17   // outside probes: quadrant outside domain box
+#define QA_INSIDE_NOLEAF     18   // outside probes: inside box, no leaf found
+#define QA_INSIDE_PERPOUT    19   // outside probes: inside box, cell fails incidence
+#define QA_INSIDE_MINOFFSET  20   // outside probes: retry reached minimum offset
+#define QA_INSIDE_NOOVERLAP  21   // outside probes: inside box, no axial overlap
+#define QA_INC_DOMAIN        22   // incomplete rings: domain boundary
+#define QA_INC_INTERNAL      23   // incomplete rings: internal
+#define QA_INC_UNSUPPORTED   24   // incomplete rings: undecidable
+#define QA_INC_REPEATED      25   // ring < 4 because cells repeat
+#define QA_SIGN_RING1        26
+#define QA_SIGN_RING2        27
+#define QA_SIGN_RING3        28
+#define QA_SIGN_RING4        29
+#define QA_NOSIGN            30
+#define QA_SIGN_INC_INTERNAL 31   // sign-changing segment with internal incomplete ring
+#define QA_SIGN_INC_DOMAIN   32   // sign-changing segment with domain incomplete ring
+#define QA_RECORDS           33
+#define QA_RECORD_OVERFLOW   34
+#define QA_TRACES            35
+#define QA_TRACE_OVERFLOW    36
+#define QA_NONFINITE         37
+#define QA_PROBE_SIDE_BAD    38   // probe point did not stay in its quadrant
+#define QA_FAIL_MINOFFSET_C  39   // unresolved slots that hit the minimum offset
+
+// Ring class x sign matrix: 40 + (ring-1)*8 + class*2 + sign
+// class: 0 repeated, 1 domain, 2 internal, 3 unsupported
+#define QA_MATRIX            40
+
+#define QA_COUNTERS          64
+
+
+// ------------------------------------------------------------
+// Record layout, 4 words per segment
+// ------------------------------------------------------------
+
+#define QA_REC_W             4
+#define QA_MAX_RECORDS   1048576u
+
+// meta: bits 0-1 axis, 2-6 lod, 7-9 ring size, 10-12 class,
+//       bit 13 sign change, 14-17 outside mask, 18-22 fail reason mask
+#define QA_REC_META_AXIS(m)      ((m) & 3u)
+#define QA_REC_META_LOD(m)       (((m) >> 2u) & 31u)
+#define QA_REC_META_RING(m)      (((m) >> 7u) & 7u)
+#define QA_REC_META_CLASS(m)     (((m) >> 10u) & 7u)
+#define QA_REC_META_SIGN(m)      (((m) >> 13u) & 1u)
+#define QA_REC_META_OUTSIDE(m)   (((m) >> 14u) & 15u)
+#define QA_REC_META_FAIL(m)      (((m) >> 18u) & 31u)
+
+
+// ------------------------------------------------------------
+// Trace layout, 16 words per incomplete ring
+//   0-2 start, 3 meta, 4 sign bits, 5-8 leaf index, 9-12 cell word
+//   meta: axis | lod<<2 | ring<<7 | class<<10 | sign<<13 | outside<<14
+//   cell word: cell.x | cell.y<<8 | cell.z<<16 | lod<<24 | reason<<29
+// ------------------------------------------------------------
+
+#define QA_TRACE_W          16
+#define QA_MAX_TRACES    32768u
+
+
+#define QA_REL_NONE      0u
+#define QA_REL_FACE      1u
+#define QA_REL_EDGE      2u
+#define QA_REL_INTERIOR  3u
+#define QA_REL_OUTSIDE   4u
+
+#define QA_CLASS_COMPLETE     0u   // four distinct incident cells
+#define QA_CLASS_REPEATED     1u   // fewer than four cells, all slots resolved
+#define QA_CLASS_DOMAIN       2u   // unresolved slot outside the domain box
+#define QA_CLASS_INTERNAL     3u   // unresolved slot inside the domain
+#define QA_CLASS_UNSUPPORTED  4u   // unresolved slot, cause not decidable
+
+#define QA_FAIL_NONE       0u   // slot resolved
+#define QA_FAIL_NOLEAF     1u   // descent found no active leaf
+#define QA_FAIL_PERPOUT    2u   // cell found but does not cover the segment
+#define QA_FAIL_NOOVERLAP  3u   // cell found but does not span the segment axis
+#define QA_FAIL_MINOFFSET  4u   // retry reached the minimum offset
+
+
+int QuadAuditFindLeaf(int3 p2)
+{
+    VoxelOctreeNode rootNode = OctreeNodeReadBuffer[0];
+    int rootSpan2 = 2 * BalanceGetNodeCanonicalSpan(rootNode);
+    int3 rootMin2 = 2 * rootNode.canonicalOrigin;
+
+    if (p2.x < rootMin2.x || p2.x >= rootMin2.x + rootSpan2 ||
+        p2.y < rootMin2.y || p2.y >= rootMin2.y + rootSpan2 ||
+        p2.z < rootMin2.z || p2.z >= rootMin2.z + rootSpan2)
+    {
+        return -1;
+    }
+
+    int nodeIndex = 0;
+
+    for (int depth = 0; depth < 32; depth++)
+    {
+        if (nodeIndex < 0 || nodeIndex >= MaxOctreeNodes)
+            return -1;
+
+        VoxelOctreeNode node = OctreeNodeReadBuffer[nodeIndex];
+
+        if (node.state == OCTREE_NODE_LEAF)
+            return nodeIndex;
+
+        if (node.state != OCTREE_NODE_INTERNAL || node.firstChildIndex < 0)
+            return -1;
+
+        int span2 = 2 * BalanceGetNodeCanonicalSpan(node);
+        int half2 = span2 >> 1;
+        int3 local = p2 - 2 * node.canonicalOrigin;
+
+        uint child = 0u;
+        if (local.x >= half2) child |= 1u;
+        if (local.y >= half2) child |= 2u;
+        if (local.z >= half2) child |= 4u;
+
+        nodeIndex = node.firstChildIndex + (int) child;
+    }
+
+    return -1;
+}
+
+
+int3 QuadAuditAxis(int axis, int value)
+{
+    if (axis == 0) return int3(value, 0, 0);
+    if (axis == 1) return int3(0, value, 0);
+    return int3(0, 0, value);
+}
+
+
+int3 QuadAuditAdd(int3 v, int axis, int value)
+{
+    if (axis == 0) return int3(v.x + value, v.y, v.z);
+    if (axis == 1) return int3(v.x, v.y + value, v.z);
+    return int3(v.x, v.y, v.z + value);
+}
+
+
+int QuadAuditGet(int3 v, int axis)
+{
+    if (axis == 0) return v.x;
+    if (axis == 1) return v.y;
+    return v.z;
+}
+
+
+// 0 = at min boundary, 1 = at max boundary, 2 = strictly inside, 3 = outside
+int QuadAuditSide(int value, int cellMin, int cellMax)
+{
+    if (value < cellMin || value > cellMax) return 3;
+    if (value == cellMin) return 0;
+    if (value == cellMax) return 1;
+    return 2;
+}
+
+
+[numthreads(64, 1, 1)]
+void CSValidateQuadrants(uint3 id : SV_DispatchThreadID)
+{
+    uint leafSlot = id.x;
+    uint activeCount = min(ActiveLeafCountReadBuffer[0], (uint) MaxActiveLeaves);
+
+    if (leafSlot >= activeCount)
+        return;
+
+    VoxelActiveLeaf leaf = ActiveLeafReadBuffer[leafSlot];
+    int stride = 1 << clamp((int) leaf.lod, 0, 20);
+    int3 origin = leaf.canonicalOrigin;
+
+    // Active-domain bounds: the root node box. Read from the root node, not
+    // inferred from a leaf lookup.
+    VoxelOctreeNode rootNode = OctreeNodeReadBuffer[0];
+    int3 domMin = rootNode.canonicalOrigin;
+    int domSpan = BalanceGetNodeCanonicalSpan(rootNode);
+    int3 domMax = domMin + domSpan;
+
+    InterlockedAdd(QuadrantAuditBuffer[QA_LEAVES], 1u);
+
+    // Sweep scope: the twelve cube edges of the leaf, at cell resolution.
+    // Perpendicular coordinates are the two face planes of the leaf
+    // (0 and CellCount * stride), so every cube edge is swept once by each
+    // leaf that owns it.
+    for (int axis = 0; axis < 3; axis++)
+    {
+        int a1 = (axis + 1) % 3;
+        int a2 = (axis + 2) % 3;
+
+        for (int c1 = 0; c1 < 2; c1++)
+        {
+            for (int c2 = 0; c2 < 2; c2++)
+            {
+                for (int t = 0; t < CellCount; t++)
+                {
+                    int3 start = origin;
+                    start = QuadAuditAdd(start, axis, t * stride);
+                    start = QuadAuditAdd(start, a1, c1 * CellCount * stride);
+                    start = QuadAuditAdd(start, a2, c2 * CellCount * stride);
+
+                    int3 mid2 = 2 * start + QuadAuditAxis(axis, stride);
+                    int halfOff = max(2, stride);
+
+                    InterlockedAdd(QuadrantAuditBuffer[QA_SEGMENTS], 1u);
+
+                    int3 cellLeaf[4];
+                    int3 cellCoord[4];
+                    uint cellRel[4];
+                    uint cellFail[4];
+                    uint outsideMask = 0u;
+                    uint failMask = 0u;
+                    int perpSideBad = 0;
+
+                    for (uint q = 0u; q < 4u; q++)
+                    {
+                        int s1 = (q & 1u) == 0u ? -1 : 1;
+                        int s2 = (q & 2u) == 0u ? -1 : 1;
+
+                        cellLeaf[q] = int3(-1, -1, -1);
+                        cellCoord[q] = int3(-1, -1, -1);
+                        cellRel[q] = QA_REL_NONE;
+                        cellFail[q] = QA_FAIL_NONE;
+
+                        // Required quadrant direction, half a stride away.
+                        int3 dirPoint2 = mid2
+                            + QuadAuditAxis(a1, s1 * halfOff)
+                            + QuadAuditAxis(a2, s2 * halfOff);
+
+                        int3 dirCanon = int3(
+                            dirPoint2.x >> 1,
+                            dirPoint2.y >> 1,
+                            dirPoint2.z >> 1);
+
+                        if (dirCanon.x < domMin.x || dirCanon.x > domMax.x ||
+                            dirCanon.y < domMin.y || dirCanon.y > domMax.y ||
+                            dirCanon.z < domMin.z || dirCanon.z > domMax.z)
+                        {
+                            outsideMask |= 1u << q;
+                        }
+
+                        InterlockedAdd(QuadrantAuditBuffer[QA_PROBES], 1u);
+
+                        int off = halfOff;
+                        int nodeIndex = -1;
+                        int3 cell = int3(-1, -1, -1);
+                        uint relation = QA_REL_NONE;
+                        int side1 = 0;
+                        int side2 = 0;
+                        bool overlap = false;
+                        uint attempts = 0u;
+
+                        for (uint attempt = 0u; attempt < 24u; attempt++)
+                        {
+                            attempts = attempt;
+
+                            int3 p2 = mid2
+                                + QuadAuditAxis(a1, s1 * off)
+                                + QuadAuditAxis(a2, s2 * off);
+
+                            // The probe must stay strictly on its own side of
+                            // the segment, so rounding cannot move it onto the
+                            // segment or into another quadrant.
+                            int d1p = QuadAuditGet(p2, a1) - QuadAuditGet(mid2, a1);
+                            int d2p = QuadAuditGet(p2, a2) - QuadAuditGet(mid2, a2);
+
+                            if (d1p * s1 <= 0 || d2p * s2 <= 0)
+                                perpSideBad++;
+
+                            nodeIndex = QuadAuditFindLeaf(p2);
+
+                            if (nodeIndex < 0)
+                            {
+                                relation = QA_REL_NONE;
+                                break;
+                            }
+
+                            VoxelOctreeNode node = OctreeNodeReadBuffer[nodeIndex];
+                            int leafStride = 1 << clamp((int) node.lod, 0, 20);
+                            int3 local2 = p2 - 2 * node.canonicalOrigin;
+
+                            cell.x = clamp(local2.x / (2 * leafStride), 0, CellCount - 1);
+                            cell.y = clamp(local2.y / (2 * leafStride), 0, CellCount - 1);
+                            cell.z = clamp(local2.z / (2 * leafStride), 0, CellCount - 1);
+
+                            int3 cellMin = node.canonicalOrigin + cell * leafStride;
+                            int3 cellMax = cellMin + int3(leafStride, leafStride, leafStride);
+
+                            side1 = QuadAuditSide(QuadAuditGet(start, a1),
+                                QuadAuditGet(cellMin, a1), QuadAuditGet(cellMax, a1));
+                            side2 = QuadAuditSide(QuadAuditGet(start, a2),
+                                QuadAuditGet(cellMin, a2), QuadAuditGet(cellMax, a2));
+
+                            int segEnd = QuadAuditGet(start, axis) + stride;
+                            overlap =
+                                QuadAuditGet(cellMin, axis) <= segEnd &&
+                                QuadAuditGet(cellMax, axis) >= QuadAuditGet(start, axis);
+
+                            if (!overlap)
+                                relation = QA_REL_NONE;
+                            else if (side1 == 3 || side2 == 3)
+                                relation = QA_REL_OUTSIDE;
+                            else if (side1 == 2 && side2 == 2)
+                                relation = QA_REL_INTERIOR;
+                            else if (side1 == 2 || side2 == 2)
+                                relation = QA_REL_FACE;
+                            else
+                                relation = QA_REL_EDGE;
+
+                            if (relation == QA_REL_FACE || relation == QA_REL_EDGE)
+                                break;
+
+                            if (off <= 2)
+                                break;
+
+                            off = max(2, off >> 1);
+                        }
+
+                        if (attempts > 0u)
+                            InterlockedAdd(QuadrantAuditBuffer[QA_RETRIED], 1u);
+
+                        if (relation == QA_REL_FACE) InterlockedAdd(QuadrantAuditBuffer[QA_FACE], 1u);
+                        if (relation == QA_REL_EDGE) InterlockedAdd(QuadrantAuditBuffer[QA_EDGE], 1u);
+                        if (relation == QA_REL_INTERIOR) InterlockedAdd(QuadrantAuditBuffer[QA_INTERIOR], 1u);
+                        if (relation == QA_REL_OUTSIDE) InterlockedAdd(QuadrantAuditBuffer[QA_OUTSIDE], 1u);
+
+                        bool incident =
+                            relation == QA_REL_FACE ||
+                            relation == QA_REL_EDGE;
+
+                        bool foundAny = nodeIndex >= 0;
+
+                        if (!foundAny)
+                            InterlockedAdd(QuadrantAuditBuffer[QA_NOLEAF], 1u);
+                        else if (!overlap)
+                            InterlockedAdd(QuadrantAuditBuffer[QA_NOOVERLAP], 1u);
+
+                        if (!incident)
+                        {
+                            uint fail;
+
+                            if (relation == QA_REL_OUTSIDE || relation == QA_REL_INTERIOR)
+                                fail = QA_FAIL_PERPOUT;
+                            else if (!foundAny)
+                                fail = QA_FAIL_NOLEAF;
+                            else if (!overlap)
+                                fail = QA_FAIL_NOOVERLAP;
+                            else
+                                fail = QA_FAIL_MINOFFSET;
+
+                            cellFail[q] = fail;
+                            failMask |= 1u << fail;
+
+                            if (fail == QA_FAIL_MINOFFSET)
+                                InterlockedAdd(QuadrantAuditBuffer[QA_FAIL_MINOFFSET_C], 1u);
+
+                            if ((outsideMask & (1u << q)) != 0u)
+                            {
+                                InterlockedAdd(QuadrantAuditBuffer[QA_OUT_OF_BOUNDS], 1u);
+                            }
+                            else if (fail == QA_FAIL_NOLEAF)
+                            {
+                                InterlockedAdd(QuadrantAuditBuffer[QA_INSIDE_NOLEAF], 1u);
+                            }
+                            else if (fail == QA_FAIL_NOOVERLAP)
+                            {
+                                InterlockedAdd(QuadrantAuditBuffer[QA_INSIDE_NOOVERLAP], 1u);
+                            }
+                            else if (fail == QA_FAIL_MINOFFSET)
+                            {
+                                InterlockedAdd(QuadrantAuditBuffer[QA_INSIDE_MINOFFSET], 1u);
+                            }
+                            else
+                            {
+                                InterlockedAdd(QuadrantAuditBuffer[QA_INSIDE_PERPOUT], 1u);
+                            }
+
+                            continue;
+                        }
+
+                        InterlockedAdd(QuadrantAuditBuffer[QA_INCIDENT], 1u);
+
+                        cellRel[q] = relation;
+                        cellLeaf[q] = int3(nodeIndex, 0, 0);
+                        cellCoord[q] = cell;
+
+                        VoxelOctreeNode node = OctreeNodeReadBuffer[nodeIndex];
+                        if (node.lod != leaf.lod)
+                            InterlockedAdd(QuadrantAuditBuffer[QA_MIXEDLOD], 1u);
+                    }
+
+                    if (perpSideBad > 0)
+                        InterlockedAdd(QuadrantAuditBuffer[QA_PROBE_SIDE_BAD], 1u);
+
+                    // Ring size: unique (leaf, cell) pairs. Repeated quadrant
+                    // cells stay repeated slots in the cyclic order.
+                    uint unique = 0u;
+                    int seenLeaf[4];
+                    int3 seenCell[4];
+
+                    for (uint i = 0u; i < 4u; i++)
+                    {
+                        if (cellLeaf[i].x < 0) continue;
+
+                        bool duplicate = false;
+                        for (uint j = 0u; j < unique; j++)
+                        {
+                            if (seenLeaf[j] == cellLeaf[i].x &&
+                                seenCell[j].x == cellCoord[i].x &&
+                                seenCell[j].y == cellCoord[i].y &&
+                                seenCell[j].z == cellCoord[i].z)
+                            {
+                                duplicate = true;
+                                break;
+                            }
+                        }
+
+                        if (duplicate) continue;
+
+                        seenLeaf[unique] = cellLeaf[i].x;
+                        seenCell[unique] = cellCoord[i];
+                        unique++;
+                    }
+
+                    InterlockedAdd(QuadrantAuditBuffer[QA_RING0 + min(unique, 4u)], 1u);
+
+                    uint ringClass = QA_CLASS_COMPLETE;
+
+                    if (unique < 4u)
+                    {
+                        bool unresolved = (failMask & ((1u << QA_FAIL_NOLEAF) |
+                            (1u << QA_FAIL_NOOVERLAP) | (1u << QA_FAIL_PERPOUT) |
+                            (1u << QA_FAIL_MINOFFSET))) != 0u;
+
+                        if (!unresolved)
+                            ringClass = QA_CLASS_REPEATED;
+                        else if (outsideMask != 0u)
+                            ringClass = QA_CLASS_DOMAIN;
+                        else if ((failMask & ((1u << QA_FAIL_NOLEAF) | (1u << QA_FAIL_NOOVERLAP))) != 0u)
+                            ringClass = QA_CLASS_INTERNAL;
+                        else
+                            ringClass = QA_CLASS_UNSUPPORTED;
+
+                        if (ringClass == QA_CLASS_DOMAIN)
+                            InterlockedAdd(QuadrantAuditBuffer[QA_INC_DOMAIN], 1u);
+                        else if (ringClass == QA_CLASS_INTERNAL)
+                            InterlockedAdd(QuadrantAuditBuffer[QA_INC_INTERNAL], 1u);
+                        else if (ringClass == QA_CLASS_UNSUPPORTED)
+                            InterlockedAdd(QuadrantAuditBuffer[QA_INC_UNSUPPORTED], 1u);
+                        else
+                            InterlockedAdd(QuadrantAuditBuffer[QA_INC_REPEATED], 1u);
+                    }
+
+                    // Sign change: the same density source, endpoints and sign
+                    // convention as the production edge-crossing test.
+                    float3 world0 = (float3) start * BASE_LATTICE_SIZE;
+                    float3 world1 = (float3) (start + QuadAuditAxis(axis, stride)) * BASE_LATTICE_SIZE;
+
+                    float d0 = SampleDensity(world0);
+                    float d1 = SampleDensity(world1);
+
+                    uint signChange = 0u;
+
+                    if (!IsFiniteFloat(d0) || !IsFiniteFloat(d1))
+                    {
+                        InterlockedAdd(QuadrantAuditBuffer[QA_NONFINITE], 1u);
+                    }
+                    else if (IsSignChange(d0, d1))
+                    {
+                        signChange = 1u;
+                    }
+
+                    if (signChange != 0u)
+                    {
+                        if (unique >= 1u && unique <= 4u)
+                            InterlockedAdd(QuadrantAuditBuffer[QA_SIGN_RING1 + (unique - 1u)], 1u);
+
+                        if (unique < 4u && ringClass == QA_CLASS_INTERNAL)
+                            InterlockedAdd(QuadrantAuditBuffer[QA_SIGN_INC_INTERNAL], 1u);
+
+                        if (unique < 4u && ringClass == QA_CLASS_DOMAIN)
+                            InterlockedAdd(QuadrantAuditBuffer[QA_SIGN_INC_DOMAIN], 1u);
+                    }
+                    else
+                    {
+                        InterlockedAdd(QuadrantAuditBuffer[QA_NOSIGN], 1u);
+                    }
+
+                    if (unique >= 1u && unique <= 3u)
+                    {
+                        uint classIndex =
+                            ringClass == QA_CLASS_REPEATED ? 0u :
+                            (ringClass == QA_CLASS_DOMAIN ? 1u :
+                            (ringClass == QA_CLASS_INTERNAL ? 2u : 3u));
+
+                        InterlockedAdd(
+                            QuadrantAuditBuffer[QA_MATRIX + (unique - 1u) * 8u + classIndex * 2u + signChange],
+                            1u);
+                    }
+
+                    // Per-segment record for the CPU dedup measurement.
+                    uint recIndex = 0u;
+                    InterlockedAdd(QuadrantAuditBuffer[QA_RECORDS], 1u, recIndex);
+
+                    if (recIndex < QA_MAX_RECORDS)
+                    {
+                        uint meta =
+                            ((uint) axis) |
+                            (((uint) leaf.lod) << 2u) |
+                            ((min(unique, 4u)) << 7u) |
+                            (ringClass << 10u) |
+                            (signChange << 13u) |
+                            (outsideMask << 14u) |
+                            (failMask << 18u);
+
+                        uint b = recIndex * QA_REC_W;
+                        QuadrantRecordBuffer[b + 0] = (uint) start.x;
+                        QuadrantRecordBuffer[b + 1] = (uint) start.y;
+                        QuadrantRecordBuffer[b + 2] = (uint) start.z;
+                        QuadrantRecordBuffer[b + 3] = meta;
+                    }
+                    else
+                    {
+                        InterlockedAdd(QuadrantAuditBuffer[QA_RECORD_OVERFLOW], 1u);
+                    }
+
+                    // Compact trace for every incomplete ring that could not be
+                    // resolved (repeated-only rings are not failures).
+                    if (unique < 4u && ringClass >= QA_CLASS_DOMAIN)
+                    {
+                        uint traceIndex = 0u;
+                        InterlockedAdd(QuadrantAuditBuffer[QA_TRACES], 1u, traceIndex);
+
+                        if (traceIndex < QA_MAX_TRACES)
+                        {
+                            uint tb = traceIndex * QA_TRACE_W;
+
+                            QuadrantTraceBuffer[tb + 0] = (uint) start.x;
+                            QuadrantTraceBuffer[tb + 1] = (uint) start.y;
+                            QuadrantTraceBuffer[tb + 2] = (uint) start.z;
+                            QuadrantTraceBuffer[tb + 3] =
+                                ((uint) axis) |
+                                (((uint) leaf.lod) << 2u) |
+                                ((min(unique, 4u)) << 7u) |
+                                (ringClass << 10u) |
+                                (signChange << 13u) |
+                                (outsideMask << 14u);
+                            QuadrantTraceBuffer[tb + 4] =
+                                (d0 < 0.0f ? 1u : 0u) | (d1 < 0.0f ? 2u : 0u);
+
+                            for (uint s = 0u; s < 4u; s++)
+                            {
+                                QuadrantTraceBuffer[tb + 5u + s] =
+                                    cellLeaf[s].x < 0 ? 0xFFFFFFFFu : (uint) cellLeaf[s].x;
+
+                                uint cellWord = 0xFFFFFFFFu;
+
+                                if (cellLeaf[s].x >= 0)
+                                {
+                                    int nodeIdx = cellLeaf[s].x;
+                                    uint nodeLod = 0u;
+                                    if (nodeIdx >= 0 && nodeIdx < MaxOctreeNodes)
+                                        nodeLod = (uint) OctreeNodeReadBuffer[nodeIdx].lod;
+
+                                    cellWord =
+                                        ((uint) cellCoord[s].x & 0xFFu) |
+                                        (((uint) cellCoord[s].y & 0xFFu) << 8u) |
+                                        (((uint) cellCoord[s].z & 0xFFu) << 16u) |
+                                        ((nodeLod & 0x1Fu) << 24u) |
+                                        (QA_FAIL_NONE << 29u);
+                                }
+                                else
+                                {
+                                    cellWord =
+                                        (0xFFu) | (0xFFu << 8u) | (0xFFu << 16u) |
+                                        ((0x1Fu) << 24u) |
+                                        ((cellFail[s] & 7u) << 29u);
+                                }
+
+                                QuadrantTraceBuffer[tb + 9u + s] = cellWord;
+                            }
+                        }
+                        else
+                        {
+                            InterlockedAdd(QuadrantAuditBuffer[QA_TRACE_OVERFLOW], 1u);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,13 @@
+{
+  "stage": "Stage 14",
+  "title": "Patch-Aware GPU Topology Architecture (Design and Proof Only)",
+  "workspace": "Assets/VoxelComponentDCProtoStage14Design",
+  "startingCheckpoint": "C:/unitydev/voxel-checkpoints/voxel-cadc-t3-stage13-c10-final",
+  "startingCheckpointManifestSha256": "01befae684fb5a5af10881307b782b73952bcca03d4f22046b5e037c4c5fd703",
+  "referenceCheckpoint": "C:/unitydev/voxel-checkpoints/voxel-cadc-t3-stage12-phase-c6-final",
+  "referenceCheckpointManifestSha256": "18f7d32fcef1d6db91bba185cde2f5622436d9a91c316132fb40ba437cd8b9cb",
+  "prechangeCheckpoint": "C:/unitydev/voxel-checkpoints/voxel-cadc-t3-stage14-design-prechange",
+  "prechangeCheckpointManifestSha256": "20686c347c9ff35162486befab46ea69bd4d447d669ad9bcb9981a0ce8093539",
+  "contentPolicy": "Design documents and isolated CPU reference model only; no production GPU implementation, no Unity runtime/tests, no shader, no integration.",
+  "previousStagesUnchanged": true
+}

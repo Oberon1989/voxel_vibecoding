@@ -1,0 +1,272 @@
+// Separate E0-Lite validation shader. Read-only with respect to the existing
+// E0-Lite implementation. It copies the primitives under test and adds raw
+// machine probes for compiler transformation and rounding checks.
+
+#pragma kernel CSE0RawProbe
+#pragma kernel CSE0IntervalProbe
+
+struct RawCase
+{
+    uint op;
+    uint a;
+    uint b;
+    uint c;
+    uint d;
+};
+
+struct IntervalCase
+{
+    uint op;
+    uint alo;
+    uint ahi;
+    uint blo;
+    uint bhi;
+    uint clo;
+    uint chi;
+};
+
+StructuredBuffer<RawCase> RawCases;
+RWStructuredBuffer<uint> RawOut;
+int RawCaseCount;
+
+StructuredBuffer<IntervalCase> IntervalCases;
+RWStructuredBuffer<uint> IntervalOut;
+int IntervalCaseCount;
+
+static const float V_FLT_MIN = 1.17549435e-38;
+
+struct FI
+{
+    float lo;
+    float hi;
+};
+
+float VInf() { return asfloat(0x7f800000u); }
+float VNegInf() { return asfloat(0xff800000u); }
+
+FI VInvalid()
+{
+    FI r;
+    r.lo = 1.0;
+    r.hi = -1.0;
+    return r;
+}
+
+bool VValid(FI a)
+{
+    return a.lo <= a.hi && a.lo == a.lo && a.hi == a.hi;
+}
+
+bool VFinite(FI a)
+{
+    if (!VValid(a)) return false;
+    float inf = VInf();
+    return abs(a.lo) < inf && abs(a.hi) < inf;
+}
+
+float VNextUp(float x)
+{
+    if (!(x == x)) return x;
+    float inf = VInf();
+    if (x == inf) return inf;
+    if (x == 0.0) return asfloat(1u);
+    uint u = asuint(x);
+    if ((u & 0x80000000u) == 0u) u += 1u;
+    else u -= 1u;
+    return asfloat(u);
+}
+
+float VNextDown(float x)
+{
+    if (!(x == x)) return x;
+    float ninf = VNegInf();
+    if (x == ninf) return ninf;
+    if (x == 0.0) return asfloat(0x80000001u);
+    uint u = asuint(x);
+    if ((u & 0x80000000u) == 0u) u -= 1u;
+    else u += 1u;
+    return asfloat(u);
+}
+
+FI VMk(float lo, float hi)
+{
+    FI r;
+    r.lo = lo;
+    r.hi = hi;
+    if (!(lo == lo) || !(hi == hi) || lo > hi) return VInvalid();
+    return r;
+}
+
+FI VRoundOutN(float lo, float hi, int steps)
+{
+    if (!(lo == lo) || !(hi == hi)) return VInvalid();
+    float inf = VInf();
+    if (lo == inf) lo = 3.402823466e38;
+    if (hi == -inf) hi = -3.402823466e38;
+    for (int i = 0; i < steps; i++)
+    {
+        lo = VNextDown(lo);
+        hi = VNextUp(hi);
+    }
+    if (abs(lo) < V_FLT_MIN) lo = (lo > 0.0) ? 0.0 : -V_FLT_MIN;
+    if (abs(hi) < V_FLT_MIN) hi = (hi < 0.0) ? 0.0 : V_FLT_MIN;
+    if (lo > hi) return VInvalid();
+    return VMk(lo, hi);
+}
+
+FI VAdd(FI a, FI b)
+{
+    if (!VValid(a) || !VValid(b)) return VInvalid();
+    return VRoundOutN(a.lo + b.lo, a.hi + b.hi, 2);
+}
+
+FI VSub(FI a, FI b)
+{
+    if (!VValid(a) || !VValid(b)) return VInvalid();
+    return VRoundOutN(a.lo - b.hi, a.hi - b.lo, 2);
+}
+
+FI VMul(FI a, FI b)
+{
+    if (!VValid(a) || !VValid(b)) return VInvalid();
+    float p0 = a.lo * b.lo;
+    float p1 = a.lo * b.hi;
+    float p2 = a.hi * b.lo;
+    float p3 = a.hi * b.hi;
+    if (!(p0 == p0) || !(p1 == p1) || !(p2 == p2) || !(p3 == p3)) return VInvalid();
+    float mn = min(min(p0, p1), min(p2, p3));
+    float mx = max(max(p0, p1), max(p2, p3));
+    return VRoundOutN(mn, mx, 2);
+}
+
+FI VSquare(FI a)
+{
+    if (!VValid(a)) return VInvalid();
+    float l2 = a.lo * a.lo;
+    float h2 = a.hi * a.hi;
+    if (!(l2 == l2) || !(h2 == h2)) return VInvalid();
+    if (a.lo <= 0.0 && a.hi >= 0.0) return VRoundOutN(0.0, max(l2, h2), 2);
+    return VRoundOutN(min(l2, h2), max(l2, h2), 2);
+}
+
+FI VDiv(FI a, FI b)
+{
+    if (!VValid(a) || !VValid(b)) return VInvalid();
+    if (b.lo <= 0.0 && b.hi >= 0.0) return VInvalid();
+    float q0 = a.lo / b.lo;
+    float q1 = a.lo / b.hi;
+    float q2 = a.hi / b.lo;
+    float q3 = a.hi / b.hi;
+    if (!(q0 == q0) || !(q1 == q1) || !(q2 == q2) || !(q3 == q3)) return VInvalid();
+    float mn = min(min(q0, q1), min(q2, q3));
+    float mx = max(max(q0, q1), max(q2, q3));
+    return VRoundOutN(mn, mx, 4);
+}
+
+FI VMin(FI a, FI b)
+{
+    if (!VValid(a) || !VValid(b)) return VInvalid();
+    return VMk(min(a.lo, b.lo), min(a.hi, b.hi));
+}
+
+FI VMax(FI a, FI b)
+{
+    if (!VValid(a) || !VValid(b)) return VInvalid();
+    return VMk(max(a.lo, b.lo), max(a.hi, b.hi));
+}
+
+FI VSanitize(float lo, float hi)
+{
+    if (!(lo == lo) || !(hi == hi) || lo > hi) return VInvalid();
+    if (lo != 0.0 && abs(lo) < V_FLT_MIN) lo = (lo > 0.0) ? 0.0 : -V_FLT_MIN;
+    if (hi != 0.0 && abs(hi) < V_FLT_MIN) hi = (hi < 0.0) ? 0.0 : V_FLT_MIN;
+    return VMk(lo, hi);
+}
+
+[numthreads(64, 1, 1)]
+void CSE0RawProbe(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(RawCaseCount)) return;
+    RawCase c = RawCases[id];
+    float A = asfloat(c.a);
+    float B = asfloat(c.b);
+    float C = asfloat(c.c);
+    float D = asfloat(c.d);
+    float r0 = 0.0;
+    float r1 = 0.0;
+    float r2 = 0.0;
+    float r3 = 0.0;
+
+    if (c.op == 0u) r0 = VNextUp(A);
+    else if (c.op == 1u) r0 = VNextDown(A);
+    else if (c.op == 2u) r0 = A + B;
+    else if (c.op == 3u) r0 = A - B;
+    else if (c.op == 4u) r0 = A * B;
+    else if (c.op == 5u) r0 = A / B;
+    else if (c.op == 6u) r0 = A * A;
+    else if (c.op == 7u)
+    {
+        r0 = A * B + C; // fusion diagnostic
+    }
+    else if (c.op == 8u)
+    {
+        r0 = mad(A, B, C); // explicit multiply-add intrinsic
+    }
+    else if (c.op == 9u)
+    {
+        r0 = (A + B) + C; // left-associated
+        r1 = A + (B + C); // right-associated
+        r2 = A + B + C;   // unparenthesized
+    }
+    else if (c.op == 10u)
+    {
+        r0 = A * B + C * D;
+    }
+    else if (c.op == 11u)
+    {
+        r0 = D; // move diagnostic
+    }
+
+    uint o = id * 4u;
+    RawOut[o + 0u] = asuint(r0);
+    RawOut[o + 1u] = asuint(r1);
+    RawOut[o + 2u] = asuint(r2);
+    RawOut[o + 3u] = asuint(r3);
+}
+
+[numthreads(64, 1, 1)]
+void CSE0IntervalProbe(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(IntervalCaseCount)) return;
+    IntervalCase c = IntervalCases[id];
+    FI A;
+    A.lo = asfloat(c.alo);
+    A.hi = asfloat(c.ahi);
+    FI B;
+    B.lo = asfloat(c.blo);
+    B.hi = asfloat(c.bhi);
+    FI C;
+    C.lo = asfloat(c.clo);
+    C.hi = asfloat(c.chi);
+    FI r = VInvalid();
+
+    if (c.op == 0u) r = VAdd(A, B);
+    else if (c.op == 1u) r = VSub(A, B);
+    else if (c.op == 2u) r = VMul(A, B);
+    else if (c.op == 3u) r = VSquare(A);
+    else if (c.op == 4u) r = VDiv(A, B);
+    else if (c.op == 5u) r = VMin(A, B);
+    else if (c.op == 6u) r = VMax(A, B);
+    else if (c.op == 7u) r = VSub(VMul(A, B), C);
+    else if (c.op == 8u) r = VMul(VSub(A, B), C);
+    else if (c.op == 9u) r = VSquare(VSquare(A));
+    else if (c.op == 10u) r = VMul(VMul(A, B), C);
+    else if (c.op == 11u) r = VSanitize(A.lo, A.hi);
+    else if (c.op == 12u) r = VMul(VSanitize(A.lo, A.hi), VSanitize(B.lo, B.hi));
+
+    uint o = id * 4u;
+    IntervalOut[o + 0u] = asuint(r.lo);
+    IntervalOut[o + 1u] = asuint(r.hi);
+    IntervalOut[o + 2u] = VValid(r) ? 1u : 0u;
+    IntervalOut[o + 3u] = VFinite(r) ? 1u : 0u;
+}

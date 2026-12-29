@@ -1,0 +1,7 @@
+{
+  "name": "VoxelPlanetStage17.Interactive.Editor",
+  "rootNamespace": "VoxelPlanetStage17.Interactive.Editor",
+  "references": ["VoxelPlanetStage17.Interactive"],
+  "includePlatforms": ["Editor"],
+  "autoReferenced": true
+}

@@ -1,0 +1,216 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using UnityEngine;
+
+namespace VoxelComponentDCProtoStage1Exp.Tests
+{
+    public static class CadcEvidence
+    {
+        public static string EvidenceDir
+        {
+            get
+            {
+                string root = Path.GetDirectoryName(Application.dataPath);
+                string dir = Path.Combine(root, "Logs", "TerrainDelivery", "MultiRegion", "ComponentDCProtoNext", "Stage1", "exp_evidence");
+                Directory.CreateDirectory(dir);
+                return dir;
+            }
+        }
+
+        public static string HashResult(CadcRunResult r)
+        {
+            using (var sha = SHA256.Create())
+            {
+                var ms = new MemoryStream();
+                void U(uint v) { ms.Write(BitConverter.GetBytes(v), 0, 4); }
+                U((uint)r.CellCountFinal);
+                U(r.RegionValid ? 1u : 0u);
+                U(r.BudgetRejected ? 1u : 0u);
+                U(r.RejectCode);
+                U((uint)r.AcceptedVertexCount);
+                U((uint)r.AcceptedTriangleCount);
+                if (r.AcceptedPositions != null)
+                {
+                    var bytes = new byte[r.AcceptedPositions.Length * 4];
+                    Buffer.BlockCopy(r.AcceptedPositions, 0, bytes, 0, bytes.Length);
+                    ms.Write(bytes, 0, bytes.Length);
+                }
+                if (r.AcceptedIndices != null)
+                {
+                    var bytes = new byte[r.AcceptedIndices.Length * 4];
+                    Buffer.BlockCopy(r.AcceptedIndices, 0, bytes, 0, bytes.Length);
+                    ms.Write(bytes, 0, bytes.Length);
+                }
+                if (r.AcceptedProv != null)
+                {
+                    var bytes = new byte[r.AcceptedProv.Length * 4];
+                    Buffer.BlockCopy(r.AcceptedProv, 0, bytes, 0, bytes.Length);
+                    ms.Write(bytes, 0, bytes.Length);
+                }
+                var keys = new List<uint>(r.CellStatusHistogram.Keys);
+                keys.Sort();
+                foreach (var k in keys) { U(k); U((uint)r.CellStatusHistogram[k]); }
+                U((uint)r.MaxSheetsPerCell);
+                U((uint)r.EdgesWithTwoRoots);
+                U((uint)r.EdgesWithAnyRoot);
+                foreach (var w in r.WaveTrace)
+                {
+                    U((uint)w.CellCount); U(w.EdgeTwo); U(w.EdgeCap); U(w.FaceSaddle); U(w.FacePattern);
+                    U(w.SheetCap); U(w.SheetSplit); U(w.Interior); U(w.QefRes); U(w.QefIll); U(w.QefEnv);
+                    U(w.TriTotal); U(w.P8Fail);
+                }
+                ms.Flush();
+                byte[] hash = sha.ComputeHash(ms.ToArray());
+                var hex = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash) hex.Append(b.ToString("X2", CultureInfo.InvariantCulture));
+                return hex.ToString();
+            }
+        }
+
+        private static string Esc(string s) => s == null ? "" : s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+
+        public static void Write(CadcTestConfig cfg, CadcRunResult r, string hash1, string hash2)
+        {
+            string dir = EvidenceDir;
+            string safe = cfg.Name;
+            string jsonPath = Path.Combine(dir, safe + ".json");
+            string objPath = Path.Combine(dir, safe + ".obj");
+            string provPath = Path.Combine(dir, safe + "_prov.bin");
+            var inv = CultureInfo.InvariantCulture;
+            var sb = new StringBuilder();
+            sb.Append("{\n");
+            sb.AppendFormat(inv, "  \"name\": \"{0}\",\n", Esc(cfg.Name));
+            sb.AppendFormat(inv, "  \"fieldMode\": {0},\n", cfg.FieldMode);
+            sb.AppendFormat(inv, "  \"fieldParam\": {0:R},\n", cfg.FieldParam);
+            sb.AppendFormat(inv, "  \"domainMin\": [{0:R}, {1:R}, {2:R}],\n", cfg.DomainMinX, cfg.DomainMinY, cfg.DomainMinZ);
+            sb.AppendFormat(inv, "  \"fineDim\": {0},\n", cfg.FineDim);
+            sb.AppendFormat(inv, "  \"initLevel\": {0},\n", cfg.InitLevel);
+            sb.AppendFormat(inv, "  \"maxLevel\": {0},\n", cfg.MaxLevel);
+            sb.AppendFormat(inv, "  \"depthCapLevel\": {0},\n", cfg.DepthCapLevel);
+            sb.AppendFormat(inv, "  \"initialMixedT7\": {0},\n", cfg.InitialMixedT7 ? "true" : "false");
+            sb.AppendFormat(inv, "  \"hMin\": {0:R},\n", CadcTestConfigs.HMin);
+            sb.AppendFormat(inv, "  \"eMax\": {0:R},\n", cfg.EMax);
+            sb.AppendFormat(inv, "  \"eRootWorld\": {0:R},\n", cfg.ErootWorld);
+            sb.AppendFormat(inv, "  \"thetaChart\": {0:R},\n", cfg.ThetaChart);
+            sb.AppendFormat(inv, "  \"thetaNum\": {0:R},\n", cfg.ThetaNum);
+            sb.AppendFormat(inv, "  \"gMin\": {0:R},\n", cfg.Gmin);
+            sb.AppendFormat(inv, "  \"gEdgeMin\": {0:R},\n", cfg.GedgeMin);
+            sb.AppendFormat(inv, "  \"kappaMax\": {0:R},\n", cfg.KappaMax);
+            sb.AppendFormat(inv, "  \"lf\": {0:R},\n", cfg.Lf);
+            sb.AppendFormat(inv, "  \"epsF\": {0:R},\n", cfg.EpsF);
+            sb.AppendFormat(inv, "  \"epsG\": {0:R},\n", cfg.EpsG);
+            sb.AppendFormat(inv, "  \"epsZero\": {0:R},\n", cfg.EpsZero);
+            sb.AppendFormat(inv, "  \"saddleMargin\": {0:R},\n", cfg.SaddleMargin);
+            sb.AppendFormat(inv, "  \"thetaMinSin2\": {0:R},\n", cfg.ThetaMinSin2);
+            sb.AppendFormat(inv, "  \"sheetCap\": {0},\n", cfg.SheetCap);
+            sb.AppendFormat(inv, "  \"expectedOutcome\": \"{0}\",\n", Esc(cfg.ExpectedOutcome));
+            sb.AppendFormat(inv, "  \"regionValid\": {0},\n", r.RegionValid ? "true" : "false");
+            sb.AppendFormat(inv, "  \"budgetRejected\": {0},\n", r.BudgetRejected ? "true" : "false");
+            sb.AppendFormat(inv, "  \"rejectCode\": {0},\n", r.RejectCode);
+            sb.AppendFormat(inv, "  \"cellCountFinal\": {0},\n", r.CellCountFinal);
+            sb.AppendFormat(inv, "  \"waveCount\": {0},\n", r.WaveCount);
+            sb.AppendFormat(inv, "  \"acceptedVertices\": {0},\n", r.AcceptedVertexCount);
+            sb.AppendFormat(inv, "  \"acceptedTriangles\": {0},\n", r.AcceptedTriangleCount);
+            sb.AppendFormat(inv, "  \"maxSheetsPerCell\": {0},\n", r.MaxSheetsPerCell);
+            sb.AppendFormat(inv, "  \"edgesWithTwoRoots\": {0},\n", r.EdgesWithTwoRoots);
+            sb.AppendFormat(inv, "  \"edgesWithAnyRoot\": {0},\n", r.EdgesWithAnyRoot);
+            sb.AppendFormat(inv, "  \"cellsWithRoots\": {0},\n", r.CellsWithRoots);
+            sb.AppendFormat(inv, "  \"cellsBlocked\": {0},\n", r.CellsBlocked);
+            sb.AppendFormat(inv, "  \"totalMs\": {0},\n", r.TotalTicksMs);
+            sb.AppendFormat(inv, "  \"determinism\": {{\"hashRun1\": \"{0}\", \"hashRun2\": \"{1}\", \"equal\": {2}}},\n", hash1, hash2, hash1 == hash2 ? "true" : "false");
+
+            sb.Append("  \"cellStatusHistogram\": {");
+            var sk = new List<uint>(r.CellStatusHistogram.Keys); sk.Sort();
+            for (int i = 0; i < sk.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.AppendFormat(inv, "\"{0}\": {1}", sk[i], r.CellStatusHistogram[sk[i]]);
+            }
+            sb.Append("},\n");
+            sb.Append("  \"sheetCountHistogram\": {");
+            var shk = new List<int>(r.SheetCountHistogram.Keys); shk.Sort();
+            for (int i = 0; i < shk.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.AppendFormat(inv, "\"{0}\": {1}", shk[i], r.SheetCountHistogram[shk[i]]);
+            }
+            sb.Append("},\n");
+            sb.Append("  \"edgeStatusHistogram\": {");
+            var ek = new List<uint>(r.EdgeStatusHistogram.Keys); ek.Sort();
+            for (int i = 0; i < ek.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.AppendFormat(inv, "\"{0}\": {1}", ek[i], r.EdgeStatusHistogram[ek[i]]);
+            }
+            sb.Append("},\n");
+            sb.Append("  \"faceStatusHistogram\": {");
+            var fk = new List<uint>(r.FaceStatusHistogram.Keys); fk.Sort();
+            for (int i = 0; i < fk.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.AppendFormat(inv, "\"{0}\": {1}", fk[i], r.FaceStatusHistogram[fk[i]]);
+            }
+            sb.Append("},\n");
+            sb.Append("  \"passMs\": {");
+            int pi = 0;
+            foreach (var kv in r.PassMs)
+            {
+                if (pi++ > 0) sb.Append(", ");
+                sb.AppendFormat(inv, "\"{0}\": {1:R}", kv.Key, kv.Value);
+            }
+            sb.Append("},\n");
+            sb.Append("  \"finalCounters\": [");
+            for (int i = 0; i < r.FinalCounters.Length; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append(r.FinalCounters[i]);
+            }
+            sb.Append("],\n");
+            sb.Append("  \"waveTrace\": [\n");
+            for (int i = 0; i < r.WaveTrace.Count; i++)
+            {
+                var w = r.WaveTrace[i];
+                sb.AppendFormat(inv, "    {{\"wave\": {0}, \"cells\": {1}, \"edgeTotal\": {2}, \"edgeTwo\": {3}, \"edgeAnyRoot\": {4}, \"edgeSimple\": {5}, \"edgeCap\": {6}, \"edgeTangent\": {7}, \"edgeNode\": {8}, \"edgeUndet\": {9}, \"faceSaddle\": {10}, \"facePattern\": {11}, \"sheetGradient\": {12}, \"sheetCap\": {13}, \"sheetSplit\": {14}, \"interior\": {15}, \"qefRes\": {16}, \"qefIll\": {17}, \"qefEnv\": {18}, \"crossLod\": {19}, \"triTotal\": {20}, \"cellsRoot\": {21}, \"boundarySkip\": {22}, \"polyFail\": {23}, \"p8Fail\": {24}, \"orientFail\": {25}, \"degen\": {26}, \"nonFinite\": {27}}}",
+                    w.Wave, w.CellCount, w.EdgeTotal, w.EdgeTwo, w.EdgeAnyRoot, w.EdgeSimple, w.EdgeCap, w.EdgeTangent,
+                    w.EdgeNode, w.EdgeUndet, w.FaceSaddle, w.FacePattern, w.SheetGradient, w.SheetCap, w.SheetSplit,
+                    w.Interior, w.QefRes, w.QefIll, w.QefEnv, w.CrossLod, w.TriTotal, w.CellsRoot, w.BoundarySkip,
+                    w.PolyFail, w.P8Fail, w.OrientFail, w.Degen, w.NonFinite);
+                sb.Append(i + 1 < r.WaveTrace.Count ? ",\n" : "\n");
+            }
+            sb.Append("  ]\n}\n");
+            File.WriteAllText(jsonPath, sb.ToString(), new UTF8Encoding(false));
+
+            // OBJ export of accepted geometry only.
+            using (var w = new StreamWriter(objPath, false, new UTF8Encoding(false)))
+            {
+                w.WriteLine("# CADC prototype accepted mesh: " + cfg.Name);
+                w.WriteLine("# vertices: " + r.AcceptedVertexCount + " triangles: " + r.AcceptedTriangleCount);
+                for (int i = 0; i < r.AcceptedVertexCount; i++)
+                {
+                    w.WriteLine(string.Format(inv, "v {0:F8} {1:F8} {2:F8}",
+                        r.AcceptedPositions[i * 3], r.AcceptedPositions[i * 3 + 1], r.AcceptedPositions[i * 3 + 2]));
+                }
+                for (int t = 0; t < r.AcceptedTriangleCount; t++)
+                {
+                    w.WriteLine(string.Format(inv, "f {0} {1} {2}",
+                        r.AcceptedIndices[t * 3] + 1, r.AcceptedIndices[t * 3 + 1] + 1, r.AcceptedIndices[t * 3 + 2] + 1));
+                }
+            }
+            // Provenance: uint32 per accepted vertex (packed cell key + sheet ordinal<<24).
+            if (r.AcceptedProv != null && r.AcceptedProv.Length > 0)
+            {
+                var bytes = new byte[r.AcceptedProv.Length * 4];
+                Buffer.BlockCopy(r.AcceptedProv, 0, bytes, 0, bytes.Length);
+                File.WriteAllBytes(provPath, bytes);
+            }
+            else
+            {
+                File.WriteAllBytes(provPath, new byte[0]);
+            }
+        }
+    }
+}

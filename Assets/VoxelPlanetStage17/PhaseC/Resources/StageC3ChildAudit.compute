@@ -1,0 +1,68 @@
+#pragma kernel AuditReset
+#pragma kernel AuditClear
+#pragma kernel AuditChildren
+#pragma kernel AuditClaims
+
+struct StageCNode { uint4 box; uint4 link; };
+StructuredBuffer<StageCNode> _NodesRead;
+StructuredBuffer<uint> _TreeState;
+RWStructuredBuffer<uint> _Claims, _Audit;
+int _Capacity;
+static const uint NONE=0xffffffffu;
+void Error(uint bit) { uint ignored;InterlockedOr(_Audit[0],bit,ignored); }
+bool BoxValid(StageCNode n)
+{
+    if(n.box.w<5 || n.box.w>13)return false;
+    uint width=1u<<(13u-n.box.w);
+    return all(n.box.xyz<=2048u-width) && all((n.box.xyz & (width-1))==0);
+}
+[numthreads(1,1,1)]
+void AuditReset(uint3 id : SV_DispatchThreadID)
+{
+    for(uint i=0;i<8;i++)_Audit[i]=0;
+    if(_TreeState[1]!=0 || _TreeState[0]<512 || _TreeState[0]>(uint)_Capacity)_Audit[0]=32;
+}
+[numthreads(256,1,1)]
+void AuditClear(uint3 id : SV_DispatchThreadID)
+{
+    if(id.x<(uint)_Capacity)_Claims[id.x]=0;
+}
+[numthreads(256,1,1)]
+void AuditChildren(uint3 id : SV_DispatchThreadID)
+{
+    uint i=id.x,count=_TreeState[0];
+    if(i>=(uint)_Capacity || (_Audit[0]&32)!=0 || i>=count)return;
+    StageCNode n=_NodesRead[i]; uint ignored;
+    InterlockedAdd(_Audit[1],1,ignored);
+    if(!BoxValid(n) || n.link.z!=0 || n.link.w!=0){Error(1);return;}
+    if(i<512) {
+        uint3 expected=uint3(i/64,(i/8)%8,i%8)*256;
+        if(n.link.y!=NONE || n.box.w!=5 || any(n.box.xyz!=expected))Error(4);
+    } else {
+        uint p=n.link.y;
+        if(p>=count){Error(4);return;}
+        uint first=_NodesRead[p].link.x;
+        if(first==NONE || i<first || i-first>=8)Error(4);
+    }
+    if(n.link.x==NONE){InterlockedAdd(_Audit[4],1,ignored);return;}
+    InterlockedAdd(_Audit[3],1,ignored);
+    uint start=n.link.x;
+    if(n.box.w>=13 || start<512 || start>count || count-start<8){Error(2);return;}
+    uint halfWidth=1u<<(12u-n.box.w);
+    for(uint c=0;c<8;c++) {
+        uint j=start+c;
+        InterlockedAdd(_Claims[j],1,ignored);
+        InterlockedAdd(_Audit[2],1,ignored);
+        StageCNode child=_NodesRead[j];
+        uint3 expected=n.box.xyz+uint3(c&1,(c>>1)&1,(c>>2)&1)*halfWidth;
+        if(child.link.y!=i)Error(4);
+        if(child.box.w!=n.box.w+1 || any(child.box.xyz!=expected))Error(8);
+    }
+}
+[numthreads(256,1,1)]
+void AuditClaims(uint3 id : SV_DispatchThreadID)
+{
+    uint i=id.x;
+    if(i>=(uint)_Capacity || (_Audit[0]&32)!=0 || i>=_TreeState[0])return;
+    if(_Claims[i]!=(i<512?0u:1u))Error(16);
+}

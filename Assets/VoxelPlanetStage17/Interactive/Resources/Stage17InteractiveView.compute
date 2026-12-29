@@ -1,0 +1,151 @@
+#pragma kernel SelectLeaves
+#pragma kernel Finish
+
+struct Node { uint4 box; uint4 link; };
+StructuredBuffer<Node> _Nodes;
+StructuredBuffer<uint> _Leaves, _LeafState, _TreeState, _Stats, _Validation, _BalanceStats;
+StructuredBuffer<float> _Radii;
+RWStructuredBuffer<uint> _Selected, _Counters, _Packet;
+RWByteAddressBuffer _Args;
+int _Base, _Capacity, _SelectionCapacity;
+float4 _Camera, _Forward;
+groupshared uint XorHash[256];
+groupshared uint SumHash[256];
+groupshared uint Audit[12];
+static const uint NONE=0xffffffffu;
+
+uint Mix(uint x)
+{
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15;
+    x *= 0x846ca68bu; return x ^ (x >> 16);
+}
+// Independent geometric lookup in the published tree. Coordinates are twice the
+// canonical lattice coordinates, so a probe can sit just beyond a boundary.
+int Locate(int3 p)
+{
+    if(any(p<0) || any(p>=4096))return -1;
+    uint i=(p.x/512)*64+(p.y/512)*8+p.z/512;
+    for(uint depth=0;depth<=8;depth++){
+        if(i>=_TreeState[0])return -2;
+        Node n=_Nodes[i];
+        if(n.box.w<5 || n.box.w>13)return -2;
+        if(n.link.x==NONE)return (int)i;
+        uint3 mid=2*n.box.xyz+(1u<<(13u-n.box.w));
+        uint c=(p.x>=(int)mid.x?1u:0u)|(p.y>=(int)mid.y?2u:0u)|(p.z>=(int)mid.z?4u:0u);
+        i=n.link.x+c;
+    }
+    return -2;
+}
+[numthreads(256,1,1)]
+void SelectLeaves(uint3 id:SV_DispatchThreadID, uint lane:SV_GroupIndex)
+{
+    uint i=id.x+(uint)_Base, h=0, s=0;
+    if(lane<12)Audit[lane]=0;
+    GroupMemoryBarrierWithGroupSync();
+    if(i<(uint)_Capacity && i<_LeafState[0]) {
+        uint index=_Leaves[i];
+        if(index<_TreeState[0]) {
+            Node n=_Nodes[index];
+            uint fault=0;
+            if(n.box.w<5 || n.box.w>13 || n.link.x!=NONE)fault|=2;
+            if(i>0 && _Leaves[i-1]>=index)fault|=2;
+            if(fault!=0){uint ignored;InterlockedOr(_Counters[4],fault,ignored);}
+            if(n.box.w>=5 && n.box.w<=13) {
+            uint hash=Mix(n.box.x ^ Mix(n.box.y) ^ Mix(n.box.z+0x9e3779b9u) ^ Mix(n.box.w));
+            h=hash; s=Mix(hash+0x85ebca6bu);
+            uint w=1u<<(13u-n.box.w);
+            uint ignored;InterlockedAdd(Audit[n.box.w-5],1,ignored);
+            if(any(n.box.xyz>2048u-w) || any((n.box.xyz & (w-1))!=0))fault|=2;
+            if(index<512) {
+                uint3 root=uint3(index/64,(index/8)%8,index%8)*256;
+                if(n.box.w!=5 || n.link.y!=NONE || any(n.box.xyz!=root))fault|=2;
+            } else {
+                uint parent=n.link.y;
+                if(parent>=_TreeState[0])fault|=2;
+                else {
+                    Node p=_Nodes[parent];uint first=p.link.x;
+                    if(first==NONE || index<first || index-first>=8 || n.box.w!=p.box.w+1)fault|=2;
+                    else {
+                        uint c=index-first;uint3 delta=uint3(c&1,(c>>1)&1,(c>>2)&1)*w;
+                        if(any(n.box.xyz!=p.box.xyz+delta))fault|=2;
+                    }
+                }
+            }
+            // A neighbor >= two levels coarser must meet on a 4*w plane.
+            // Probe from the fine side for faces, edges and corners independently.
+            uint3 probes=0;
+            if(n.box.w>=7 && fault==0) {
+                int span=(int)(4*w);
+                for(int dx=-1;dx<=1;dx++)for(int dy=-1;dy<=1;dy++)for(int dz=-1;dz<=1;dz++){
+                    int3 d=int3(dx,dy,dz);int axes=(dx!=0)+(dy!=0)+(dz!=0);
+                    if(axes==0)continue;
+                    int3 lo=(int3)n.box.xyz;
+                    int3 plane=lo+int3(dx>0?w:0,dy>0?w:0,dz>0?w:0);
+                    if((dx!=0 && plane.x%span!=0)||(dy!=0 && plane.y%span!=0)||(dz!=0 && plane.z%span!=0))continue;
+                    int3 p=2*lo+(int)w;
+                    if(dx!=0)p.x=2*plane.x+dx;
+                    if(dy!=0)p.y=2*plane.y+dy;
+                    if(dz!=0)p.z=2*plane.z+dz;
+                    int j=Locate(p);
+                    if(j==-2)fault|=8;
+                    if(j>=0){
+                        Node other=_Nodes[j];
+                        if(abs((int)n.box.w-(int)other.box.w)>1)fault|=4;
+                        probes[axes-1]++;
+                    }
+                }
+            }
+            for(uint a=0;a<3;a++)if(probes[a]!=0)InterlockedAdd(Audit[9+a],probes[a],ignored);
+            float3 lo=(float3)n.box.xyz*0.5-512.0, hi=lo+w*0.5;
+            float distance=length(max(max(lo-_Camera.xyz,_Camera.xyz-hi),0.0));
+            if(n.box.w<13 && distance<=_Radii[n.box.w-5]) {
+                uint prior;InterlockedOr(_Counters[4],1,prior);
+                InterlockedCompareExchange(_Counters[5],0,n.box.w+1,prior);
+                if(prior==0){_Counters[6]=asuint(distance);_Counters[7]=asuint(_Radii[n.box.w-5]);}
+            }
+            // Draw the reference-sphere shell and a camera-facing section of
+            // actual leaves. Avoid projecting the entire volume onto one image.
+            float3 nearest=max(max(lo,-hi),0.0),farther=max(abs(lo),abs(hi));
+            bool shell=dot(nearest,nearest)<=250000.0 && dot(farther,farther)>=250000.0;
+            float3 relative=(lo+hi)*0.5-_Camera.xyz;
+            float depth=dot(relative,_Forward.xyz);
+            float extent=(w*0.25)*dot(abs(_Forward.xyz),float3(1,1,1));
+            bool section=abs(depth-12.0)<=extent && length(relative-_Forward.xyz*depth)<=32.0+extent;
+            bool coarseSample=all((n.box.xyz & (4u*w-1u))==0);
+            bool show=section || (shell && (n.box.w<=9 || distance<=60.0 || coarseSample));
+            if(show) {
+                uint slot; InterlockedAdd(_Counters[0],1,slot);
+                if(slot<(uint)_SelectionCapacity)_Selected[slot]=index;
+                else {uint ignored;InterlockedOr(_Counters[1],1,ignored);}
+            }
+            if(fault!=0){uint ignored;InterlockedOr(_Counters[4],fault,ignored);}
+            }
+        } else {
+            uint ignored;InterlockedOr(_Counters[4],2,ignored);
+        }
+    }
+    XorHash[lane]=h; SumHash[lane]=s;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint step=128;step>0;step>>=1) {
+        if(lane<step){XorHash[lane]^=XorHash[lane+step];SumHash[lane]+=SumHash[lane+step];}
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(lane==0){uint ignored;InterlockedXor(_Counters[2],XorHash[0],ignored);
+        InterlockedAdd(_Counters[3],SumHash[0],ignored);}
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<12 && Audit[lane]!=0){uint ignored;InterlockedAdd(_Counters[8+lane],Audit[lane],ignored);}
+}
+
+[numthreads(1,1,1)]
+void Finish(uint3 id:SV_DispatchThreadID)
+{
+    _Args.Store(0,36); _Args.Store(4,min(_Counters[0],(uint)_SelectionCapacity));
+    _Args.Store(8,0); _Args.Store(12,0);
+    for(uint i=0;i<16;i++)_Packet[i]=_Stats[i];
+    for(uint j=0;j<4;j++)_Packet[16+j]=_Validation[j];
+    for(uint k=0;k<8;k++)_Packet[20+k]=_TreeState[k];
+    for(uint m=0;m<8;m++)_Packet[28+m]=_Counters[m];
+    for(uint n=0;n<4;n++)_Packet[36+n]=_LeafState[n];
+    for(uint b=0;b<8;b++)_Packet[40+b]=_BalanceStats[b];
+    for(uint a=0;a<12;a++)_Packet[48+a]=_Counters[8+a];
+}

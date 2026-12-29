@@ -1,0 +1,524 @@
+// VoxelTerrainDelivery - GPU-native adaptive surface nets (no Marching Cubes).
+// One density field defines sphere, noise, caves, tunnel, and overhangs at both LODs.
+#pragma kernel CSBuildCells
+#pragma kernel CSBuildFineEdges
+#pragma kernel CSBuildCoarseEdges
+#pragma kernel CSBlockReduce
+#pragma kernel CSScanBlocks
+#pragma kernel CSScatterEdges
+#pragma kernel CSBuildIndirectArgs
+
+static const float PI = 3.14159265;
+static const float3 PMIN = float3(-8.0, 19.0, -8.0);
+static const float H = 0.25;
+static const float FINE_H = H;
+static const float COARSE_H = 2.0 * H;
+
+// Fine region: x < 0 (32 fine cells), y 19..31 (48), z -8..8 (64)
+static const int NXF = 32;
+static const int NYF = 48;
+static const int NZF = 64;
+static const int NXFINE = NXF * NYF * NZF; // 98304
+// Coarse region: x >= 0 (16 coarse cells), y 24, z 32
+static const int NCX = 16;
+static const int NCY = 24;
+static const int NCZ = 32;
+static const int NCOARSE = NCX * NCY * NCZ; // 12288
+static const int NCELLS = NXFINE + NCOARSE;
+static const int FINE_CANDIDATES = 3 * 33 * 49 * 65;   // 315315
+static const int COARSE_CANDIDATES = 3 * 17 * 25 * 33; // 42075
+static const int NEDGE = FINE_CANDIDATES + COARSE_CANDIDATES; // 357390
+static const int EDGE_BLOCKS = (NEDGE + 255) / 256; // 1397
+static const uint INDEX_CAPACITY = 6u * uint(NEDGE);
+
+RWStructuredBuffer<float4> VertexPositions;
+RWStructuredBuffer<float4> VertexNormals;
+RWStructuredBuffer<uint> IndexBuffer;
+RWStructuredBuffer<uint> EdgeCounts;    // one count (0, 3 or 6) per edge candidate
+RWStructuredBuffer<uint> EdgeTriangles; // 6 deterministic staged indices per edge
+RWStructuredBuffer<uint> BlockSums;     // sums of 256-edge blocks
+RWStructuredBuffer<uint> BlockOffsets;  // exclusive prefix of BlockSums
+RWStructuredBuffer<uint> Counters;      // [0] final index count, [1] reserved
+RWStructuredBuffer<uint> IndirectArgs;
+groupshared uint gScan[256];
+
+// ---------------------------------------------------------------------------
+// Authoritative scalar density field
+// ---------------------------------------------------------------------------
+static const float PLANET_RADIUS = 25.0;
+
+float Hash31(float3 p)
+{
+    p = frac(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return frac((p.x + p.y) * p.z);
+}
+
+float ValueNoise(float3 p)
+{
+    float3 i = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = Hash31(i + float3(0, 0, 0));
+    float n100 = Hash31(i + float3(1, 0, 0));
+    float n010 = Hash31(i + float3(0, 1, 0));
+    float n110 = Hash31(i + float3(1, 1, 0));
+    float n001 = Hash31(i + float3(0, 0, 1));
+    float n101 = Hash31(i + float3(1, 0, 1));
+    float n011 = Hash31(i + float3(0, 1, 1));
+    float n111 = Hash31(i + float3(1, 1, 1));
+    float x00 = lerp(n000, n100, f.x);
+    float x10 = lerp(n010, n110, f.x);
+    float x01 = lerp(n001, n101, f.x);
+    float x11 = lerp(n011, n111, f.x);
+    return lerp(lerp(x00, x10, f.y), lerp(x01, x11, f.y), f.z);
+}
+
+float Fbm(float3 p)
+{
+    // Band-limited: highest octave wavelength is comfortably above the
+    // coarse 0.5 sample spacing so the field is resolved at both LODs.
+    float n = 0.64 * ValueNoise(p);
+    n += 0.36 * ValueNoise(p * 2.0 + float3(17.1, 9.2, 3.7));
+    return n;
+}
+
+float SurfaceRadius(float3 p)
+{
+    float broad = Fbm(p * 0.30 + float3(3.1, 7.2, -1.4));
+    float detail = ValueNoise(normalize(p) * 5.0 + float3(-2.0, 4.0, 1.0));
+    // A terraced cliff facing the front (-Z) side. The cave passage exits
+    // at its foot, so the upper cliff forms a natural overhanging roof.
+    float cliff = smoothstep(-5.5, -3.9, p.z);
+    return PLANET_RADIUS + 1.9 * cliff + 2.3 * (broad - 0.5) + 0.75 * (detail - 0.5);
+}
+
+float SmoothMax(float a, float b, float k)
+{
+    float h = saturate(0.5 + 0.5 * (a - b) / k);
+    return lerp(b, a, h) + k * h * (1.0 - h);
+}
+
+float Density(float3 p)
+{
+    float r = length(p);
+    float rad = SurfaceRadius(p);
+    float base = r - rad; // negative inside solid, positive in air
+
+    // Main cave passage along Z, with raised mouths near z = +/-4.6.
+    float xc = 0.63;
+    float yt = sqrt(max(PLANET_RADIUS * PLANET_RADIUS - xc * xc - p.z * p.z, 1.0));
+    float rise = 2.55 * exp(-pow((p.z + 4.6) / 1.25, 2.0))
+               + 2.55 * exp(-pow((p.z - 4.6) / 1.25, 2.0));
+    float yc = yt - 2.55 + rise;
+    float dx = p.x - xc;
+    float dy = p.y - yc;
+    float dist = sqrt(dx * dx + dy * dy);
+    float tubeRadius = 1.15 + 0.10 * ValueNoise(p * 0.80 + 7.3);
+    float carve1 = tubeRadius - dist;
+
+    // Front mouth chamber cut into the cliff foot under the rock roof.
+    float ex = (p.x - 0.63) / 2.0;
+    float ey = (p.y - 24.45) / 0.95;
+    float ez = (p.z + 4.9) / 1.5;
+    float carve2 = (1.0 - sqrt(ex * ex + ey * ey + ez * ez)) * 1.4;
+
+    // Side pocket connected to the main passage, under the left/fine side.
+    float sx = (p.x + 3.4) / 2.2;
+    float sy = (p.y - 23.25) / 0.85;
+    float sz = (p.z + 1.0) / 2.0;
+    float carve3 = (1.0 - sqrt(sx * sx + sy * sy + sz * sz)) * 1.4;
+
+    float carve = max(max(carve1, carve2), carve3);
+    carve -= 0.06 * (ValueNoise(p * 1.05 + float3(1.7, 8.1, 4.4)) - 0.5);
+    float field = SmoothMax(base, carve, 0.35);
+
+    // Rock brow rooted in the cliff above the opening: its front edge
+    // protrudes over the cave mouth as a natural overhang.
+    float3 lq = (p - float3(0.63, 25.55, -4.15)) / float3(2.35, 0.55, 1.05);
+    float brow = (length(lq) - 1.0) * 1.1;
+    field = min(field, brow);
+    return field;
+}
+
+float3 DensityNormal(float3 p)
+{
+    float e = 0.075;
+    float gx = Density(p + float3(e, 0, 0)) - Density(p - float3(e, 0, 0));
+    float gy = Density(p + float3(0, e, 0)) - Density(p - float3(0, e, 0));
+    float gz = Density(p + float3(0, 0, e)) - Density(p - float3(0, 0, e));
+    float3 g = float3(gx, gy, gz);
+    float len = length(g);
+    return len > 1e-8 ? g / len : float3(0, 1, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Cell vertex generation
+// ---------------------------------------------------------------------------
+uint FineSlot(int i, int j, int k)
+{
+    return uint(i + NXF * (j + NYF * k));
+}
+
+uint CoarseSlot(int ci, int cj, int ck)
+{
+    return uint(NXFINE + ci + NCX * (cj + NCY * ck));
+}
+
+static const int EDGE_A[12] = { 0, 2, 4, 6, 0, 1, 4, 5, 0, 1, 2, 3 };
+static const int EDGE_B[12] = { 1, 3, 5, 7, 2, 3, 6, 7, 4, 5, 6, 7 };
+
+void BuildOneCell(uint slot, float3 base, float step)
+{
+    float d[8];
+    [unroll] for (int c = 0; c < 8; c++)
+    {
+        float3 o = float3(c & 1, (c >> 1) & 1, (c >> 2) & 1) * step;
+        d[c] = Density(base + o);
+    }
+
+    bool hasNeg = false;
+    bool hasPos = false;
+    [unroll] for (int k = 0; k < 8; k++)
+    {
+        if (d[k] < 0.0) hasNeg = true;
+        else hasPos = true;
+    }
+
+    float3 sum = 0.0;
+    float count = 0.0;
+    if (hasNeg && hasPos)
+    {
+        [unroll] for (int e = 0; e < 12; e++)
+        {
+            int a = EDGE_A[e];
+            int b = EDGE_B[e];
+            float da = d[a];
+            float db = d[b];
+            if ((da < 0.0) != (db < 0.0))
+            {
+                float t = clamp(da / (da - db), 0.0, 1.0);
+                float3 oa = float3(a & 1, (a >> 1) & 1, (a >> 2) & 1) * step;
+                float3 ob = float3(b & 1, (b >> 1) & 1, (b >> 2) & 1) * step;
+                sum += base + lerp(oa, ob, t);
+                count += 1.0;
+            }
+        }
+    }
+
+    float3 pos = count > 0.0 ? sum / count : base + 0.5 * step;
+    float3 n = DensityNormal(pos);
+    VertexPositions[slot] = float4(pos, hasNeg && hasPos ? 1.0 : 0.0);
+    VertexNormals[slot] = float4(n, 0.0);
+}
+
+[numthreads(64, 1, 1)]
+void CSBuildCells(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(NCELLS)) return;
+    if (id < uint(NXFINE))
+    {
+        int i = int(id) % NXF;
+        int j = (int(id) / NXF) % NYF;
+        int k = int(id) / (NXF * NYF);
+        BuildOneCell(id, PMIN + float3(i, j, k) * FINE_H, FINE_H);
+    }
+    else
+    {
+        uint q = id - uint(NXFINE);
+        int ci = int(q) % NCX;
+        int cj = (int(q) / NCX) % NCY;
+        int ck = int(q) / (NCX * NCY);
+        float3 base = PMIN + float3(32 + 2 * ci, 2 * cj, 2 * ck) * FINE_H;
+        BuildOneCell(id, base, COARSE_H);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Edge -> dual polygon generation
+// ---------------------------------------------------------------------------
+void EmitPolygon(uint edgeId, uint id0, uint id1, uint id2, uint id3, float d0, float d1)
+{
+    EdgeCounts[edgeId] = 0u;
+    if ((d0 < 0.0) == (d1 < 0.0)) return;
+
+    uint u[4];
+    int n = 0;
+    u[n++] = id0;
+    if (id1 != u[n - 1]) u[n++] = id1;
+    if (id2 != u[n - 1]) u[n++] = id2;
+    if (id3 != u[n - 1]) u[n++] = id3;
+    if (n > 1 && u[0] == u[n - 1]) n--;
+    if (n < 3) return;
+
+    bool forward = d0 < 0.0;
+    uint base = edgeId * 6u;
+    if (n == 3)
+    {
+        EdgeCounts[edgeId] = 3u;
+        if (forward)
+        {
+            EdgeTriangles[base + 0u] = u[0];
+            EdgeTriangles[base + 1u] = u[1];
+            EdgeTriangles[base + 2u] = u[2];
+        }
+        else
+        {
+            EdgeTriangles[base + 0u] = u[0];
+            EdgeTriangles[base + 1u] = u[2];
+            EdgeTriangles[base + 2u] = u[1];
+        }
+    }
+    else
+    {
+        EdgeCounts[edgeId] = 6u;
+        if (forward)
+        {
+            EdgeTriangles[base + 0u] = u[0];
+            EdgeTriangles[base + 1u] = u[1];
+            EdgeTriangles[base + 2u] = u[2];
+            EdgeTriangles[base + 3u] = u[0];
+            EdgeTriangles[base + 4u] = u[2];
+            EdgeTriangles[base + 5u] = u[3];
+        }
+        else
+        {
+            EdgeTriangles[base + 0u] = u[0];
+            EdgeTriangles[base + 1u] = u[2];
+            EdgeTriangles[base + 2u] = u[1];
+            EdgeTriangles[base + 3u] = u[0];
+            EdgeTriangles[base + 4u] = u[3];
+            EdgeTriangles[base + 5u] = u[2];
+        }
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSBuildFineEdges(uint id : SV_DispatchThreadID)
+{
+    // Fine-grid nodes: 33 x 49 x 65, times 3 axes.
+    uint total = 3u * 33u * 49u * 65u;
+    if (id >= total) return;
+    EdgeCounts[id] = 0u;
+    int axis = int(id % 3u);
+    uint node = id / 3u;
+    int nx = int(node % 33u);
+    int ny = int((node / 33u) % 49u);
+    int nz = int(node / (33u * 49u));
+
+    float3 p0 = PMIN + float3(float(nx), float(ny), float(nz)) * FINE_H;
+    float3 p1 = p0;
+    if (axis == 0) p1.x += FINE_H;
+    else if (axis == 1) p1.y += FINE_H;
+    else p1.z += FINE_H;
+
+    uint a = 0u, b = 0u, c = 0u, d = 0u;
+    bool valid = false;
+
+    if (axis == 0)
+    {
+        // X edge, fine cells only: nx 0..31, ny 1..47, nz 1..63.
+        if (nx >= 0 && nx < 32 && ny >= 1 && ny < 48 && nz >= 1 && nz < 64)
+        {
+            int i = nx;
+            a = FineSlot(i, ny - 1, nz - 1);
+            b = FineSlot(i, ny, nz - 1);
+            c = FineSlot(i, ny, nz);
+            d = FineSlot(i, ny - 1, nz);
+            valid = true;
+        }
+    }
+    else if (nx >= 1 && nx < 32)
+    {
+        // Interior fine Y or Z edge.
+        if (axis == 1)
+        {
+            if (ny < 48 && nz >= 1 && nz < 64)
+            {
+                a = FineSlot(nx - 1, ny, nz - 1);
+                b = FineSlot(nx - 1, ny, nz);
+                c = FineSlot(nx, ny, nz);
+                d = FineSlot(nx, ny, nz - 1);
+                valid = true;
+            }
+        }
+        else
+        {
+            if (ny >= 1 && ny < 48 && nz < 64)
+            {
+                a = FineSlot(nx - 1, ny - 1, nz);
+                b = FineSlot(nx, ny - 1, nz);
+                c = FineSlot(nx, ny, nz);
+                d = FineSlot(nx - 1, ny, nz);
+                valid = true;
+            }
+        }
+    }
+    else if (nx == 32)
+    {
+        // Shared LOD transition plane x = 0: fine nodes on the plane connect
+        // two fine cells on x < 0 to one or two coarse cells on x >= 0.
+        if (axis == 1)
+        {
+            if (ny < 48 && nz >= 1 && nz < 64)
+            {
+                int cj = ny / 2;
+                int ckAbove = nz / 2;
+                int ckBelow = (nz - 1) / 2;
+                a = FineSlot(31, ny, nz - 1);
+                b = FineSlot(31, ny, nz);
+                c = CoarseSlot(0, cj, ckAbove);
+                d = CoarseSlot(0, cj, ckBelow);
+                valid = true;
+            }
+        }
+        else if (axis == 2)
+        {
+            if (ny >= 1 && ny < 48 && nz < 64)
+            {
+                int ck = nz / 2;
+                int cjAbove = ny / 2;
+                int cjBelow = (ny - 1) / 2;
+                a = FineSlot(31, ny - 1, nz);
+                b = CoarseSlot(0, cjBelow, ck);
+                c = CoarseSlot(0, cjAbove, ck);
+                d = FineSlot(31, ny, nz);
+                valid = true;
+            }
+        }
+    }
+
+    if (!valid) return;
+    float d0 = Density(p0);
+    float d1 = Density(p1);
+    EmitPolygon(id, a, b, c, d, d0, d1);
+}
+
+[numthreads(64, 1, 1)]
+void CSBuildCoarseEdges(uint id : SV_DispatchThreadID)
+{
+    // Coarse-grid nodes: 17 x 25 x 33, times 3 axes.
+    uint total = 3u * 17u * 25u * 33u;
+    if (id >= total) return;
+    uint edgeId = uint(FINE_CANDIDATES) + id;
+    EdgeCounts[edgeId] = 0u;
+    int axis = int(id % 3u);
+    uint node = id / 3u;
+    int ni = int(node % 17u);
+    int nj = int((node / 17u) % 25u);
+    int nk = int(node / (17u * 25u));
+
+    float3 p0 = PMIN + float3(float(32 + 2 * ni), float(2 * nj), float(2 * nk)) * FINE_H;
+    float3 p1 = p0;
+    if (axis == 0) p1.x += COARSE_H;
+    else if (axis == 1) p1.y += COARSE_H;
+    else p1.z += COARSE_H;
+
+    uint a = 0u, b = 0u, c = 0u, d = 0u;
+    bool valid = false;
+
+    if (axis == 0)
+    {
+        if (ni >= 0 && ni < 16 && nj >= 1 && nj < 24 && nk >= 1 && nk < 32)
+        {
+            a = CoarseSlot(ni, nj - 1, nk - 1);
+            b = CoarseSlot(ni, nj, nk - 1);
+            c = CoarseSlot(ni, nj, nk);
+            d = CoarseSlot(ni, nj - 1, nk);
+            valid = true;
+        }
+    }
+    else if (axis == 1)
+    {
+        if (ni >= 1 && ni < 16 && nj >= 0 && nj < 24 && nk >= 1 && nk < 32)
+        {
+            a = CoarseSlot(ni - 1, nj, nk - 1);
+            b = CoarseSlot(ni - 1, nj, nk);
+            c = CoarseSlot(ni, nj, nk);
+            d = CoarseSlot(ni, nj, nk - 1);
+            valid = true;
+        }
+    }
+    else
+    {
+        if (ni >= 1 && ni < 16 && nj >= 1 && nj < 24 && nk >= 0 && nk < 32)
+        {
+            a = CoarseSlot(ni - 1, nj - 1, nk);
+            b = CoarseSlot(ni, nj - 1, nk);
+            c = CoarseSlot(ni, nj, nk);
+            d = CoarseSlot(ni - 1, nj, nk);
+            valid = true;
+        }
+    }
+
+    if (!valid) return;
+    float d0 = Density(p0);
+    float d1 = Density(p1);
+    EmitPolygon(edgeId, a, b, c, d, d0, d1);
+}
+
+[numthreads(64, 1, 1)]
+void CSBlockReduce(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(EDGE_BLOCKS)) return;
+    uint sum = 0u;
+    uint start = id * 256u;
+    for (uint i = 0u; i < 256u; i++)
+    {
+        uint e = start + i;
+        if (e < uint(NEDGE)) sum += EdgeCounts[e];
+    }
+    BlockSums[id] = sum;
+}
+
+[numthreads(1, 1, 1)]
+void CSScanBlocks(uint id : SV_DispatchThreadID)
+{
+    // 1397 blocks: serial exclusive scan in one GPU thread is tiny and deterministic.
+    uint total = 0u;
+    for (uint b = 0u; b < uint(EDGE_BLOCKS); b++)
+    {
+        BlockOffsets[b] = total;
+        total += BlockSums[b];
+    }
+    Counters[0] = total;
+    Counters[1] = 0u;
+}
+
+[numthreads(256, 1, 1)]
+void CSScatterEdges(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint edgeId = gid.x * 256u + gi;
+    uint count = edgeId < uint(NEDGE) ? EdgeCounts[edgeId] : 0u;
+    gScan[gi] = count;
+    GroupMemoryBarrierWithGroupSync();
+
+    // Deterministic exclusive scan within the 256-edge block.
+    for (uint offset = 1u; offset < 256u; offset <<= 1u)
+    {
+        uint v = (gi >= offset) ? gScan[gi - offset] : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        gScan[gi] = gScan[gi] + v;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint local = (gi == 0u) ? 0u : gScan[gi - 1u];
+    uint write = BlockOffsets[gid.x] + local;
+    if (edgeId < uint(NEDGE))
+    {
+        uint src = edgeId * 6u;
+        for (uint j = 0u; j < count; j++)
+        {
+            IndexBuffer[write + j] = EdgeTriangles[src + j];
+        }
+    }
+}
+
+[numthreads(1, 1, 1)]
+void CSBuildIndirectArgs(uint id : SV_DispatchThreadID)
+{
+    uint count = Counters[0];
+    IndirectArgs[0] = count;
+    IndirectArgs[1] = count > 0u ? 1u : 0u;
+    IndirectArgs[2] = 0u;
+    IndirectArgs[3] = 0u;
+}

@@ -1,0 +1,96 @@
+#pragma kernel SampleDensityGrid
+#pragma kernel ComputeGradients
+#pragma kernel SamplePoints
+
+#include "Common/PlanetCommon.hlsl"
+
+// --- Bindings ---------------------------------------------------------------
+StructuredBuffer<PlanetDesc>     _Planet;      // 1 x 128 B  (uploaded with SetData)
+StructuredBuffer<DensityGridDesc> _Grid;       // 1 x 32 B
+RWStructuredBuffer<float>        _Density;     // dims.w x 4 B
+RWStructuredBuffer<float4>       _Gradient;    // dims.w x 16 B (xyz grad, w density)
+StructuredBuffer<float4>         _Points;      // pointCount x 16 B (xyz pos, w unused)
+RWStructuredBuffer<float4>       _PointData;   // pointCount x 16 B (xyz grad, w density)
+int                              _PointCount;
+
+// --- Grid sampling ----------------------------------------------------------
+// Groups are dispatched as ceil(dims / 4) on each axis.
+[numthreads(4, 4, 4)]
+void SampleDensityGrid(uint3 id : SV_DispatchThreadID)
+{
+    DensityGridDesc g = _Grid[0];
+    int3 dims = g.dims.xyz;
+    if (id.x >= (uint)dims.x || id.y >= (uint)dims.y || id.z >= (uint)dims.z)
+    {
+        return;
+    }
+
+    PlanetDesc d = _Planet[0];
+    float3 p = g.originVoxel.xyz + float3((float)id.x, (float)id.y, (float)id.z) * g.originVoxel.w;
+
+    int index = (int)id.x + dims.x * ((int)id.y + dims.y * (int)id.z);
+    _Density[index] = SampleDensity(d, p);
+}
+
+// --- Grid gradients ---------------------------------------------------------
+// Central differences inside the grid, one-sided differences on the border.
+// This is deliberately derived from the *sampled* grid so that neighbouring
+// nodes that share a sample always agree on the Hermite data.
+[numthreads(4, 4, 4)]
+void ComputeGradients(uint3 id : SV_DispatchThreadID)
+{
+    DensityGridDesc g = _Grid[0];
+    int3 dims = g.dims.xyz;
+    if (id.x >= (uint)dims.x || id.y >= (uint)dims.y || id.z >= (uint)dims.z)
+    {
+        return;
+    }
+
+    int3 i = int3(id);
+    int index = i.x + dims.x * (i.y + dims.y * i.z);
+    float density = _Density[index];
+
+    float inv = 1.0 / max(g.originVoxel.w, 1e-4);
+
+    // X
+    int xm = max(i.x - 1, 0);
+    int xp = min(i.x + 1, dims.x - 1);
+    float dXm = _Density[xm + dims.x * (i.y + dims.y * i.z)];
+    float dXp = _Density[xp + dims.x * (i.y + dims.y * i.z)];
+    float gx = (dXp - dXm) / (float)(xp - xm) * inv;
+
+    // Y
+    int ym = max(i.y - 1, 0);
+    int yp = min(i.y + 1, dims.y - 1);
+    float dYm = _Density[i.x + dims.x * (ym + dims.y * i.z)];
+    float dYp = _Density[i.x + dims.x * (yp + dims.y * i.z)];
+    float gy = (dYp - dYm) / (float)(yp - ym) * inv;
+
+    // Z
+    int zm = max(i.z - 1, 0);
+    int zp = min(i.z + 1, dims.z - 1);
+    float dZm = _Density[i.x + dims.x * (i.y + dims.y * zm)];
+    float dZp = _Density[i.x + dims.x * (i.y + dims.y * zp)];
+    float gz = (dZp - dZm) / (float)(zp - zm) * inv;
+
+    _Gradient[index] = float4(gx, gy, gz, density);
+}
+
+// --- Arbitrary point sampling (physics probes, tests, future colliders) -----
+[numthreads(64, 1, 1)]
+void SamplePoints(uint3 id : SV_DispatchThreadID)
+{
+    int count = _PointCount;
+    int i = (int)id.x;
+    if (i >= count)
+    {
+        return;
+    }
+
+    PlanetDesc d = _Planet[0];
+    float eps = max(d.scaleParams.x * 0.25, 1e-3);
+    float3 p = _Points[i].xyz;
+    float density = SampleDensity(d, p);
+    float3 grad = SampleDensityGradient(d, p, eps);
+    _PointData[i] = float4(grad, density);
+}

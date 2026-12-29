@@ -1,0 +1,17 @@
+{
+    "name": "VoxelTerrainDelivery.PlayableDemo.Tests",
+    "rootNamespace": "VoxelTerrainDelivery.PlayableDemo.Tests",
+    "references": [
+        "VoxelTerrainDelivery",
+        "UnityEngine.TestRunner"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": ["nunit.framework.dll"],
+    "autoReferenced": false,
+    "defineConstraints": ["UNITY_INCLUDE_TESTS"],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

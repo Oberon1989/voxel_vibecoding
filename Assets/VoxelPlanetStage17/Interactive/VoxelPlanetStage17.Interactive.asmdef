@@ -1,0 +1,6 @@
+{
+  "name": "VoxelPlanetStage17.Interactive",
+  "rootNamespace": "VoxelPlanetStage17.Interactive",
+  "references": ["VoxelPlanetStage17.PhaseC"],
+  "autoReferenced": true
+}

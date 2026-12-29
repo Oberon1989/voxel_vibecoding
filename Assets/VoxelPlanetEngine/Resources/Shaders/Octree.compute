@@ -1,0 +1,685 @@
+#pragma kernel ResetOctree
+#pragma kernel RestoreBaseline
+#pragma kernel AssignDesiredDepth
+#pragma kernel SubdivideLeaves
+#pragma kernel PropagateUp
+#pragma kernel ClampDown
+#pragma kernel ResetLeafCounter
+#pragma kernel MergeParents
+#pragma kernel CompactLeaves
+#pragma kernel BuildLeafArgs
+#pragma kernel EnforceBalance
+
+#include "Common/PlanetCommon.hlsl"
+
+// ===========================================================================
+//  GPU sparse octree (Stage 2)
+//
+//  Nodes live in a single linear buffer; child indices live in a parallel
+//  buffer at (nodeIndex * 8 + k). Node 0 is the root. Unused slots are kept
+//  on an atomic LIFO in _FreeStack (FreeList).
+//
+//  Per update the C# side runs:
+//    RestoreBaseline -> AssignDesiredDepth ->
+//      N x [ SubdivideLeaves, PropagateUp(levels deep->shallow),
+//            ClampDown(levels shallow->deep) ] ->
+//      MergeParents -> ResetLeafCounter -> CompactLeaves -> BuildLeafArgs
+//
+//  Balance model: a *restricted* octree. For every internal node the deepest
+//  leaf of any of its 8 child subtrees differs by at most one level from the
+//  shallowest (enforced by PropagateUp + ClampDown). Together with the
+//  subdivision rule (required depth comes from the parent's subtree depth
+//  minus one) this is the invariant Stage 4 transition cells rely on.
+// ===========================================================================
+
+struct OctreeNode
+{
+    float4 centerSize; // xyz: centre (planet space m), w: size (m)
+    int4   meta;       // x parent (-1 root/free), y firstChild slot, z depth, w reserved
+    int4   state;      // x isLeaf, y subtreeMaxDepth, z lodDesiredDepth, w balanceRequirement
+    int4   requests;   // x flags: 1 subdivide, 2 merge-eligible, 4 visible
+};
+
+RWStructuredBuffer<OctreeNode>    _Nodes;
+RWStructuredBuffer<uint>          _Children;     // capacity * 8
+RWStructuredBuffer<uint>          _FreeStack;    // capacity - 1 usable slots
+RWStructuredBuffer<int>           _Balance;      // per node: 2:1 requirement (atomic max)
+RWStructuredBuffer<uint>          _Counters;     // 0 free, 1 nodeCount, 2 visibleLeaves, 3 allocationFailures
+RWStructuredBuffer<VoxelInstance> _LeafInstances;
+RWStructuredBuffer<uint>          _LeafDrawArgs;
+RWStructuredBuffer<uint>          _VisibleLeafIndices; // node index per visible leaf slot (Stage 3 meshing)
+
+StructuredBuffer<PlanetDesc>      _Planet;             // density field (surface test only)
+
+int    _Capacity;
+int    _Level;
+int    _MaxDepth;
+int    _MaxVisibleLeaves;
+int    _OnlyDepth;      // >= 0: compact only leaves of this depth (depth-ordered slots)
+int    _Hysteresis;
+float  _SseScale;      // radians per pixel (vertical FOV)
+float  _SsePixels;     // screen-space error budget in pixels
+int    _FinestDepth;      // depth derived from the editable voxel size (no memory cap)
+float  _CollapseDistance; // camera further than this from the centre -> a single coarse leaf
+float  _DetailRadius;     // leaves this close to the camera are forced to the finest resolution
+int    _BiasDepth;        // coarsest allowed finest depth (altitude budget, keeps the leaf count bounded)
+float  _FrustumPadding;   // metres a node may sit outside the frustum and still stay meshed
+float4 _Camera;        // xyz: camera in planet space
+float4 _Planes[6];     // xyz: inward normal, w: distance
+float4 _RootCenterSize; // xyz: root centre, w: root size
+float4 _Shell;          // x: radius, y: outer shell, z: inner shell, w: root size
+
+// ---------------------------------------------------------------------------
+//  Surface test: a node is only worth subdividing if the isosurface can pass
+//  through it. Without this the resolution ladder refines the whole *shell
+//  volume* around the camera (kilometres of air above the terrain), which
+//  exhausts the node pool and leaves holes in the near surface.
+//
+//  The field is a signed distance in metres, so |d(centre)| > node size means
+//  the surface is further away than the node is big. Slightly relaxed because
+//  the cave/overhang terms perturb the isosurface by a fraction of the voxel
+//  size.
+// ---------------------------------------------------------------------------
+bool NodeMayContainSurface(OctreeNode node)
+{
+    float size = node.centerSize.w;
+    float half = size * 0.5;
+
+    // Coarse boxes are bigger than the planet's curvature can hide: a box that straddles the
+    // nominal sphere keeps the surface even when all eight corners are outside (the shell passes
+    // through the middle). Only worth doing while the box is a large fraction of the planet.
+    if (node.meta.z <= 6)
+    {
+        float radius = length(node.centerSize.xyz);
+        if (abs(radius - _Shell.x) <= half * 1.7320508)
+        {
+            return true;
+        }
+    }
+
+    // Otherwise the box holds geometry only if the isosurface really crosses it, i.e. its corners
+    // do not all share a sign. A distance band around the surface (what this used to test) is a
+    // *volume*: at 500 m leaves it refines hundreds of thousands of empty air boxes, which fills
+    // the node pool below the near surface (visible as holes) and costs a fortune to walk.
+    // Kept as a real loop ([loop]): the density field is far too large to unroll 8 times.
+    bool anySolid = false;
+    bool anyAir = false;
+    [loop]
+    for (int i = 0; i < 8; i++)
+    {
+        float sx = (i & 1) != 0 ? half : -half;
+        float sy = (i & 2) != 0 ? half : -half;
+        float sz = (i & 4) != 0 ? half : -half;
+        if (SampleDensityLod(_Planet[0], node.centerSize.xyz + float3(sx, sy, sz), size) > 0.0)
+        {
+            anySolid = true;
+        }
+        else
+        {
+            anyAir = true;
+        }
+        if (anySolid && anyAir)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsInsideFrustum(float3 center, float radius)
+{
+    [unroll]
+    for (int i = 0; i < 6; i++)
+    {
+        if (dot(_Planes[i].xyz, center) + _Planes[i].w < -(radius + _FrustumPadding))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+//  Initialisation: root node at index 0, all other slots on the free list.
+// ---------------------------------------------------------------------------
+[numthreads(256, 1, 1)]
+void ResetOctree(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= (uint)_Capacity)
+    {
+        return;
+    }
+
+    OctreeNode node;
+    node.centerSize = float4(0.0, 0.0, 0.0, 0.0);
+    node.meta = int4(-1, -1, 0, 0);
+    node.state = int4(0, 0, 0, 0);
+    node.requests = int4(0, 0, 0, 0);
+
+    if (i == 0u)
+    {
+        node.centerSize = float4(_RootCenterSize.xyz, _RootCenterSize.w);
+        node.state = int4(1, 0, 0, 0);
+        _Counters[0] = (uint)(_Capacity - 1);
+        _Counters[1] = 1u;
+        _Counters[2] = 0u;
+        _Counters[3] = 0u;
+    }
+    else
+    {
+        _FreeStack[i - 1u] = i;
+    }
+
+    _Nodes[i] = node;
+}
+
+// ---------------------------------------------------------------------------
+//  Per-update reset of the transient per-node fields.
+// ---------------------------------------------------------------------------
+[numthreads(256, 1, 1)]
+void RestoreBaseline(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= (uint)_Capacity)
+    {
+        return;
+    }
+
+    OctreeNode node = _Nodes[i];
+    if (i != 0u && node.meta.x < 0)
+    {
+        return; // free slot
+    }
+
+    node.state.y = node.meta.z; // subtree depth starts at the node's own depth
+    node.state.w = 0;           // balance requirements are recomputed every update
+    node.requests.x = 0;
+    _Nodes[i] = node;
+    _Balance[i] = 0;
+}
+
+// ---------------------------------------------------------------------------
+//  LOD selection: screen-space error against the camera, with hysteresis so the
+//  tree does not flip between two levels when the camera hovers at a threshold.
+// ---------------------------------------------------------------------------
+[numthreads(256, 1, 1)]
+void AssignDesiredDepth(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= (uint)_Capacity)
+    {
+        return;
+    }
+
+    OctreeNode node = _Nodes[i];
+    if (node.state.x != 1)
+    {
+        return; // leaves only
+    }
+
+    int depth = node.meta.z;
+    float halfDiagonal = node.centerSize.w * 0.8660254f;
+    float radius = length(node.centerSize.xyz);
+
+    // Only nodes that can contain surface geometry are refined or drawn: the rest
+    // of the planet interior stays coarse and costs nothing.
+    bool touchesShell = (radius + halfDiagonal >= _Shell.z) && (radius - halfDiagonal <= _Shell.y);
+
+    int desired = depth;
+    float cameraDistance = length(_Camera.xyz - node.centerSize.xyz);
+
+    // The surface test costs several density samples (noise octaves), so the answer is cached on
+    // the node (meta.w: 0 unknown, 1 no surface, 2 surface) and only recomputed for new slots.
+    // Without the cache the test ran again for every node at every subdivision level.
+    bool mayContainSurface;
+    if (node.meta.w == 0)
+    {
+        mayContainSurface = NodeMayContainSurface(node);
+        node.meta.w = mayContainSurface ? 2 : 1;
+    }
+    else
+    {
+        mayContainSurface = node.meta.w == 2;
+    }
+    bool canRefine = touchesShell && mayContainSurface;
+    if (canRefine)
+    {
+        float distance = max(cameraDistance - halfDiagonal, 1.0f);
+
+        if (_DetailRadius > 0.0)
+        {
+            // Resolution ladder: at the interaction radius the cell is the editable voxel size, and
+            // every doubling of the distance halves the resolution (0.5 m -> 1 m -> 2 m -> 4 m ...),
+            // which is exactly one octree level per doubling. _FinestDepth is the depth derived from
+            // the voxel size without the memory cap, so the cap (min below) never compresses the ladder.
+            int levels = (int)floor(log2(max(distance / _DetailRadius, 1.0)));
+            desired = clamp(_FinestDepth - levels, 0, _FinestDepth);
+        }
+        else
+        {
+            // Fallback: pixel-based screen-space error.
+            float errorBudget = distance * _SseScale * _SsePixels;
+            float raw = log2(max(_RootCenterSize.w / max(errorBudget, 1e-3), 1.0));
+            desired = (int)clamp(floor(raw), 0.0, (float)_MaxDepth);
+        }
+
+        // Memory cap: the newest levels are dropped, the ladder below them stays intact.
+        desired = min(desired, _MaxDepth);
+
+        // Altitude budget: from orbit the whole planet is in view, so its surface is capped to a
+        // coarser resolution. Without it the finest levels alone fill every streaming slot and the
+        // far hemisphere disappears (the planet turns into a small blob near the camera).
+        desired = min(desired, _BiasDepth);
+    }
+
+    // Far away the whole planet becomes one coarse leaf: no subdivision, no per-leaf cost.
+    if (_CollapseDistance > 0.0 && length(_Camera.xyz - _RootCenterSize.xyz) > _CollapseDistance)
+    {
+        desired = 0;
+    }
+
+    // Near the character the resolution has to be the editable voxel size (drill holes), even if
+    // the screen-space error alone would allow a coarser leaf.
+    if (_DetailRadius > 0.0 && cameraDistance <= _DetailRadius)
+    {
+        desired = _MaxDepth;
+    }
+
+    node.state.z = desired;
+
+    int flags = 0;
+    if (canRefine && desired > depth + _Hysteresis)
+    {
+        flags |= 1;
+    }
+    if (touchesShell && IsInsideFrustum(node.centerSize.xyz, halfDiagonal))
+    {
+        flags |= 4;
+    }
+    node.requests.x = flags;
+
+    _Nodes[i] = node;
+}
+
+// ---------------------------------------------------------------------------
+//  Atomic allocation of 8 children from the free list (GPU node allocation).
+// ---------------------------------------------------------------------------
+[numthreads(256, 1, 1)]
+void SubdivideLeaves(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= (uint)_Capacity)
+    {
+        return;
+    }
+
+    OctreeNode node = _Nodes[i];
+    if (node.state.x != 1 || node.meta.z >= _MaxDepth)
+    {
+        return;
+    }
+
+    int balanceRequirement = _Balance[i];
+    int required = max(node.state.z, balanceRequirement);
+    if (required <= node.meta.z)
+    {
+        return;
+    }
+
+    // Children inherit the parent's LOD requirement, so the surface test also has to run
+    // here: air boxes inside the shell band must stay leaves instead of being refined.
+    // A box that only refines because a much finer neighbour needs a 2:1 seam is allowed
+    // exactly one level, otherwise the gate would leave seams of many levels behind.
+    bool forcedByBalance = balanceRequirement > node.meta.z;
+    bool mayContainSurface = node.meta.w == 0 ? NodeMayContainSurface(node) : node.meta.w == 2;
+    node.meta.w = mayContainSurface ? 2 : 1;
+    if (!mayContainSurface)
+    {
+        if (!forcedByBalance)
+        {
+            node.state.z = node.meta.z;
+            _Nodes[i] = node;
+            return;
+        }
+        required = node.meta.z + 1;
+    }
+
+    uint previous;
+    InterlockedAdd(_Counters[0], (uint)-8, previous);
+
+    // previous is the free count *before* the pop: fewer than 8 slots (unsigned
+    // underflow wraps to a huge value) means the pool is exhausted.
+    if (previous < 8u || previous > (uint)_Capacity)
+    {
+        uint ignored;
+        InterlockedAdd(_Counters[0], 8u, ignored);
+        InterlockedAdd(_Counters[3], 1u, ignored);
+        return;
+    }
+
+    uint baseIndex = previous - 8u;
+    int slot = (int)i * 8;
+    float childSize = node.centerSize.w * 0.5;
+
+    [unroll]
+    for (int sub = 0; sub < 8; sub++)
+    {
+        uint childIndex = _FreeStack[baseIndex + (uint)sub];
+        _Children[slot + sub] = childIndex;
+
+        float3 offset = float3(
+            ((sub & 1) != 0) ? 0.25 : -0.25,
+            ((sub & 2) != 0) ? 0.25 : -0.25,
+            ((sub & 4) != 0) ? 0.25 : -0.25);
+
+        OctreeNode child;
+        child.centerSize = float4(node.centerSize.xyz + offset * node.centerSize.w, childSize);
+        child.meta = int4((int)i, -1, node.meta.z + 1, 0);
+        // Inherit the parent's LOD requirement, but never more than one level ahead: LOD is
+        // recomputed for every level of the update anyway (AssignDesiredDepth per iteration).
+        child.state = int4(1, node.meta.z + 1, min(node.state.z, node.meta.z + 1), 0);
+        child.requests = int4(0, 0, 0, 0);
+        _Nodes[childIndex] = child;
+    }
+
+    node.meta.y = slot;
+    node.state.x = 0;
+    node.state.y = node.meta.z + 1;
+    _Nodes[i] = node;
+}
+
+// ---------------------------------------------------------------------------
+//  Bottom-up subtree depth (one level per dispatch, deepest level first).
+// ---------------------------------------------------------------------------
+[numthreads(256, 1, 1)]
+void PropagateUp(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= (uint)_Capacity)
+    {
+        return;
+    }
+
+    OctreeNode node = _Nodes[i];
+    if (node.state.x != 0 || node.meta.z != _Level || node.meta.y < 0)
+    {
+        return;
+    }
+
+    int maxDepth = node.meta.z;
+    [unroll]
+    for (int depthChild = 0; depthChild < 8; depthChild++)
+    {
+        maxDepth = max(maxDepth, _Nodes[_Children[node.meta.y + depthChild]].state.y);
+    }
+
+    node.state.y = maxDepth;
+    _Nodes[i] = node;
+}
+
+// ---------------------------------------------------------------------------
+//  Top-down balance constraint: every child subtree must reach the parent's
+//  subtree depth minus one. This is what makes the tree a restricted octree
+//  (and therefore 2:1 for face neighbours, which Stage 4 relies on).
+// ---------------------------------------------------------------------------
+[numthreads(256, 1, 1)]
+void ClampDown(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= (uint)_Capacity)
+    {
+        return;
+    }
+
+    OctreeNode node = _Nodes[i];
+    if (node.state.x != 0 || node.meta.z != _Level || node.meta.y < 0)
+    {
+        return;
+    }
+
+    int required = max(node.state.y - 1, node.state.w);
+
+    [unroll]
+    for (int clampChild = 0; clampChild < 8; clampChild++)
+    {
+        uint childIndex = _Children[node.meta.y + clampChild];
+        OctreeNode child = _Nodes[childIndex];
+        int want = max(child.state.w, required);
+        if (want > child.state.w)
+        {
+            child.state.w = want;
+            _Nodes[childIndex] = child;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+//  True 2:1 balance over *face neighbours*.
+//
+//  Every leaf descends the tree from the root at six points just outside its
+//  faces and, when the neighbour leaf is more than one level coarser, raises
+//  that neighbour's required depth so it subdivides. This refines only the
+//  actual neighbour shell (a few nodes) instead of whole subtrees, which is
+//  what the sibling-subtree restriction below does and why that one is off.
+// ---------------------------------------------------------------------------
+int FindLeafAt(float3 p)
+{
+    int index = 0;
+    OctreeNode node = _Nodes[0];
+
+    // Outside the root cube nothing is decided by the tree: no neighbour to balance.
+    float3 half = 0.5 * node.centerSize.w;
+    if (any(abs(p - node.centerSize.xyz) > half * 1.001))
+    {
+        return -1;
+    }
+
+    int guard = 0;
+    while (node.state.x == 0 && guard < 32)
+    {
+        int ox = p.x > node.centerSize.x ? 1 : 0;
+        int oy = p.y > node.centerSize.y ? 1 : 0;
+        int oz = p.z > node.centerSize.z ? 1 : 0;
+        int octant = ox | (oy << 1) | (oz << 2);
+        int slot = node.meta.y + octant;
+        if (slot < 0)
+        {
+            return -1;
+        }
+        index = (int)_Children[slot];
+        node = _Nodes[index];
+        guard++;
+    }
+
+    return node.state.x == 1 ? index : -1;
+}
+
+[numthreads(256, 1, 1)]
+void EnforceBalance(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= (uint)_Capacity)
+    {
+        return;
+    }
+
+    OctreeNode mine = _Nodes[i];
+    // The deepest leaves still have to push their neighbours: skipping them leaves a two-level
+    // jump right at the finest LOD, which is exactly where the camera is.
+    if (mine.state.x != 1 || mine.meta.z == 0)
+    {
+        return;
+    }
+
+    float half = mine.centerSize.w * 0.5;
+    float epsilon = max(mine.centerSize.w * 0.01, 0.001);
+
+    [unroll]
+    for (int f = 0; f < 6; f++)
+    {
+        int3 dir = int3(f == 0 ? 1 : (f == 1 ? -1 : 0),
+                        f == 2 ? 1 : (f == 3 ? -1 : 0),
+                        f == 4 ? 1 : (f == 5 ? -1 : 0));
+        float3 p = mine.centerSize.xyz + float3(dir) * (half + epsilon);
+
+        int neighborIndex = FindLeafAt(p);
+        if (neighborIndex < 0 || neighborIndex == (int)i)
+        {
+            continue;
+        }
+
+        OctreeNode neighbor = _Nodes[neighborIndex];
+        if (neighbor.state.x != 1 || neighbor.meta.z >= mine.meta.z - 1)
+        {
+            continue;
+        }
+
+        // The neighbour is at least two levels coarser: require it one level finer. This goes
+        // into a separate requirement buffer, not the node struct: every fine leaf writes its own
+        // neighbour's requirement in the same dispatch, and a read-modify-write of the node buffer
+        // loses most of those writes (the 2:1 invariant then silently has holes).
+        InterlockedMax(_Balance[neighborIndex], mine.meta.z - 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+//  Merging: collapse an internal node whose children are all leaves and none of
+//  them needs more detail. The 8 children go back onto the free list.
+// ---------------------------------------------------------------------------
+[numthreads(256, 1, 1)]
+void MergeParents(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= (uint)_Capacity || i == 0u)
+    {
+        return;
+    }
+
+    OctreeNode node = _Nodes[i];
+    if (node.state.x != 0 || node.meta.y < 0 || node.meta.x < 0)
+    {
+        return;
+    }
+
+    // A node whose own subtree must reach deeper than its own depth can never be merged:
+    // that requirement comes from a deeper sibling subtree (2:1 balance), and collapsing
+    // here would break the balance and make the tree oscillate.
+    if (node.state.w > node.meta.z)
+    {
+        return;
+    }
+
+    int maxRequirement = 0;
+    [unroll]
+    for (int scanChild = 0; scanChild < 8; scanChild++)
+    {
+        OctreeNode child = _Nodes[_Children[node.meta.y + scanChild]];
+        if (child.state.x != 1)
+        {
+            return; // not all children are leaves yet
+        }
+        maxRequirement = max(maxRequirement, max(child.state.z, child.state.w));
+    }
+
+    if (maxRequirement > node.meta.z)
+    {
+        return; // somebody still needs more detail
+    }
+
+    uint previous;
+    InterlockedAdd(_Counters[0], 8u, previous);
+    if (previous + 8u > (uint)(_Capacity - 1))
+    {
+        uint ignored;
+        InterlockedAdd(_Counters[0], (uint)-8, ignored);
+        return;
+    }
+
+    [unroll]
+    for (int freeChild = 0; freeChild < 8; freeChild++)
+    {
+        uint childIndex = _Children[node.meta.y + freeChild];
+        _FreeStack[previous + (uint)freeChild] = childIndex;
+
+        OctreeNode freed;
+        freed.centerSize = float4(0.0, 0.0, 0.0, 0.0);
+        freed.meta = int4(-1, -1, 0, 0);
+        freed.state = int4(0, 0, 0, 0);
+        freed.requests = int4(0, 0, 0, 0);
+        _Nodes[childIndex] = freed;
+    }
+
+    node.meta.y = -1;
+    node.state.x = 1;
+    node.state.y = node.meta.z;
+    node.state.w = 0;
+    node.requests.x = 0;
+    _Nodes[i] = node;
+}
+
+[numthreads(1, 1, 1)]
+void ResetLeafCounter(uint3 id : SV_DispatchThreadID)
+{
+    _Counters[2] = 0u;
+}
+
+// ---------------------------------------------------------------------------
+//  Visible leaf compaction: one instance per leaf inside the frustum, coloured
+//  by LOD level (deep = blue, coarse = orange). No readback is involved.
+// ---------------------------------------------------------------------------
+[numthreads(256, 1, 1)]
+void CompactLeaves(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= (uint)_Capacity)
+    {
+        return;
+    }
+
+    OctreeNode node = _Nodes[i];
+    if (node.state.x != 1 || (node.requests.x & 4) == 0)
+    {
+        return;
+    }
+
+    // Slots are filled depth by depth, finest first: when the visible-leaf budget runs out,
+    // the coarse far shell is dropped instead of punching holes into the near surface
+    // (which is what an arbitrary node-buffer order produced: scattered cells in the view).
+    if (_OnlyDepth >= 0 && node.meta.z != _OnlyDepth)
+    {
+        return;
+    }
+
+    uint slot;
+    InterlockedAdd(_Counters[2], 1u, slot);
+    if (slot >= (uint)_Capacity || slot >= (uint)_MaxVisibleLeaves)
+    {
+        return;
+    }
+
+    // Stage 3 consumes this list: one node index per visible leaf slot.
+    _VisibleLeafIndices[slot] = i;
+
+    // Stage 4 needs the reverse mapping (node -> slot): a fine leaf reads its coarse seam
+    // neighbour's cell vertex through it to weld the transition band.
+    node.requests.y = (int)slot + 1;
+    _Nodes[i] = node;
+
+    float t = saturate((float)node.meta.z / max((float)_MaxDepth, 1.0f));
+    float3 lodColor = lerp(float3(0.16, 0.46, 0.95), float3(1.0, 0.34, 0.12), t);
+
+    VoxelInstance instance;
+    instance.positionScale = float4(node.centerSize.xyz, node.centerSize.w);
+    instance.color = float4(lodColor, 1.0);
+    _LeafInstances[slot] = instance;
+}
+
+[numthreads(1, 1, 1)]
+void BuildLeafArgs(uint3 id : SV_DispatchThreadID)
+{
+    _LeafDrawArgs[0] = 36u;
+    _LeafDrawArgs[1] = _Counters[2];
+    _LeafDrawArgs[2] = 0u;
+    _LeafDrawArgs[3] = 0u;
+}

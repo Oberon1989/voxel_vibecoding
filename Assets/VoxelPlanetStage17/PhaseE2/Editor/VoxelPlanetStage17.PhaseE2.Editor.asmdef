@@ -1,0 +1,13 @@
+{
+  "name": "VoxelPlanetStage17.PhaseE2.Editor",
+  "rootNamespace": "VoxelPlanetStage17.PhaseE2.Editor",
+  "references": [
+    "VoxelPlanetStage17.PhaseE2",
+    "VoxelPlanetStage17.PhaseB",
+    "VoxelPlanetStage17.PhaseC"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": true
+}

@@ -1,0 +1,238 @@
+#pragma kernel Reset
+#pragma kernel Roots
+#pragma kernel Begin
+#pragma kernel Classify
+#pragma kernel ScanBlocks
+#pragma kernel ScanGroups
+#pragma kernel Reserve
+#pragma kernel Emit
+#pragma kernel RecordBalance
+#pragma kernel CheckBalance
+#pragma kernel StartBalance
+#pragma kernel CommitNodes
+#pragma kernel CommitState
+#pragma kernel IdentityProbe
+
+#include "../../PhaseB/CanonicalIdentity.hlsl"
+
+// box = minimum lattice xyz, level. link = child base, parent, reserved, reserved.
+struct StageCNode { uint4 box; uint4 link; };
+RWStructuredBuffer<StageCNode> _Nodes;
+// count, error, scan total, snapshot count, reserved...
+RWStructuredBuffer<uint> _State;
+RWStructuredBuffer<uint> _Marks;
+RWStructuredBuffer<uint> _Offsets;
+RWStructuredBuffer<uint> _Groups;
+RWStructuredBuffer<uint> _BalanceStats;
+RWStructuredBuffer<StageCNode> _PreviousNodes;
+RWStructuredBuffer<uint> _PreviousState;
+StructuredBuffer<float> _Thresholds;
+int _Capacity, _GroupCount, _Level, _TargetLevel, _Mode, _Reverse, _Round, _Balancing, _DispatchBase;
+int3 _Focus;
+float4 _Player;
+float _Hysteresis;
+static const uint NONE = 0xffffffffu;
+static const uint ERROR_CAPACITY = 1u;
+static const uint ERROR_CHILD_RANGE = 4u;
+uint Width(uint level) { return 1u << (13u-level); }
+
+[numthreads(1,1,1)]
+void Reset(uint3 id : SV_DispatchThreadID)
+{
+    for (uint i=0;i<8;i++) _State[i]=0;
+    if (_Capacity<512) { _State[1]=ERROR_CAPACITY; return; }
+    _State[0]=512;
+}
+[numthreads(64,1,1)]
+void Roots(uint3 id : SV_DispatchThreadID)
+{
+    uint i=id.x+(uint)_DispatchBase;
+    if(i>=512 || _State[1]!=0) return;
+    StageCNode n;
+    n.box=uint4((i/64)*256,((i/8)%8)*256,(i%8)*256,5);
+    n.link=uint4(NONE,NONE,0,0);
+    _Nodes[i]=n;
+}
+[numthreads(1,1,1)]
+void Begin(uint3 id : SV_DispatchThreadID) { _State[3]=_State[0]; }
+bool PreviousSplit(StageCNode target)
+{
+    if(_PreviousState[5]==0 || _PreviousState[1]!=0)return false;
+    uint3 p=target.box.xyz;
+    uint index=(p.x/256)*64+(p.y/256)*8+p.z/256;
+    for(uint depth=0;depth<=8;depth++) {
+        if(index>=_PreviousState[0])return false;
+        StageCNode n=_PreviousNodes[index];
+        if(n.box.w==target.box.w)return n.link.x!=NONE;
+        if(n.link.x==NONE || n.box.w>=target.box.w)return false;
+        uint3 mid=n.box.xyz+Width(n.box.w)/2;
+        uint child=(p.x>=mid.x?1u:0u)|(p.y>=mid.y?2u:0u)|(p.z>=mid.z?4u:0u);
+        index=n.link.x+child;
+    }
+    return false;
+}
+float DistanceToBox(StageCNode n)
+{
+    float3 lo=(float3)n.box.xyz*0.5-512.0;
+    float3 hi=lo+Width(n.box.w)*0.5;
+    return length(max(max(lo-_Player.xyz,_Player.xyz-hi),0.0));
+}
+
+[numthreads(256,1,1)]
+void Classify(uint3 id : SV_DispatchThreadID)
+{
+    uint i=id.x+(uint)_DispatchBase;
+    if(i>=(uint)_Capacity) return;
+    if(_Reverse!=0) i=(uint)_Capacity-1-i;
+    uint mark=0;
+    if(_State[1]==0 && i<_State[3]) {
+        StageCNode n=_Nodes[i];
+        if(n.link.x==NONE && n.box.w==(uint)_Level && n.box.w<(uint)_TargetLevel) {
+            if(_Mode==0) mark=1;
+            else if(_Mode==1) {
+                uint w=Width(n.box.w);
+                bool inside=all(_Focus >= int3(n.box.xyz)) && all(_Focus < int3(n.box.xyz+w));
+                if(inside) mark=1;
+            }
+            else {
+                float radius=_Thresholds[n.box.w-5],distance=DistanceToBox(n);
+                // A 1 mm conservative margin avoids losing boundary intersections.
+                if(distance<=radius+0.001 ||
+                    (distance<=radius+_Hysteresis+0.001 && PreviousSplit(n))) mark=1;
+            }
+        }
+    }
+    _Marks[i]=mark;
+}
+
+groupshared uint Scan[256];
+// Inclusive scan within a block, with barriers separating reads and writes.
+void BlockScan(uint lane,uint value)
+{
+    Scan[lane]=value;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint step=1;step<256;step*=2) {
+        uint sourceLane=lane>=step?lane-step:0;
+        uint add=lane>=step?Scan[sourceLane]:0;
+        GroupMemoryBarrierWithGroupSync();
+        Scan[lane]+=add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+[numthreads(256,1,1)]
+void ScanBlocks(uint3 id : SV_DispatchThreadID,uint3 group : SV_GroupID,uint lane : SV_GroupIndex)
+{
+    // Every lane enters BlockScan, including padded lanes and idle balance passes.
+    uint v=0;
+    uint i=id.x+(uint)_DispatchBase;
+    if(i<(uint)_Capacity && (_Balancing==0 || _State[4]!=0)) v=_Marks[i];
+    BlockScan(lane,v);
+    if(i<(uint)_Capacity) _Offsets[i]=Scan[lane]-v;
+    if(lane==255) _Groups[group.x+(uint)_DispatchBase/256]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanGroups(uint lane : SV_GroupIndex)
+{
+    // At most 65535 dispatch groups. Each lane handles one contiguous range.
+    uint chunk=((uint)_GroupCount+255)/256;
+    uint first=lane*chunk, end=min(first+chunk,(uint)_GroupCount), sum=0;
+    for(uint i=first;i<end;i++) sum+=_Groups[i];
+    BlockScan(lane,sum);
+    uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++) { uint v=_Groups[j]; _Groups[j]=prefix; prefix+=v; }
+    if(lane==255) _State[2]=Scan[255];
+}
+[numthreads(1,1,1)]
+void Reserve(uint3 id : SV_DispatchThreadID)
+{
+    if(_State[1]!=0) return;
+    uint count=_State[0], total=_State[2];
+    if(count!=_State[3] || count>(uint)_Capacity) { _State[1]=ERROR_CHILD_RANGE; return; }
+    if(total>(0xffffffffu-count)/8) { _State[1]=ERROR_CHILD_RANGE; _State[7]=8; return; }
+    uint required=count+total*8;
+    _State[6]=max(_State[6],required);
+    if(required>(uint)_Capacity) { _State[1]=ERROR_CAPACITY; _State[7]=1; return; }
+    _State[0]=count+total*8;
+}
+void RejectChildRange()
+{
+    uint ignored;
+    InterlockedOr(_State[1],ERROR_CHILD_RANGE,ignored);
+}
+[numthreads(1,1,1)]
+void RecordBalance(uint3 id : SV_DispatchThreadID)
+{
+    _BalanceStats[_Round]=_State[1]==0?_State[2]:0;
+    _State[4]=(_State[1]==0 && _State[2]!=0)?1:0;
+}
+[numthreads(1,1,1)]
+void CheckBalance(uint3 id : SV_DispatchThreadID)
+{
+    if(_State[1]==0 && _State[2]!=0)_State[1]=3;
+    if(_State[1]==0)_State[5]=1;
+}
+[numthreads(1,1,1)]
+void StartBalance(uint3 id : SV_DispatchThreadID)
+{
+    _State[4]=1; _State[5]=0;
+}
+[numthreads(256,1,1)]
+void CommitNodes(uint3 id : SV_DispatchThreadID)
+{
+    uint i=id.x+(uint)_DispatchBase;
+    if(_State[1]==0 && _State[5]!=0 && i<_State[0])_PreviousNodes[i]=_Nodes[i];
+}
+[numthreads(1,1,1)]
+void CommitState(uint3 id : SV_DispatchThreadID)
+{
+    if(_State[1]==0 && _State[5]!=0) { _PreviousState[0]=_State[0]; _PreviousState[1]=1; }
+}
+[numthreads(256,1,1)]
+void Emit(uint3 id : SV_DispatchThreadID)
+{
+    if(_Balancing!=0 && _State[4]==0)return;
+    uint i=id.x+(uint)_DispatchBase;
+    if(i>=(uint)_Capacity) return;
+    if(_Reverse!=0) i=(uint)_Capacity-1-i;
+    if(_State[1]!=0 || i>=_State[3] || i>=(uint)_Capacity || _Marks[i]==0) return;
+    uint snapshot=_State[3],newCount=_State[0],total=_State[2];
+    uint localRank=_Offsets[i],blockRank=_Groups[i/256];
+    // Validate before addition or multiplication so a corrupt prefix cannot wrap.
+    if(snapshot>newCount || newCount>(uint)_Capacity || (newCount-snapshot)%8!=0 ||
+       (newCount-snapshot)/8!=total || localRank>=total || blockRank>=total-localRank) {
+        RejectChildRange(); return;
+    }
+    uint rank=localRank+blockRank;
+    uint base=snapshot+rank*8;
+    if(newCount<8 || base<snapshot || base>newCount-8) { RejectChildRange(); return; }
+    StageCNode parent=_Nodes[i];
+    if(parent.link.x!=NONE || parent.box.w<5 || parent.box.w>=13) { RejectChildRange(); return; }
+    uint width=Width(parent.box.w);
+    if(any(parent.box.xyz>2048u-width) || any((parent.box.xyz & (width-1))!=0)) {
+        RejectChildRange(); return;
+    }
+    uint halfWidth=Width(parent.box.w+1);
+    parent.link.x=base;
+    _Nodes[i]=parent;
+    for(uint child=0;child<8;child++) {
+        uint3 offset=uint3(child&1,(child>>1)&1,(child>>2)&1)*halfWidth;
+        StageCNode n;
+        n.box=uint4(parent.box.xyz+offset,parent.box.w+1);
+        n.link=uint4(NONE,i,0,0);
+        _Nodes[base+child]=n;
+    }
+}
+
+StructuredBuffer<Stage17BKey> _Keys;
+RWStructuredBuffer<uint4> _KeyResults;
+int _KeyCount;
+[numthreads(64,1,1)]
+void IdentityProbe(uint3 id : SV_DispatchThreadID)
+{
+    if(id.x>=(uint)_KeyCount) return;
+    Stage17BKey k=_Keys[id.x];
+    uint w=0;
+    if(k.kind==1) Stage17BWidth(k.a,w);
+    Stage17BKey other=_Keys[(_KeyCount-1)-(int)id.x];
+    _KeyResults[id.x]=uint4(Stage17BHash(k),Stage17BEqual(k,other)?1:0,Stage17BLess(k,other)?1:0,w);
+}

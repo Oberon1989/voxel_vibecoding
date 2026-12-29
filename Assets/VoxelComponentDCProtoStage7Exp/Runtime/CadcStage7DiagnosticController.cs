@@ -1,0 +1,533 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using UnityEngine;
+
+namespace VoxelComponentDCProtoStage7Exp
+{
+    /// <summary>
+    /// Stage 7 isolated diagnostic controller. It drives the actual Stage 7 GPU
+    /// generator and renderer. Rejected geometry is shown only as a labeled diagnostic
+    /// marker and is never bound to the accepted renderer.
+    /// </summary>
+    [ExecuteAlways]
+    public sealed class CadcStage7DiagnosticController : MonoBehaviour
+    {
+        public Camera diagnosticCamera;
+        public Light diagnosticLight;
+        public CadcStage7Renderer terrainRenderer;
+        public int captureWidth = 1280;
+        public int captureHeight = 720;
+
+        public string LastConfigId { get; private set; } = "NONE";
+        public string LastGeometryHash { get; private set; } = "";
+        public string LastDisplayClass { get; private set; } = "NONE";
+        public string LastMode { get; private set; } = "SHADED";
+        public string LastView { get; private set; } = "OVERVIEW";
+
+        private Material normalMaterial;
+        private CadcRunResult lastRun;
+        private CadcTestConfig lastConfig;
+        private int lastMixedPolygons;
+        private readonly List<string> logLines = new List<string>();
+
+        public static CadcTestConfig ResolveConfig(string id)
+        {
+            switch (id)
+            {
+                case "I1_PlanetBaseline": return CadcTestConfigs.I1();
+                case "I8_MixedLodPlanet": return CadcTestConfigs.I8();
+                case "M2": return CadcTestConfigs.M2();
+                case "M11": return CadcTestConfigs.M11();
+                case "M3": return CadcTestConfigs.M3();
+                case "M3_MultiComponent": return CadcTestConfigs.M3();
+                case "M4": return CadcTestConfigs.M4();
+                case "S7_MultiComponentMixed": return CadcTestConfigs.S7_MultiComponentMixed();
+                case "S7_TunnelMixedClone": return CadcTestConfigs.S7_TunnelMixedClone();
+                case "M5": return CadcTestConfigs.M5();
+                case "M6": return CadcTestConfigs.M6();
+                case "M7": return CadcTestConfigs.M7();
+                case "M12": return CadcTestConfigs.M12();
+                case "I2": return CadcTestConfigs.I2();
+                case "I7": return CadcTestConfigs.I7();
+                case "I3": return CadcTestConfigs.I3();
+                case "I4": return CadcTestConfigs.I4();
+                case "I5": return CadcTestConfigs.I5();
+                case "I6": return CadcTestConfigs.I6();
+                case "I9": return CadcTestConfigs.I9();
+                case "I10": return CadcTestConfigs.I10();
+                default: return null;
+            }
+        }
+
+        public void EnsureSceneReferences()
+        {
+            if (diagnosticCamera == null) diagnosticCamera = Camera.main;
+            if (diagnosticCamera == null)
+            {
+                var cgo = new GameObject("Stage7_DiagnosticCamera");
+                diagnosticCamera = cgo.AddComponent<Camera>();
+            }
+            if (diagnosticLight == null)
+            {
+                var lgo = new GameObject("Stage7_DiagnosticLight");
+                diagnosticLight = lgo.AddComponent<Light>();
+                diagnosticLight.type = LightType.Directional;
+                diagnosticLight.intensity = 1.2f;
+                diagnosticLight.transform.rotation = Quaternion.Euler(50f, -35f, 0f);
+            }
+            if (terrainRenderer == null) terrainRenderer = GetComponent<CadcStage7Renderer>();
+            if (terrainRenderer == null) terrainRenderer = gameObject.AddComponent<CadcStage7Renderer>();
+            terrainRenderer.EnsureComponents();
+            if (normalMaterial == null)
+            {
+                Shader sh = Resources.Load<Shader>("CadcStage7NormalViz");
+                if (sh == null) sh = Shader.Find("CadcStage7/NormalViz");
+                if (sh == null) sh = Shader.Find("Sprites/Default");
+                normalMaterial = new Material(sh);
+                normalMaterial.hideFlags = HideFlags.HideAndDontSave;
+            }
+        }
+
+        public string ApplyConfig(string id)
+        {
+            EnsureSceneReferences();
+            var cfg = ResolveConfig(id);
+            if (cfg == null)
+            {
+                Debug.LogError("Stage7 unknown diagnostic config: " + id);
+                return null;
+            }
+            CadcRunResult r;
+            using (var runner = new CadcGpuRunner()) r = runner.Build(cfg);
+            lastConfig = cfg;
+            lastRun = r;
+            LastConfigId = cfg.Name;
+            LastGeometryHash = HashResult(r);
+            LastDisplayClass = r.RegionValid ? "ACCEPTED" : "REJECTED_DIAGNOSTIC_ONLY";
+            lastMixedPolygons = MixedLevelPolygonCount(r);
+            float extent = cfg.FineDim * 0.015625f;
+            terrainRenderer.ShowWireframe = false;
+            terrainRenderer.ShowLODBoundaries = false;
+            terrainRenderer.ShowRejectedDiagnostic = true;
+            terrainRenderer.ApplyResult(r, extent);
+            string line = string.Format(CultureInfo.InvariantCulture,
+                "CONFIG {0} CLASS {1} VALID {2} REJECT {3} HASH {4} V {5} T {6} LEVELS {7} MIXED {8} WINDING {9} NM {10} BOUNDARY {11} CELLS {12} GPU {13} API {14}",
+                cfg.Name, LastDisplayClass, r.RegionValid, r.RejectCode, LastGeometryHash,
+                r.AcceptedVertexCount, r.AcceptedTriangleCount, LODLevels(r), lastMixedPolygons,
+                r.GpuWindingConflicts, r.GpuNonManifoldEdges, r.GpuWindingBoundaryEdges, r.CellCountFinal,
+                SystemInfo.graphicsDeviceName, SystemInfo.graphicsDeviceVersion);
+            Debug.Log("STAGE7_DIAG " + line);
+            logLines.Add(line);
+            return line;
+        }
+
+        public void SetMode(string mode)
+        {
+            EnsureSceneReferences();
+            LastMode = mode;
+            bool accepted = lastRun != null && lastRun.RegionValid;
+            if (!accepted)
+            {
+                return;
+            }
+            terrainRenderer.ShowLODBoundaries = false;
+            terrainRenderer.SetLODBoundary(false);
+            terrainRenderer.SetVisualMode(mode, normalMaterial);
+        }
+
+        private static Vector3[] AcceptedVertices(CadcRunResult r)
+        {
+            if (r.AcceptedPositions == null) return new Vector3[0];
+            int n = r.AcceptedVertexCount;
+            var v = new Vector3[n];
+            for (int i = 0; i < n; i++)
+                v[i] = new Vector3(r.AcceptedPositions[i * 3], r.AcceptedPositions[i * 3 + 1], r.AcceptedPositions[i * 3 + 2]);
+            return v;
+        }
+
+        private static bool BoundsAndMixedCenter(CadcRunResult r, out Vector3 center, out Vector3 size, out Vector3 mixedCenter, out bool hasMixed)
+        {
+            var verts = AcceptedVertices(r);
+            hasMixed = false;
+            mixedCenter = Vector3.zero;
+            if (verts.Length == 0)
+            {
+                center = Vector3.zero; size = Vector3.zero;
+                return false;
+            }
+            var b = new Bounds(verts[0], Vector3.zero);
+            foreach (var p in verts) b.Encapsulate(p);
+            center = b.center; size = b.size;
+            if (r.AcceptedRootKeys != null && r.AcceptedIndices != null && r.AcceptedProv != null && r.AcceptedProv.Length == r.AcceptedVertexCount)
+            {
+                var groups = new Dictionary<uint, HashSet<int>>();
+                for (int t = 0; t < r.AcceptedTriangleCount; t++)
+                {
+                    uint rk = r.AcceptedRootKeys[t];
+                    if (!groups.TryGetValue(rk, out var set)) { set = new HashSet<int>(); groups[rk] = set; }
+                    for (int j = 0; j < 3; j++) set.Add(r.AcceptedIndices[t * 3 + j]);
+                }
+                Vector3 sum = Vector3.zero; int cnt = 0;
+                var mixedCentroids = new List<Vector3>();
+                foreach (var kv in groups)
+                {
+                    int minL = 99, maxL = -1;
+                    foreach (int vi in kv.Value)
+                    {
+                        int lvl = (int)(r.AcceptedProv[vi] & 7u);
+                        if (lvl < minL) minL = lvl;
+                        if (lvl > maxL) maxL = lvl;
+                    }
+                    if (maxL - minL == 1)
+                    {
+                        Vector3 psum = Vector3.zero; int pc = 0;
+                        foreach (int vi in kv.Value) { sum += verts[vi]; cnt++; psum += verts[vi]; pc++; }
+                        if (pc > 0) mixedCentroids.Add(psum / pc);
+                    }
+                }
+                if (cnt > 0)
+                {
+                    hasMixed = true;
+                    // Choose the mixed polygon centroid on the camera-facing side of the
+                    // bounds so a close-up actually frames a mixed L5/L6 polygon rather
+                    // than an averaged point that can fall inside a curved surface.
+                    Vector3 dir = new Vector3(1f, 0.55f, 1.15f).normalized;
+                    float best = float.NegativeInfinity;
+                    Vector3 bestC = sum / cnt;
+                    foreach (var pc in mixedCentroids)
+                    {
+                        float score = Vector3.Dot(pc - center, dir);
+                        if (score > best) { best = score; bestC = pc; }
+                    }
+                    mixedCenter = bestC;
+                }
+            }
+            return true;
+        }
+
+        public void SetView(string view, float domainExtent)
+        {
+            EnsureSceneReferences();
+            LastView = view;
+            Vector3 center = new Vector3(domainExtent * 0.5f, domainExtent * 0.5f, domainExtent * 0.5f);
+            Vector3 size = Vector3.one * domainExtent;
+            Vector3 mixedCenter = center;
+            bool hasMixed = false;
+            bool accepted = lastRun != null && lastRun.RegionValid;
+            if (accepted) BoundsAndMixedCenter(lastRun, out center, out size, out mixedCenter, out hasMixed);
+            var cam = diagnosticCamera;
+            cam.fieldOfView = 35f;
+            cam.nearClipPlane = 0.001f;
+            cam.farClipPlane = 50f;
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color(0.055f, 0.065f, 0.08f, 1f);
+            cam.allowHDR = false;
+            cam.allowMSAA = true;
+            Vector3 target;
+            float radius;
+            Vector3 dir;
+            float extent = domainExtent;
+            if (!accepted)
+            {
+                target = center;
+                radius = Mathf.Max(0.1f, size.magnitude * 0.5f);
+                dir = new Vector3(1f, 0.6f, 1.1f).normalized;
+            }
+            else if (view == "CLOSE_L5_L6")
+            {
+                target = hasMixed ? mixedCenter : center;
+                dir = new Vector3(1f, 0.65f, 1.15f).normalized;
+                radius = Mathf.Max(0.02f, extent * 0.5f);
+            }
+            else if (view == "CLOSE_MULTIROOT" || view == "CLOSE_M2" || view == "CLOSE_M11")
+            {
+                target = hasMixed ? mixedCenter : center;
+                dir = new Vector3(1f, 0.34f, 1.15f).normalized;
+                radius = Mathf.Max(0.02f, extent * 0.5f);
+            }
+            else if (view == "TUNNEL_OPENING")
+            {
+                target = center;
+                dir = new Vector3(-1f, 0.10f, 0.06f).normalized;
+                radius = Mathf.Max(0.05f, size.magnitude * 0.5f);
+            }
+            else if (view == "TUNNEL_INTERIOR")
+            {
+                target = center;
+                dir = new Vector3(-1f, 0.0f, 0.0f).normalized;
+                radius = Mathf.Max(0.05f, size.magnitude * 0.5f);
+            }
+            else if (view == "OVERHANG_ARCH")
+            {
+                target = hasMixed ? mixedCenter : center;
+                dir = new Vector3(1f, -0.45f, 1.15f).normalized;
+                radius = Mathf.Max(0.02f, extent * 0.5f);
+            }
+            else if (view == "MULTI_COMPONENT")
+            {
+                target = center;
+                dir = new Vector3(1f, 0.45f, 1.15f).normalized;
+                radius = Mathf.Max(0.05f, size.magnitude * 0.5f);
+            }
+            else
+            {
+                target = center;
+                dir = new Vector3(1f, 0.72f, 1.15f).normalized;
+                radius = Mathf.Max(0.05f, size.magnitude * 0.5f);
+            }
+            float dist;
+            if (view == "OVERVIEW" || view == "MULTI_COMPONENT") dist = radius * 2.15f;
+            else if (!accepted) dist = radius * 2.35f;
+            else if (view == "TUNNEL_OPENING") dist = extent * 0.28f;
+            else if (view == "TUNNEL_INTERIOR") dist = extent * 0.18f;
+            else if (view == "CLOSE_L5_L6") dist = Mathf.Max(0.085f, extent * 0.19f);
+            else if (view == "OVERHANG_ARCH") dist = Mathf.Max(0.10f, extent * 0.24f);
+            else dist = Mathf.Max(0.055f, extent * 0.17f);
+            cam.transform.position = target + dir * dist;
+            cam.transform.rotation = Quaternion.LookRotation((target - cam.transform.position).normalized, Vector3.up);
+            cam.aspect = (float)captureWidth / Mathf.Max(1, captureHeight);
+        }
+
+        public string Capture(string configId, string view, string mode, string fileName, string outDir, string metaDir)
+        {
+            EnsureSceneReferences();
+            string applied = ApplyConfig(configId);
+            if (applied == null) return null;
+            bool accepted = lastRun.RegionValid;
+            if (!accepted) mode = "SHADED";
+            SetView(view, lastConfig.FineDim * 0.015625f);
+            SetMode(mode);
+            if (accepted && mode == "SHADED" && view != "OVERVIEW" && view != "TUNNEL_INTERIOR" && view != "TUNNEL_OPENING")
+            {
+                terrainRenderer.SetLODBoundary(true);
+            }
+            Directory.CreateDirectory(outDir);
+            Directory.CreateDirectory(metaDir);
+            string pngPath = Path.Combine(outDir, fileName + ".png");
+            string metaPath = Path.Combine(metaDir, fileName + ".json");
+            var rt = new RenderTexture(captureWidth, captureHeight, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            rt.antiAliasing = 4;
+            rt.Create();
+            var prevTarget = diagnosticCamera.targetTexture;
+            var prevActive = RenderTexture.active;
+            try
+            {
+                diagnosticCamera.targetTexture = rt;
+                diagnosticCamera.Render();
+                RenderTexture.active = rt;
+                var tex = new Texture2D(captureWidth, captureHeight, TextureFormat.RGB24, false);
+                tex.ReadPixels(new Rect(0, 0, captureWidth, captureHeight), 0, 0);
+                tex.Apply();
+                RenderTexture.active = prevActive;
+                byte[] png = tex.EncodeToPNG();
+                UnityEngine.Object.DestroyImmediate(tex);
+                File.WriteAllBytes(pngPath, png);
+            }
+            finally
+            {
+                diagnosticCamera.targetTexture = prevTarget;
+                RenderTexture.active = prevActive;
+                rt.Release();
+                UnityEngine.Object.DestroyImmediate(rt);
+            }
+            string sha;
+            using (var s = SHA256.Create())
+            {
+                byte[] h = s.ComputeHash(File.ReadAllBytes(pngPath));
+                var sbHex = new StringBuilder(h.Length * 2);
+                foreach (byte b in h) sbHex.Append(b.ToString("X2", CultureInfo.InvariantCulture));
+                sha = sbHex.ToString();
+            }
+            Vector3 cp = diagnosticCamera.transform.position;
+            Vector3 ce = diagnosticCamera.transform.eulerAngles;
+            Vector3 cf = diagnosticCamera.transform.forward;
+            var inv = CultureInfo.InvariantCulture;
+            var sb = new StringBuilder();
+            sb.Append("{\n");
+            sb.AppendFormat(inv, "  \"file\": \"{0}\",\n", fileName + ".png");
+            sb.AppendFormat(inv, "  \"screenshot_sha256\": \"{0}\",\n", sha);
+            sb.AppendFormat(inv, "  \"configuration_id\": \"{0}\",\n", lastConfig.Name);
+            sb.AppendFormat(inv, "  \"configuration_key\": \"{0}\",\n", configId);
+            sb.AppendFormat(inv, "  \"scene_identifier\": \"Assets/VoxelComponentDCProtoStage7Exp/Scenes/Stage7_TopologyClosure_Diagnostic.unity\",\n");
+            sb.AppendFormat(inv, "  \"camera_identifier\": \"Stage7_DiagnosticCamera\",\n");
+            sb.AppendFormat(inv, "  \"camera_position\": [{0:R}, {1:R}, {2:R}],\n", cp.x, cp.y, cp.z);
+            sb.AppendFormat(inv, "  \"camera_euler\": [{0:R}, {1:R}, {2:R}],\n", ce.x, ce.y, ce.z);
+            sb.AppendFormat(inv, "  \"camera_forward\": [{0:R}, {1:R}, {2:R}],\n", cf.x, cf.y, cf.z);
+            sb.AppendFormat(inv, "  \"camera_fov\": {0:R},\n", diagnosticCamera.fieldOfView);
+            sb.AppendFormat(inv, "  \"view\": \"{0}\",\n", view);
+            sb.AppendFormat(inv, "  \"mode\": \"{0}\",\n", mode);
+            sb.AppendFormat(inv, "  \"resolution\": \"{0}x{1}\",\n", captureWidth, captureHeight);
+            sb.AppendFormat(inv, "  \"gpu\": \"{0}\",\n", Escape(SystemInfo.graphicsDeviceName));
+            sb.AppendFormat(inv, "  \"graphics_api\": \"{0}\",\n", Escape(SystemInfo.graphicsDeviceVersion));
+            sb.AppendFormat(inv, "  \"graphics_device_type\": \"{0}\",\n", SystemInfo.graphicsDeviceType);
+            sb.AppendFormat(inv, "  \"unity_version\": \"{0}\",\n", Application.unityVersion);
+            sb.AppendFormat(inv, "  \"geometry_hash\": \"{0}\",\n", LastGeometryHash);
+            sb.AppendFormat(inv, "  \"accepted_vertices\": {0},\n", lastRun.AcceptedVertexCount);
+            sb.AppendFormat(inv, "  \"accepted_triangles\": {0},\n", lastRun.AcceptedTriangleCount);
+            sb.AppendFormat(inv, "  \"lod_levels\": \"{0}\",\n", Escape(LODLevels(lastRun)));
+            sb.AppendFormat(inv, "  \"mixed_level_polygons\": {0},\n", lastMixedPolygons);
+            sb.AppendFormat(inv, "  \"winding_conflicts\": {0},\n", lastRun.GpuWindingConflicts);
+            sb.AppendFormat(inv, "  \"non_manifold_edges\": {0},\n", lastRun.GpuNonManifoldEdges);
+            sb.AppendFormat(inv, "  \"boundary_edges\": {0},\n", lastRun.GpuWindingBoundaryEdges);
+            sb.AppendFormat(inv, "  \"cell_count\": {0},\n", lastRun.CellCountFinal);
+            sb.AppendFormat(inv, "  \"reject_code\": {0},\n", lastRun.RejectCode);
+            sb.AppendFormat(inv, "  \"region_valid\": {0},\n", lastRun.RegionValid ? "true" : "false");
+            sb.AppendFormat(inv, "  \"gpu_validation_status\": \"{0}\",\n", lastRun.RegionValid ? "GPU_ACCEPTED_ZERO_DEFECT_COUNTERS" : "GPU_EXPLICIT_REJECT");
+            sb.AppendFormat(inv, "  \"independent_validation_status\": \"{0}\",\n", lastRun.RegionValid ? "PENDING_INDEPENDENT_VALIDATOR" : "NOT_ACCEPTED_DIAGNOSTIC_ONLY");
+            sb.AppendFormat(inv, "  \"display_classification\": \"{0}\",\n", LastDisplayClass);
+            sb.AppendFormat(inv, "  \"accepted_or_diagnostic_only\": \"{0}\",\n", lastRun.RegionValid ? "accepted" : "diagnostic-only");
+            sb.AppendFormat(inv, "  \"visual_mode\": \"{0}\",\n", Escape(LastMode));
+            sb.AppendFormat(inv, "  \"wire_mode_description\": \"{0}\",\n", Escape(terrainRenderer.LastWireDescription));
+            sb.AppendFormat(inv, "  \"wire_triangles\": {0},\n", terrainRenderer.WireData != null ? terrainRenderer.WireData.TriangleCount : 0);
+            sb.AppendFormat(inv, "  \"wire_expanded_vertices\": {0},\n", terrainRenderer.WireData != null ? terrainRenderer.WireData.ExpandedVertexCount : 0);
+            sb.AppendFormat(inv, "  \"wire_unique_edges\": {0},\n", terrainRenderer.WireData != null ? terrainRenderer.WireData.EdgeCount : 0);
+            sb.AppendFormat(inv, "  \"wire_components\": {0},\n", terrainRenderer.WireData != null ? terrainRenderer.WireData.ComponentCount : 0);
+            sb.AppendFormat(inv, "  \"wire_expanded_positions_sha256\": \"{0}\",\n", terrainRenderer.WireData != null ? terrainRenderer.WireData.ExpandedPositionsSha256 : "");
+            sb.AppendFormat(inv, "  \"wire_lod_legend\": \"L5={0},L6={1},MIXED={2}\",\n", CadcStage7WireBuilder.Hex(CadcStage7WireBuilder.L5Color), CadcStage7WireBuilder.Hex(CadcStage7WireBuilder.L6Color), CadcStage7WireBuilder.Hex(CadcStage7WireBuilder.MixedColor));
+            sb.AppendFormat(inv, "  \"wire_component_legend\": \"0={0},1={1},2={2},3={3}\",\n", CadcStage7WireBuilder.Hex(CadcStage7WireBuilder.ComponentColor(0)), CadcStage7WireBuilder.Hex(CadcStage7WireBuilder.ComponentColor(1)), CadcStage7WireBuilder.Hex(CadcStage7WireBuilder.ComponentColor(2)), CadcStage7WireBuilder.Hex(CadcStage7WireBuilder.ComponentColor(3)));
+            sb.Append("  \"diagnostic_note\": \"Captured from the actual Stage 7 GPU generator and Unity camera render; metadata written by CadcStage7DiagnosticController\"\n");
+            sb.Append("}\n");
+            File.WriteAllText(metaPath, sb.ToString(), new UTF8Encoding(false));
+            string logLine = "CAPTURE " + fileName + " CONFIG " + lastConfig.Name + " VIEW " + view + " MODE " + mode + " SHA256 " + sha + " CLASS " + LastDisplayClass;
+            Debug.Log("STAGE7_DIAG " + logLine);
+            logLines.Add(logLine);
+            return metaPath;
+        }
+
+        public void CaptureAll(string outDir, string metaDir)
+        {
+            Capture("M7", "OVERVIEW", "SHADED_WIREFRAME", "S7_01_M7_tunnel_shaded_wireframe", outDir, metaDir);
+            Capture("M7", "CLOSE_L5_L6", "SHADED_WIREFRAME", "S7_02_M7_mixed_LOD_wireframe_closeup", outDir, metaDir);
+            Capture("M3_MultiComponent", "MULTI_COMPONENT", "COMPONENT_SHADED_WIREFRAME", "S7_03_M3_components_colored_wireframe", outDir, metaDir);
+            Capture("M4", "OVERVIEW", "SHADED_WIREFRAME", "S7_04_M4_thin_wall_shaded_wireframe", outDir, metaDir);
+            Capture("M12", "REJECTED", "SHADED", "S7_05_M12_rejected_diagnostic", outDir, metaDir);
+            Capture("I10", "REJECTED", "SHADED", "S7_06_I10_rejected_diagnostic", outDir, metaDir);
+            Capture("M5", "REJECTED", "SHADED", "S7_07_M5_polygon_rejected_diagnostic", outDir, metaDir);
+            Capture("M6", "REJECTED", "SHADED", "S7_08_M6_polygon_rejected_diagnostic", outDir, metaDir);
+            Capture("I2", "REJECTED", "SHADED", "S7_09_I2_qef_envelope_rejected_diagnostic", outDir, metaDir);
+            Capture("I7", "REJECTED", "SHADED", "S7_10_I7_qef_residual_rejected_diagnostic", outDir, metaDir);
+            Capture("S7_MultiComponentMixed", "MULTI_COMPONENT", "COMPONENT_SHADED_WIREFRAME", "S7_11_S7_multi_component_accepted_colored", outDir, metaDir);
+            Capture("S7_TunnelMixedClone", "OVERVIEW", "LOD_SHADED_WIREFRAME", "S7_12_S7_tunnel_accepted_lod_colored", outDir, metaDir);
+            Capture("I8_MixedLodPlanet", "CLOSE_L5_L6", "LOD_SHADED_WIREFRAME", "S7_13_I8_reference_lod_colored_wireframe", outDir, metaDir);
+            Capture("M11", "CLOSE_MULTIROOT", "SHADED_WIREFRAME", "S7_14_M11_multiroot_wireframe_closeup", outDir, metaDir);
+            File.AppendAllLines(Path.Combine(metaDir, "diagnostic_run.log"), logLines.ToArray(), new UTF8Encoding(false));
+        }
+
+        private static string Escape(string s)
+        {
+            return (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+        }
+
+        public static string LODLevels(CadcRunResult r)
+        {
+            var set = new SortedSet<int>();
+            if (r.AcceptedProv != null)
+                foreach (uint p in r.AcceptedProv) set.Add((int)(p & 7u));
+            if (set.Count == 0) return "none";
+            return string.Join(",", set);
+        }
+
+        public static int MixedLevelPolygonCount(CadcRunResult r)
+        {
+            if (r.AcceptedTriangleCount <= 0 || r.AcceptedRootKeys == null || r.AcceptedIndices == null || r.AcceptedProv == null) return 0;
+            var groups = new Dictionary<uint, HashSet<int>>();
+            for (int t = 0; t < r.AcceptedTriangleCount; t++)
+            {
+                uint rk = r.AcceptedRootKeys[t];
+                if (!groups.TryGetValue(rk, out var set)) { set = new HashSet<int>(); groups[rk] = set; }
+                for (int j = 0; j < 3; j++) set.Add(r.AcceptedIndices[t * 3 + j]);
+            }
+            int mixed = 0;
+            foreach (var kv in groups)
+            {
+                int minL = 99, maxL = -1;
+                foreach (int vi in kv.Value)
+                {
+                    int lvl = (int)(r.AcceptedProv[vi] & 7u);
+                    if (lvl < minL) minL = lvl;
+                    if (lvl > maxL) maxL = lvl;
+                }
+                if (maxL - minL == 1) mixed++;
+            }
+            return mixed;
+        }
+
+        public static string HashResult(CadcRunResult r)
+        {
+            using (var sha = SHA256.Create())
+            {
+                var ms = new MemoryStream();
+                void U(uint v) { ms.Write(BitConverter.GetBytes(v), 0, 4); }
+                U((uint)r.CellCountFinal);
+                U(r.RegionValid ? 1u : 0u);
+                U(r.BudgetRejected ? 1u : 0u);
+                U(r.RejectCode);
+                U((uint)r.AcceptedVertexCount);
+                U((uint)r.AcceptedTriangleCount);
+                if (r.AcceptedPositions != null)
+                {
+                    var bytes = new byte[r.AcceptedPositions.Length * 4];
+                    Buffer.BlockCopy(r.AcceptedPositions, 0, bytes, 0, bytes.Length);
+                    ms.Write(bytes, 0, bytes.Length);
+                }
+                if (r.AcceptedIndices != null)
+                {
+                    var bytes = new byte[r.AcceptedIndices.Length * 4];
+                    Buffer.BlockCopy(r.AcceptedIndices, 0, bytes, 0, bytes.Length);
+                    ms.Write(bytes, 0, bytes.Length);
+                }
+                if (r.AcceptedProv != null)
+                {
+                    var bytes = new byte[r.AcceptedProv.Length * 4];
+                    Buffer.BlockCopy(r.AcceptedProv, 0, bytes, 0, bytes.Length);
+                    ms.Write(bytes, 0, bytes.Length);
+                }
+                if (r.AcceptedRootKeys != null)
+                {
+                    var bytes = new byte[r.AcceptedRootKeys.Length * 4];
+                    Buffer.BlockCopy(r.AcceptedRootKeys, 0, bytes, 0, bytes.Length);
+                    ms.Write(bytes, 0, bytes.Length);
+                }
+                var keys = new List<uint>(r.CellStatusHistogram.Keys);
+                keys.Sort();
+                foreach (var k in keys) { U(k); U((uint)r.CellStatusHistogram[k]); }
+                U((uint)r.MaxSheetsPerCell);
+                U((uint)r.EdgesWithTwoRoots);
+                U((uint)r.EdgesWithAnyRoot);
+                foreach (var w in r.WaveTrace)
+                {
+                    U((uint)w.CellCount); U(w.EdgeTwo); U(w.EdgeCap); U(w.FaceSaddle); U(w.FacePattern);
+                    U(w.SheetCap); U(w.SheetSplit); U(w.Interior); U(w.QefRes); U(w.QefIll); U(w.QefEnv);
+                    U(w.TriTotal); U(w.P8Fail); U(w.PolyFail); U(w.OrientFail);
+                    U((uint)w.RefinedCells); U((uint)w.MixedGrid); U(w.TopoRefine);
+                }
+                ms.Flush();
+                byte[] hash = sha.ComputeHash(ms.ToArray());
+                var hex = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash) hex.Append(b.ToString("X2", CultureInfo.InvariantCulture));
+                return hex.ToString();
+            }
+        }
+
+        private void OnGUI()
+        {
+            if (lastRun == null) return;
+            string msg =
+                "STAGE 7 DIAGNOSTIC\n" +
+                "Config: " + LastConfigId + "  [" + LastDisplayClass + "]\n" +
+                "Hash: " + LastGeometryHash + "\n" +
+                "V/T: " + lastRun.AcceptedVertexCount + "/" + lastRun.AcceptedTriangleCount +
+                "  LOD: " + LODLevels(lastRun) + "  Mixed: " + lastMixedPolygons + "\n" +
+                "Winding: " + lastRun.GpuWindingConflicts + "  NonManifold: " + lastRun.GpuNonManifoldEdges +
+                "  Boundary: " + lastRun.GpuWindingBoundaryEdges + "\n" +
+                "Status: " + lastRun.RegionValid + "  Reject: " + lastRun.RejectCode +
+                "  Mode: " + LastMode + "  View: " + LastView;
+            GUI.Box(new Rect(10, 10, 720, 128), "");
+            GUI.Label(new Rect(18, 14, 710, 120), msg);
+        }
+    }
+}

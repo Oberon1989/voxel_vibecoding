@@ -1,0 +1,731 @@
+#pragma kernel CSBuildBoundaryDecisions
+
+// Shadow-mode canonical boundary decision pass.
+//
+// It writes one decision record per sign-changing boundary primal edge. It
+// does not feed Count or Build. The production boundary path stays active, so
+// the two systems can be compared.
+//
+// Scope: the leaf face planes at cell resolution. That is the twelve cube
+// edges plus every interior face row. A segment may be discovered more than
+// once; the decision buffer keeps every discovery so the CPU can prove that
+// each canonical segment has exactly one owner.
+
+#include "VoxelDensityTypes.hlsl"
+#include "VoxelDensityMath.hlsl"
+#include "VoxelDensityDensity.hlsl"
+#include "VoxelOctree.hlsl"
+
+
+RWStructuredBuffer<uint> DecisionAuditBuffer;
+RWStructuredBuffer<uint> DecisionRecordBuffer;
+
+// Four words per unresolved slot: node index, cell x, cell y, cell z.
+// The triple (node, cell) is the canonical transition region identity.
+RWStructuredBuffer<uint> DecisionMissingRegionBuffer;
+
+// Full trace of every sign-changing segment with ring size 1 or 2, 20 words.
+RWStructuredBuffer<uint> DecisionRingLowBuffer;
+
+int DecisionLeafBegin;
+int DecisionLeafChunk;
+int DecisionRecordCapacity;
+int DecisionSkipCubeDup;
+
+
+#define DEC_LEAVES            0
+#define DEC_SEGMENTS          1
+#define DEC_SIGN              2
+#define DEC_RING1             3
+#define DEC_RING2             4
+#define DEC_RING3             5
+#define DEC_RING4             6
+#define DEC_DIAGONAL          7
+#define DEC_ADJACENT          8
+#define DEC_MISSING_VERTEX    9
+#define DEC_COARSE_FINE      10
+#define DEC_DOMAIN_SLOT      11
+#define DEC_OWNER_EMIT       12
+#define DEC_NOT_OWNER        13
+#define DEC_DECISIONS        14
+#define DEC_OVERFLOW         15
+#define DEC_RING2_UNSUPPORTED 16
+#define DEC_SIGN_RING1       17
+#define DEC_SIGN_RING2       18
+#define DEC_SIGN_RING3       19
+#define DEC_SIGN_RING4       20
+#define DEC_OWNER_FALLBACK   21
+#define DEC_TRIANGLES        22
+#define DEC_QUADS            23
+#define DEC_INDEX_TOTAL      24
+#define DEC_RING3_COMPLETE   25
+#define DEC_RING4_COMPLETE   26
+#define DEC_NONFINITE        27
+#define DEC_UNOWNED          28
+#define DEC_ZERO_AREA        29
+#define DEC_MISSING_SLOTS    30
+#define DEC_MISSING_REGIONS  31
+#define DEC_SKIP_CUBE_DUP    34
+#define DEC_RINGLOW          32
+#define DEC_RINGLOW_OVERFLOW 33
+#define DEC_COUNTERS         48
+
+#define DEC_MISSING_MAX    16384u
+#define DEC_RINGLOW_MAX     8192u
+#define DEC_RINGLOW_W         20u
+
+#define DEC_REC_W           16
+#define DEC_MAX_RECORDS 262144u
+
+// 3 axes * 2 perpendicular axes * 2 planes * 33 rows * 32 positions
+#define DEC_PER_LEAF 12672u
+
+#define DEC_TYPE_NONE      0u
+#define DEC_TYPE_TRIANGLE  1u
+#define DEC_TYPE_QUAD      2u
+
+#define DEC_FLAG_MISSING_VERTEX   1u
+#define DEC_FLAG_DIAGONAL_REPEAT  2u
+#define DEC_FLAG_RING2_UNSUPPORTED 4u
+#define DEC_FLAG_OWNER_FALLBACK   8u
+#define DEC_FLAG_DOMAIN           16u
+#define DEC_FLAG_NOT_OWNER        32u
+
+#define DEC_INVALID 0xFFFFFFFFu
+
+
+int3 DecAxis(int axis, int value)
+{
+    if (axis == 0) return int3(value, 0, 0);
+    if (axis == 1) return int3(0, value, 0);
+    return int3(0, 0, value);
+}
+
+
+int3 DecAdd(int3 v, int axis, int value)
+{
+    if (axis == 0) return int3(v.x + value, v.y, v.z);
+    if (axis == 1) return int3(v.x, v.y + value, v.z);
+    return int3(v.x, v.y, v.z + value);
+}
+
+
+int DecGet(int3 v, int axis)
+{
+    if (axis == 0) return v.x;
+    if (axis == 1) return v.y;
+    return v.z;
+}
+
+
+int DecSide(int value, int cellMin, int cellMax)
+{
+    if (value < cellMin || value > cellMax) return 3;
+    if (value == cellMin) return 0;
+    if (value == cellMax) return 1;
+    return 2;
+}
+
+
+int DecFindLeaf(int3 p2)
+{
+    VoxelOctreeNode rootNode = OctreeNodeReadBuffer[0];
+    int rootSpan2 = 2 * BalanceGetNodeCanonicalSpan(rootNode);
+    int3 rootMin2 = 2 * rootNode.canonicalOrigin;
+
+    if (p2.x < rootMin2.x || p2.x >= rootMin2.x + rootSpan2 ||
+        p2.y < rootMin2.y || p2.y >= rootMin2.y + rootSpan2 ||
+        p2.z < rootMin2.z || p2.z >= rootMin2.z + rootSpan2)
+    {
+        return -1;
+    }
+
+    int nodeIndex = 0;
+
+    for (int depth = 0; depth < 32; depth++)
+    {
+        if (nodeIndex < 0 || nodeIndex >= MaxOctreeNodes)
+            return -1;
+
+        VoxelOctreeNode node = OctreeNodeReadBuffer[nodeIndex];
+
+        if (node.state == OCTREE_NODE_LEAF)
+            return nodeIndex;
+
+        if (node.state != OCTREE_NODE_INTERNAL || node.firstChildIndex < 0)
+            return -1;
+
+        int span2 = 2 * BalanceGetNodeCanonicalSpan(node);
+        int half2 = span2 >> 1;
+        int3 local = p2 - 2 * node.canonicalOrigin;
+
+        uint child = 0u;
+        if (local.x >= half2) child |= 1u;
+        if (local.y >= half2) child |= 2u;
+        if (local.z >= half2) child |= 4u;
+
+        nodeIndex = node.firstChildIndex + (int) child;
+    }
+
+    return -1;
+}
+
+
+uint DecLeafVertexKey(uint leafSlot, uint localVertexIndex)
+{
+    return (leafSlot << 16u) | ((localVertexIndex + 1u) & 0xFFFFu);
+}
+
+
+uint DecHashLeafVertexKey(uint key)
+{
+    uint value = key;
+    value ^= value >> 16u;
+    value *= 0x7FEB352Du;
+    value ^= value >> 15u;
+    value *= 0x846CA68Bu;
+    value ^= value >> 16u;
+    return value;
+}
+
+
+bool DecTryGetLeafVertex(uint leafSlot, uint localVertexIndex, out uint globalVertexIndex)
+{
+    globalVertexIndex = DEC_INVALID;
+
+    uint key = DecLeafVertexKey(leafSlot, localVertexIndex);
+    uint hashCapacity = (uint) MeshVertexHashCapacity;
+
+    if (hashCapacity == 0u)
+        return false;
+
+    uint hashStart = DecHashLeafVertexKey(key) % hashCapacity;
+
+    for (uint probe = 0u; probe < 256u; ++probe)
+    {
+        uint hashIndex = (hashStart + probe) % hashCapacity;
+        uint observedKey = ActiveLeafMeshVertexHashKeyReadBuffer[hashIndex];
+
+        if (observedKey == 0u)
+            return false;
+
+        if (observedKey == key)
+        {
+            globalVertexIndex = ActiveLeafMeshVertexHashValueReadBuffer[hashIndex];
+            return globalVertexIndex != DEC_INVALID;
+        }
+    }
+
+    return false;
+}
+
+
+[numthreads(64, 1, 1)]
+void CSBuildBoundaryDecisions(uint3 id : SV_DispatchThreadID)
+{
+    uint segmentSlot = id.x;
+    uint leafSlot = (uint) DecisionLeafBegin + id.y;
+
+    uint activeCount = min(ActiveLeafCountReadBuffer[0], (uint) MaxActiveLeaves);
+
+    if (leafSlot >= activeCount)
+        return;
+
+    if (segmentSlot >= DEC_PER_LEAF)
+        return;
+
+    VoxelActiveLeaf leaf = ActiveLeafReadBuffer[leafSlot];
+    int stride = 1 << clamp((int) leaf.lod, 0, 20);
+    int3 origin = leaf.canonicalOrigin;
+
+    VoxelOctreeNode rootNode = OctreeNodeReadBuffer[0];
+    int3 domMin = rootNode.canonicalOrigin;
+    int3 domMax = domMin + BalanceGetNodeCanonicalSpan(rootNode);
+
+    // Decode the candidate index: axis / perpendicular axis / plane / row / pos.
+    uint axisU = segmentSlot / 4224u;
+    uint rest = segmentSlot - axisU * 4224u;
+    uint perpPick = rest / 2112u;
+    uint rest2 = rest - perpPick * 2112u;
+    uint plane = rest2 / 1056u;
+    uint rest3 = rest2 - plane * 1056u;
+    uint row = rest3 / 32u;
+    uint pos = rest3 - row * 32u;
+
+    int axis = (int) axisU;
+    int perpAxis = perpPick == 0u ? (axis + 1) % 3 : (axis + 2) % 3;
+    int rowAxis = perpPick == 0u ? (axis + 2) % 3 : (axis + 1) % 3;
+
+    int3 start = origin;
+    start = DecAdd(start, perpAxis, (int) plane * CellCount * stride);
+    start = DecAdd(start, rowAxis, (int) row * stride);
+    start = DecAdd(start, axis, (int) pos * stride);
+
+    // A cube edge has both perpendicular coordinates on face planes, so the
+    // loop would enumerate it twice. Keep the perpPick == 0 discovery only.
+    if (DecisionSkipCubeDup != 0 && perpPick == 1u && (row == 0u || row == (uint) CellCount))
+    {
+        InterlockedAdd(DecisionAuditBuffer[DEC_SKIP_CUBE_DUP], 1u);
+        return;
+    }
+
+    InterlockedAdd(DecisionAuditBuffer[DEC_SEGMENTS], 1u);
+
+    float3 world0 = (float3) start * BASE_LATTICE_SIZE;
+    float3 world1 = (float3) (start + DecAxis(axis, stride)) * BASE_LATTICE_SIZE;
+
+    float d0 = SampleDensity(world0);
+    float d1 = SampleDensity(world1);
+
+    if (!IsFiniteFloat(d0) || !IsFiniteFloat(d1))
+    {
+        InterlockedAdd(DecisionAuditBuffer[DEC_NONFINITE], 1u);
+        return;
+    }
+
+    if (!IsSignChange(d0, d1))
+        return;
+
+    InterlockedAdd(DecisionAuditBuffer[DEC_SIGN], 1u);
+
+    int3 mid2 = 2 * start + DecAxis(axis, stride);
+    int halfOff = max(2, stride);
+
+    int3 cellLeaf[4];
+    int3 cellCoord[4];
+    int cellNode[4];
+    int cellLod[4];
+    uint outsideMask = 0u;
+
+    for (uint q = 0u; q < 4u; q++)
+    {
+        int s1 = (q & 1u) == 0u ? -1 : 1;
+        int s2 = (q & 2u) == 0u ? -1 : 1;
+
+        cellLeaf[q] = int3(-1, -1, -1);
+        cellCoord[q] = int3(-1, -1, -1);
+        cellNode[q] = -1;
+        cellLod[q] = -1;
+
+        int3 dirPoint2 = mid2
+            + DecAxis(perpAxis, s1 * halfOff)
+            + DecAxis(rowAxis, s2 * halfOff);
+
+        int3 dirCanon = int3(dirPoint2.x >> 1, dirPoint2.y >> 1, dirPoint2.z >> 1);
+
+        if (dirCanon.x < domMin.x || dirCanon.x > domMax.x ||
+            dirCanon.y < domMin.y || dirCanon.y > domMax.y ||
+            dirCanon.z < domMin.z || dirCanon.z > domMax.z)
+        {
+            outsideMask |= 1u << q;
+        }
+
+        int off = halfOff;
+        int nodeIndex = -1;
+        int3 cell = int3(-1, -1, -1);
+        uint relation = 0u;
+
+        for (uint attempt = 0u; attempt < 24u; attempt++)
+        {
+            int3 p2 = mid2
+                + DecAxis(perpAxis, s1 * off)
+                + DecAxis(rowAxis, s2 * off);
+
+            nodeIndex = DecFindLeaf(p2);
+
+            if (nodeIndex < 0)
+            {
+                relation = 0u;
+                break;
+            }
+
+            VoxelOctreeNode node = OctreeNodeReadBuffer[nodeIndex];
+            int leafStride = 1 << clamp((int) node.lod, 0, 20);
+            int3 local2 = p2 - 2 * node.canonicalOrigin;
+
+            cell.x = clamp(local2.x / (2 * leafStride), 0, CellCount - 1);
+            cell.y = clamp(local2.y / (2 * leafStride), 0, CellCount - 1);
+            cell.z = clamp(local2.z / (2 * leafStride), 0, CellCount - 1);
+
+            int3 cellMin = node.canonicalOrigin + cell * leafStride;
+            int3 cellMax = cellMin + int3(leafStride, leafStride, leafStride);
+
+            int side1 = DecSide(DecGet(start, perpAxis),
+                DecGet(cellMin, perpAxis), DecGet(cellMax, perpAxis));
+            int side2 = DecSide(DecGet(start, rowAxis),
+                DecGet(cellMin, rowAxis), DecGet(cellMax, rowAxis));
+
+            int segEnd = DecGet(start, axis) + stride;
+            bool overlap =
+                DecGet(cellMin, axis) <= segEnd &&
+                DecGet(cellMax, axis) >= DecGet(start, axis);
+
+            if (!overlap)
+                relation = 0u;
+            else if (side1 == 3 || side2 == 3)
+                relation = 4u;
+            else if (side1 == 2 && side2 == 2)
+                relation = 3u;
+            else if (side1 == 2 || side2 == 2)
+                relation = 1u;
+            else
+                relation = 2u;
+
+            if (relation == 1u || relation == 2u)
+                break;
+
+            if (off <= 2)
+                break;
+
+            off = max(2, off >> 1);
+        }
+
+        if (nodeIndex < 0)
+            continue;
+
+        if (relation != 1u && relation != 2u)
+            continue;
+
+        cellLeaf[q] = int3(nodeIndex, 0, 0);
+        cellCoord[q] = cell;
+        cellNode[q] = nodeIndex;
+        cellLod[q] = (int) OctreeNodeReadBuffer[nodeIndex].lod;
+    }
+
+    // Ring: distinct cells in cyclic order, repeats kept as flags.
+    uint distinct = 0u;
+    uint repeatMask = 0u;
+    int firstLeaf[4];
+    int3 firstCell[4];
+
+    for (uint i = 0u; i < 4u; i++)
+    {
+        if (cellLeaf[i].x < 0) continue;
+
+        bool seen = false;
+
+        for (uint j = 0u; j < i; j++)
+        {
+            if (cellLeaf[j].x == cellLeaf[i].x &&
+                cellCoord[j].x == cellCoord[i].x &&
+                cellCoord[j].y == cellCoord[i].y &&
+                cellCoord[j].z == cellCoord[i].z)
+            {
+                seen = true;
+                break;
+            }
+        }
+
+        if (seen)
+        {
+            repeatMask |= 1u << i;
+        }
+        else
+        {
+            firstLeaf[distinct] = cellLeaf[i].x;
+            firstCell[distinct] = cellCoord[i];
+            distinct++;
+        }
+    }
+
+    if (distinct == 1u) InterlockedAdd(DecisionAuditBuffer[DEC_RING1], 1u);
+    if (distinct == 2u) InterlockedAdd(DecisionAuditBuffer[DEC_RING2], 1u);
+    if (distinct == 3u) InterlockedAdd(DecisionAuditBuffer[DEC_RING3], 1u);
+    if (distinct >= 4u) InterlockedAdd(DecisionAuditBuffer[DEC_RING4], 1u);
+
+    if (repeatMask != 0u)
+    {
+        bool diagonal = ((repeatMask & 0x5u) != 0u) && ((repeatMask & 0xAu) != 0u);
+        if (diagonal) InterlockedAdd(DecisionAuditBuffer[DEC_DIAGONAL], 1u);
+        else InterlockedAdd(DecisionAuditBuffer[DEC_ADJACENT], 1u);
+    }
+
+    if (outsideMask != 0u)
+        InterlockedAdd(DecisionAuditBuffer[DEC_DOMAIN_SLOT], 1u);
+
+    // Owner: the incident leaf with the smallest canonical origin, restricted
+    // to leaves whose lod equals the segment stride when such a leaf exists.
+    int ownerNode = -1;
+    int3 ownerOrigin = int3(0, 0, 0);
+    bool ownerFound = false;
+    bool ownerFallback = false;
+
+    for (uint ownerStage = 0u; ownerStage < 2u; ownerStage++)
+    {
+        for (uint i = 0u; i < distinct; i++)
+        {
+            int nodeIndex = firstLeaf[i];
+
+            if (nodeIndex < 0 || nodeIndex >= MaxOctreeNodes)
+                continue;
+
+            VoxelOctreeNode node = OctreeNodeReadBuffer[nodeIndex];
+            bool lodMatch = clamp((int) node.lod, 0, 20) == (int) leaf.lod;
+
+            if (ownerStage == 0u && !lodMatch)
+                continue;
+
+            int3 o = node.canonicalOrigin;
+
+            bool better =
+                !ownerFound ||
+                o.x < ownerOrigin.x ||
+                (o.x == ownerOrigin.x && (o.y < ownerOrigin.y ||
+                (o.y == ownerOrigin.y && o.z < ownerOrigin.z)));
+
+            if (better)
+            {
+                ownerFound = true;
+                ownerOrigin = o;
+                ownerNode = nodeIndex;
+                ownerFallback = (ownerStage == 1u);
+            }
+        }
+
+        if (ownerFound)
+            break;
+    }
+
+    if (!ownerFound)
+        InterlockedAdd(DecisionAuditBuffer[DEC_UNOWNED], 1u);
+
+    if (ownerFallback)
+        InterlockedAdd(DecisionAuditBuffer[DEC_OWNER_FALLBACK], 1u);
+
+    if (ownerNode < 0)
+        return;
+
+    uint isOwner = ownerNode == leaf.nodeIndex ? 1u : 0u;
+
+    if (isOwner != 0u)
+        InterlockedAdd(DecisionAuditBuffer[DEC_OWNER_EMIT], 1u);
+    else
+        InterlockedAdd(DecisionAuditBuffer[DEC_NOT_OWNER], 1u);
+
+    // Vertex resolution for the distinct ring cells.
+    uint vertex[4];
+    uint vertexCount = 0u;
+    uint missing = 0u;
+    uint missingNode[4];
+    int3 missingCell[4];
+
+    for (uint i = 0u; i < distinct; i++)
+    {
+        int nodeIndex = firstLeaf[i];
+        uint slot = ActiveLeafMeshSlotReadBuffer[nodeIndex];
+
+        uint localIndex = (uint) (
+            firstCell[i].x +
+            CellCount * (firstCell[i].y + CellCount * firstCell[i].z));
+
+        uint globalIndex;
+        bool ok = DecTryGetLeafVertex(slot, localIndex, globalIndex);
+
+        if (!ok)
+        {
+            missingNode[missing] = (uint) nodeIndex;
+            missingCell[missing] = firstCell[i];
+            missing++;
+        }
+
+        // Keep the slot order; duplicate vertices collapse later.
+        vertex[vertexCount] = ok ? globalIndex : DEC_INVALID;
+        vertexCount++;
+
+        if (cellLod[i] > (int) leaf.lod)
+            InterlockedAdd(DecisionAuditBuffer[DEC_COARSE_FINE], 1u);
+    }
+
+    if (missing > 0u && isOwner != 0u)
+    {
+        InterlockedAdd(DecisionAuditBuffer[DEC_MISSING_VERTEX], 1u);
+
+        for (uint m = 0u; m < missing; m++)
+        {
+            uint regionIndex = 0u;
+            InterlockedAdd(DecisionAuditBuffer[DEC_MISSING_SLOTS], 1u, regionIndex);
+
+            if (regionIndex < DEC_MISSING_MAX)
+            {
+                uint mb = regionIndex * 4u;
+                DecisionMissingRegionBuffer[mb + 0] = missingNode[m];
+                DecisionMissingRegionBuffer[mb + 1] = (uint) missingCell[m].x;
+                DecisionMissingRegionBuffer[mb + 2] = (uint) missingCell[m].y;
+                DecisionMissingRegionBuffer[mb + 3] = (uint) missingCell[m].z;
+            }
+            else
+            {
+                InterlockedAdd(DecisionAuditBuffer[DEC_MISSING_REGIONS], 1u);
+            }
+        }
+    }
+
+    // Polygon type from the distinct vertex identities.
+    uint uniqueVerts = 0u;
+    uint ordered[4];
+
+    for (uint i = 0u; i < vertexCount; i++)
+    {
+        if (vertex[i] == DEC_INVALID) continue;
+
+        bool seen = false;
+        for (uint j = 0u; j < uniqueVerts; j++)
+        {
+            if (ordered[j] == vertex[i]) { seen = true; break; }
+        }
+
+        if (!seen)
+            ordered[uniqueVerts++] = vertex[i];
+    }
+
+    uint polygonType = DEC_TYPE_NONE;
+    uint indexCount = 0u;
+    uint flags = 0u;
+
+    if (missing > 0u)
+        flags |= DEC_FLAG_MISSING_VERTEX;
+
+    if (repeatMask != 0u && ((repeatMask & 0x5u) != 0u) && ((repeatMask & 0xAu) != 0u))
+        flags |= DEC_FLAG_DIAGONAL_REPEAT;
+
+    if (outsideMask != 0u)
+        flags |= DEC_FLAG_DOMAIN;
+
+    if (ownerFallback)
+        flags |= DEC_FLAG_OWNER_FALLBACK;
+
+    if (isOwner == 0u)
+        flags |= DEC_FLAG_NOT_OWNER;
+
+    if (distinct == 2u)
+    {
+        // Ring size two owns no polygon on its own. Which pass owns that
+        // surface is not established, so the case is marked unsupported.
+        flags |= DEC_FLAG_RING2_UNSUPPORTED;
+        InterlockedAdd(DecisionAuditBuffer[DEC_RING2_UNSUPPORTED], 1u);
+    }
+
+    if (isOwner != 0u && missing == 0u && distinct >= 3u && uniqueVerts >= 3u)
+    {
+        if (uniqueVerts == 3u)
+        {
+            polygonType = DEC_TYPE_TRIANGLE;
+            indexCount = 3u;
+            InterlockedAdd(DecisionAuditBuffer[DEC_TRIANGLES], 1u);
+        }
+        else
+        {
+            polygonType = DEC_TYPE_QUAD;
+            indexCount = 6u;
+            InterlockedAdd(DecisionAuditBuffer[DEC_QUADS], 1u);
+        }
+
+        if (distinct == 3u)
+            InterlockedAdd(DecisionAuditBuffer[DEC_RING3_COMPLETE], 1u);
+        else
+            InterlockedAdd(DecisionAuditBuffer[DEC_RING4_COMPLETE], 1u);
+    }
+    else if (distinct >= 3u)
+    {
+        InterlockedAdd(DecisionAuditBuffer[DEC_ZERO_AREA], 1u);
+    }
+
+    // Full trace for ring size 1 and 2, one entry per discovery.
+    if (distinct <= 2u)
+    {
+        uint traceIndex = 0u;
+        InterlockedAdd(DecisionAuditBuffer[DEC_RINGLOW], 1u, traceIndex);
+
+        if (traceIndex < DEC_RINGLOW_MAX)
+        {
+            uint tb = traceIndex * DEC_RINGLOW_W;
+
+            DecisionRingLowBuffer[tb + 0] = (uint) start.x;
+            DecisionRingLowBuffer[tb + 1] = (uint) start.y;
+            DecisionRingLowBuffer[tb + 2] = (uint) start.z;
+            DecisionRingLowBuffer[tb + 3] =
+                ((uint) axis) |
+                (((uint) leaf.lod) << 2u) |
+                (min(distinct, 4u) << 7u) |
+                (isOwner << 10u) |
+                ((ownerFallback ? 1u : 0u) << 11u);
+            DecisionRingLowBuffer[tb + 4] =
+                (d0 < 0.0f ? 1u : 0u) | (d1 < 0.0f ? 2u : 0u);
+            DecisionRingLowBuffer[tb + 5] = outsideMask;
+
+            for (uint s = 0u; s < 4u; s++)
+            {
+                DecisionRingLowBuffer[tb + 6u + s] =
+                    cellNode[s] < 0 ? 0xFFFFFFFFu : (uint) cellNode[s];
+                DecisionRingLowBuffer[tb + 10u + s] =
+                    cellNode[s] < 0
+                    ? 0xFFFFFFFFu
+                    : ((uint) cellCoord[s].x | ((uint) cellCoord[s].y << 8u) | ((uint) cellCoord[s].z << 16u));
+                uint slotVertexFlag = 0u;
+
+                if (cellLeaf[s].x >= 0)
+                {
+                    for (uint d = 0u; d < distinct; d++)
+                    {
+                        if (firstLeaf[d] == cellLeaf[s].x &&
+                            firstCell[d].x == cellCoord[s].x &&
+                            firstCell[d].y == cellCoord[s].y &&
+                            firstCell[d].z == cellCoord[s].z)
+                        {
+                            slotVertexFlag = (vertex[d] == DEC_INVALID) ? 0u : 1u;
+                            break;
+                        }
+                    }
+                }
+
+                DecisionRingLowBuffer[tb + 14u + s] =
+                    cellNode[s] < 0
+                    ? 0xFFFFFFFFu
+                    : ((uint) max(cellLod[s], 0) | (slotVertexFlag << 8u));
+            }
+
+            DecisionRingLowBuffer[tb + 18] = (uint) max(ownerNode, 0);
+            DecisionRingLowBuffer[tb + 19] = vertexCount;
+        }
+        else
+        {
+            InterlockedAdd(DecisionAuditBuffer[DEC_RINGLOW_OVERFLOW], 1u);
+        }
+    }
+
+    uint recordIndex = 0u;
+    InterlockedAdd(DecisionAuditBuffer[DEC_DECISIONS], 1u, recordIndex);
+
+    if (recordIndex >= (uint) max(DecisionRecordCapacity, 0))
+    {
+        InterlockedAdd(DecisionAuditBuffer[DEC_OVERFLOW], 1u);
+        return;
+    }
+
+    if (indexCount > 0u)
+        InterlockedAdd(DecisionAuditBuffer[DEC_INDEX_TOTAL], indexCount);
+
+    uint b = recordIndex * DEC_REC_W;
+
+    DecisionRecordBuffer[b + 0] = (uint) start.x;
+    DecisionRecordBuffer[b + 1] = (uint) start.y;
+    DecisionRecordBuffer[b + 2] = (uint) start.z;
+    DecisionRecordBuffer[b + 3] =
+        ((uint) axis) |
+        (((uint) leaf.lod) << 2u) |
+        (min(distinct, 4u) << 7u) |
+        (min(uniqueVerts, 3u) << 10u) |
+        (polygonType << 12u);
+    DecisionRecordBuffer[b + 4] = leafSlot;
+    DecisionRecordBuffer[b + 5] = indexCount;
+    DecisionRecordBuffer[b + 6] = flags;
+    DecisionRecordBuffer[b + 7] = (uint) ownerNode;
+    DecisionRecordBuffer[b + 8] = vertexCount >= 1u ? vertex[0] : DEC_INVALID;
+    DecisionRecordBuffer[b + 9] = vertexCount >= 2u ? vertex[1] : DEC_INVALID;
+    DecisionRecordBuffer[b + 10] = vertexCount >= 3u ? vertex[2] : DEC_INVALID;
+    DecisionRecordBuffer[b + 11] = vertexCount >= 4u ? vertex[3] : DEC_INVALID;
+    DecisionRecordBuffer[b + 12] = vertexCount >= 1u ? ActiveLeafMeshSlotReadBuffer[firstLeaf[0]] : DEC_INVALID;
+    DecisionRecordBuffer[b + 13] = vertexCount >= 2u ? ActiveLeafMeshSlotReadBuffer[firstLeaf[1]] : DEC_INVALID;
+    DecisionRecordBuffer[b + 14] = vertexCount >= 3u ? ActiveLeafMeshSlotReadBuffer[firstLeaf[2]] : DEC_INVALID;
+    DecisionRecordBuffer[b + 15] = vertexCount >= 4u ? ActiveLeafMeshSlotReadBuffer[firstLeaf[3]] : DEC_INVALID;
+}

@@ -1,0 +1,91 @@
+#pragma kernel ComputeBlockSums
+#pragma kernel ScanBlockSums
+#pragma kernel ClearBuffer
+
+// ===========================================================================
+//  GPU prefix sum (reusable by compaction, index generation, streaming queues)
+//
+//  Stage A  ComputeBlockSums : groups of 256 values -> one uint sum per block.
+//  Stage B  ScanBlockSums    : exclusive scan of up to 1024 block sums in a
+//                              single group -> block offsets + total count.
+//
+//  Group size is fixed at 256 and MAX_BLOCKS at 1024, i.e. one pass covers up
+//  to 262144 elements. The C# side refuses oversized dispatches instead of
+//  silently truncating (see PlanetDensityVisualizer.MaxBlocks).
+//
+//  groupshared storage is declared at file scope: HLSL rejects "groupshared"
+//  inside helper functions, and ClearBuffer must not see a local array either.
+// ===========================================================================
+
+#define PREFIX_GROUP_SIZE 256
+#define PREFIX_MAX_BLOCKS 1024
+
+groupshared uint g_reduce[PREFIX_GROUP_SIZE];
+groupshared uint g_scan[PREFIX_MAX_BLOCKS];
+
+StructuredBuffer<uint> _Values;          // elementCount x 4 B
+RWStructuredBuffer<uint> _BlockSums;     // blockCount  x 4 B
+RWStructuredBuffer<uint> _BlockOffsets;  // blockCount  x 4 B (exclusive prefix)
+RWStructuredBuffer<uint> _ScanOutput;    // 1 x 4 B (total element count)
+RWStructuredBuffer<uint> _ClearTarget;   // clear helper
+
+uint BlockReduceSum(uint tid, uint value)
+{
+    g_reduce[tid] = value;
+    GroupMemoryBarrierWithGroupSync();
+
+    [unroll]
+    for (uint offset = PREFIX_GROUP_SIZE / 2; offset > 0u; offset >>= 1u)
+    {
+        if (tid < offset)
+        {
+            g_reduce[tid] += g_reduce[tid + offset];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    return g_reduce[0];
+}
+
+[numthreads(PREFIX_GROUP_SIZE, 1, 1)]
+void ComputeBlockSums(uint3 gid : SV_GroupID, uint tid : SV_GroupThreadID)
+{
+    uint index = gid.x * PREFIX_GROUP_SIZE + tid;
+    uint value = _Values[index];
+    uint blockSum = BlockReduceSum(tid, value);
+
+    if (tid == 0u)
+    {
+        _BlockSums[gid.x] = blockSum;
+    }
+}
+
+[numthreads(PREFIX_MAX_BLOCKS, 1, 1)]
+void ScanBlockSums(uint3 gid : SV_GroupID, uint tid : SV_GroupThreadID)
+{
+    g_scan[tid] = _BlockSums[tid];
+    GroupMemoryBarrierWithGroupSync();
+
+    [unroll]
+    for (uint offset = 1u; offset < PREFIX_MAX_BLOCKS; offset <<= 1u)
+    {
+        uint v = (tid >= offset) ? g_scan[tid - offset] : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        g_scan[tid] += v;
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    uint inclusive = g_scan[tid];
+    _BlockOffsets[tid] = inclusive - _BlockSums[tid];
+
+    if (tid == PREFIX_MAX_BLOCKS - 1u)
+    {
+        _ScanOutput[0] = inclusive;
+    }
+}
+
+[numthreads(64, 1, 1)]
+void ClearBuffer(uint3 id : SV_DispatchThreadID)
+{
+    _ClearTarget[id.x] = 0u;
+}

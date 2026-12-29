@@ -1,0 +1,25 @@
+{
+    "name": "VoxelComponentDCProtoStage13C10Exp.Tests",
+    "rootNamespace": "VoxelComponentDCProtoStage13C10Exp",
+    "references": [
+        "VoxelComponentDCProtoStage13C10Exp.Runtime",
+        "VoxelComponentDCProtoStage12Exp.Runtime",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

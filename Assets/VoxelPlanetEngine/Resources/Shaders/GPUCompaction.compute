@@ -1,0 +1,135 @@
+#pragma kernel BuildVoxelFlags
+#pragma kernel CompactVoxels
+#pragma kernel BuildVoxelDrawArgs
+
+#include "Common/PlanetCommon.hlsl"
+
+#define COMPACT_GROUP_SIZE 256
+
+// groupshared storage has to live at file scope in HLSL.
+groupshared uint g_scan[COMPACT_GROUP_SIZE];
+
+// --- Bindings ---------------------------------------------------------------
+StructuredBuffer<PlanetDesc>       _Planet;
+StructuredBuffer<DensityGridDesc>  _Grid;
+StructuredBuffer<float>            _Density;
+StructuredBuffer<float4>           _Gradient;
+
+RWStructuredBuffer<uint>           _Flags;         // dims.w  x 4 B (0/1 per sample)
+StructuredBuffer<uint>             _BlockOffsets;  // blockCount x 4 B
+StructuredBuffer<uint>             _TotalCount;    // 1 x 4 B
+RWStructuredBuffer<VoxelInstance>  _Instances;     // capacity x 32 B
+RWStructuredBuffer<uint>           _DrawArgs;      // 4 x 4 B (indirect args)
+int                                _Capacity;
+float                              _BoxScale;      // box size as a fraction of the voxel size
+
+// A sample is a surface sample when the isosurface passes through the cell
+// spanned by the sample and its +x/+y/+z neighbours, or when it lies within
+// half a voxel of the surface.
+bool IsSurfaceSample(int3 i, int3 dims, float density, float voxel)
+{
+    if (abs(density) < voxel * 0.5)
+    {
+        return true;
+    }
+
+    float dx = (i.x + 1 < dims.x) ? _Density[(i.x + 1) + dims.x * (i.y + dims.y * i.z)] : density;
+    float dy = (i.y + 1 < dims.y) ? _Density[i.x + dims.x * ((i.y + 1) + dims.y * i.z)] : density;
+    float dz = (i.z + 1 < dims.z) ? _Density[i.x + dims.x * (i.y + dims.y * (i.z + 1))] : density;
+
+    return ((density >= 0.0) != (dx >= 0.0)) ||
+           ((density >= 0.0) != (dy >= 0.0)) ||
+           ((density >= 0.0) != (dz >= 0.0));
+}
+
+[numthreads(COMPACT_GROUP_SIZE, 1, 1)]
+void BuildVoxelFlags(uint3 gid : SV_GroupID, uint tid : SV_GroupThreadID)
+{
+    DensityGridDesc g = _Grid[0];
+    int3 dims = g.dims.xyz;
+    uint total = (uint)g.dims.w;
+    uint index = gid.x * COMPACT_GROUP_SIZE + tid;
+
+    uint flag = 0u;
+    if (index < total)
+    {
+        int3 i = int3(
+            (int)(index % (uint)dims.x),
+            (int)((index / (uint)dims.x) % (uint)dims.y),
+            (int)(index / ((uint)dims.x * (uint)dims.y)));
+
+        flag = IsSurfaceSample(i, dims, _Density[index], g.originVoxel.w) ? 1u : 0u;
+    }
+
+    _Flags[index] = flag;
+}
+
+[numthreads(COMPACT_GROUP_SIZE, 1, 1)]
+void CompactVoxels(uint3 gid : SV_GroupID, uint tid : SV_GroupThreadID)
+{
+    DensityGridDesc g = _Grid[0];
+    PlanetDesc d = _Planet[0];
+    int3 dims = g.dims.xyz;
+    uint total = (uint)g.dims.w;
+    uint index = gid.x * COMPACT_GROUP_SIZE + tid;
+
+    uint flag = (index < total) ? _Flags[index] : 0u;
+    g_scan[tid] = flag;
+    GroupMemoryBarrierWithGroupSync();
+
+    [unroll]
+    for (uint offset = 1u; offset < COMPACT_GROUP_SIZE; offset <<= 1u)
+    {
+        uint v = (tid >= offset) ? g_scan[tid - offset] : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        g_scan[tid] += v;
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    uint exclusive = g_scan[tid] - flag;
+    uint outIndex = _BlockOffsets[gid.x] + exclusive;
+
+    if (flag == 0u || index >= total || outIndex >= (uint)_Capacity)
+    {
+        return;
+    }
+
+    int3 i = int3(
+        (int)(index % (uint)dims.x),
+        (int)((index / (uint)dims.x) % (uint)dims.y),
+        (int)(index / ((uint)dims.x * (uint)dims.y)));
+
+    float density = _Density[index];
+    float4 grad = _Gradient[index];
+    float3 normal = (length(grad.xyz) > 1e-6) ? normalize(grad.xyz) : float3(0.0, 1.0, 0.0);
+
+    float3 worldPos = g.originVoxel.xyz + float3((float)i.x, (float)i.y, (float)i.z) * g.originVoxel.w;
+    float3 rel = worldPos - d.centerRadius.xyz;
+    float3 dir = normalize(rel + float3(0.0, 1e-6, 0.0));
+    float elevation = length(rel) - d.centerRadius.w;
+
+    float heightNoise = Fbm3D(worldPos * (1.0 / max(d.noiseShape.z, 1.0)), 2, 0.5, 2.0, d.ints.x + 907);
+    float3 albedo = SurfacePalette(d, dir, normal, elevation, heightNoise);
+
+    // Slight per-voxel darkening of fully buried samples reads as ambient
+    // occlusion in the density view without any extra pass.
+    float openness = saturate(0.65 + 0.35 * abs(density) / max(g.originVoxel.w, 1e-3));
+    albedo *= lerp(1.0, openness, 0.35);
+
+    VoxelInstance inst;
+    inst.positionScale = float4(worldPos, g.originVoxel.w * clamp(_BoxScale, 0.05, 1.0));
+    inst.color = float4(albedo, 1.0);
+    _Instances[outIndex] = inst;
+}
+
+// Draw command generation on the GPU: 36 vertices per box (12 triangles),
+// instanceCount = number of compacted surface samples.
+[numthreads(1, 1, 1)]
+void BuildVoxelDrawArgs(uint3 id : SV_DispatchThreadID)
+{
+    uint count = _TotalCount[0];
+    _DrawArgs[0] = 36u;
+    _DrawArgs[1] = count;
+    _DrawArgs[2] = 0u;
+    _DrawArgs[3] = 0u;
+}

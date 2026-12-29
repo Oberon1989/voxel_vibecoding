@@ -1,0 +1,533 @@
+VBCSCompilerPreWarmer: pre-warm launched (dotnet PID 26036)
+VBCSCompiler prewarm took 7.61 ms
+[Licensing::Module] Trying to connect to existing licensing client channel...
+Built from '6000.6/respin/6000.6.0f1-fa21a270ab12' branch; Version is '6000.6.0f1 (f7f8ed4d1e24) revision 16251117'; Using compiler version '194234433'; Build Type 'Release'
+[Licensing::IpcConnector] Successfully connected to: "LicenseClient-NB-sreznikovskiy" at "2026-12-14T05:06:27.939724Z"
+OS: 'Windows 10  (10.0.19045) 64bit Professional' Language: 'ru' Physical Memory: 15661 MB
+BatchMode: 1, IsHumanControllingUs: 0, StartBugReporterOnCrash: 0, Is64bit: 1
+System  architecture: x64
+Process architecture: x64
+Date: 2026-12-14T05:06:27Z
+[Licensing::Client] Code 10 while verifying Licensing Client signature (process Id: 12188, path: "C:/Program Files/WindowsApps/UnityTechnologies.UnityHub_4.0.2.65535_x64__2vrhnee42bhxm/app/UnityLicensingClient_V1/Unity.Licensing.Client.exe")
+[Licensing::Module] LicensingClient has failed validation; ignoring
+[Licensing::Client] Handshaking with LicensingClient:
+  Version:                 1.19.0+4cc3dda
+  Session Id:              a6bb20ce54fa4eba91c696cafa2f219e
+  Correlation Id:          fb6dfb1dffd0c3d990c2655017fbcf44
+  External correlation Id: 8192946024181245733
+  Machine Id:              WBCfY0yL15VeF2iaZZPSz+6b/eQ=
+[Licensing::Module] Successfully connected to LicensingClient on channel: "LicenseClient-NB-sreznikovskiy" (connect: 0.00s, validation: 0.00s, handshake: 0.06s)
+[Licensing::IpcConnector] Successfully connected to: "LicenseClient-NB-sreznikovskiy-notifications" at "2026-12-14T05:06:27.9957215Z"
+[Licensing::Module] Error: Access token is unavailable; failed to update
+[Licensing::Client] Successfully resolved entitlement details
+[Licensing::Module] License group:
+  Id: 315584-UnityPersXXXX
+  Product: Unity Personal
+  Type: Assigned
+  Expiration: Unlimited
+[Licensing::Client] Successfully updated license, isAsync: True, time: 0.00
+[Licensing::Client] Successfully resolved entitlement details
+[Licensing::Module] Licensing Background thread has ended after 0.06s
+
+COMMAND LINE ARGUMENTS:
+C:\Program Files\Unity\Hub\Editor\6000.6.0f1\Editor\Unity.exe
+-batchmode
+-quit
+-projectPath
+C:/unitydev/voxel
+-executeMethod
+VoxelV2.EditorTools.V2NoisyTestSceneBuilder.Build
+-logFile
+C:/unitydev/voxel/SceneBuildLog.txt
+Successfully changed project path to: C:/unitydev/voxel
+C:/unitydev/voxel
+[UnityMemory] Configuration Parameters - Can be set up in boot.config
+    "memorysetup-temp-allocator-size-gi-baking-worker=262144"
+    "memorysetup-temp-allocator-size-gi-baking-worker=262144"
+    "memorysetup-temp-allocator-size-gi-baking-worker=262144"
+    "memorysetup-temp-allocator-size-gi-baking-worker=262144"
+    "memorysetup-temp-allocator-size-gi-baking-worker=262144"
+    "memorysetup-temp-allocator-size-nav-mesh-worker=65536"
+    "memorysetup-temp-allocator-size-audio-worker=65536"
+    "memorysetup-temp-allocator-size-cloud-worker=32768"
+    "memorysetup-temp-allocator-size-gfx=262144"
+    "memorysetup-remapper-allocator-initial-capacity=32768"
+    "memorysetup-temp-allocator-size-preload-manager=33554432"
+    "memorysetup-allocator-temp-initial-block-size-main=262144"
+    "memorysetup-allocator-temp-initial-block-size-worker=262144"
+    "memorysetup-temp-allocator-size-job-worker=262144"
+    "memorysetup-temp-allocator-size-background-worker=32768"
+    "memorysetup-bucket-allocator-granularity=16"
+    "memorysetup-bucket-allocator-bucket-count=8"
+    "memorysetup-bucket-allocator-block-size=33554432"
+    "memorysetup-bucket-allocator-block-count=8"
+    "memorysetup-main-allocator-block-size=16777216"
+    "memorysetup-thread-allocator-block-size=16777216"
+    "memorysetup-main-allocator-mimalloc-enabled=1"
+    "memorysetup-gfx-main-allocator-block-size=16777216"
+    "memorysetup-gfx-thread-allocator-block-size=16777216"
+    "memorysetup-cache-allocator-block-size=4194304"
+    "memorysetup-typetree-allocator-block-size=2097152"
+    "memorysetup-profiler-bucket-allocator-granularity=16"
+    "memorysetup-profiler-bucket-allocator-bucket-count=8"
+    "memorysetup-profiler-bucket-allocator-block-size=33554432"
+    "memorysetup-profiler-bucket-allocator-block-count=8"
+    "memorysetup-profiler-allocator-block-size=16777216"
+    "memorysetup-profiler-editor-allocator-block-size=1048576"
+    "memorysetup-temp-allocator-size-main=16777216"
+    "memorysetup-job-temp-allocator-block-size=2097152"
+    "memorysetup-job-temp-allocator-block-size-background=1048576"
+    "memorysetup-job-temp-allocator-reduction-small-platforms=262144"
+Logging is directed to a specific file, skipping project log.
+Player connection [12488]  Target information:
+
+Player connection [12488]  * "[IP] 10.26.18.33 [Port] 55504 [Flags] 2 [Guid] 1966895456 [EditorId] 1966895456 [Version] 1048832 [Id] WindowsEditor(7,DESKTOP-68B3NIF) [Debug] 1 [PackageName] WindowsEditor [ProjectName] Editor" 
+
+Player connection [12488]  * "[IP] 172.30.208.1 [Port] 55504 [Flags] 2 [Guid] 1966895456 [EditorId] 1966895456 [Version] 1048832 [Id] WindowsEditor(7,DESKTOP-68B3NIF) [Debug] 1 [PackageName] WindowsEditor [ProjectName] Editor" 
+
+Player connection [12488]  * "[IP] 192.168.10.3 [Port] 55504 [Flags] 2 [Guid] 1966895456 [EditorId] 1966895456 [Version] 1048832 [Id] WindowsEditor(7,DESKTOP-68B3NIF) [Debug] 1 [PackageName] WindowsEditor [ProjectName] Editor" 
+
+Player connection [12488]  * "[IP] 192.168.0.174 [Port] 55504 [Flags] 2 [Guid] 1966895456 [EditorId] 1966895456 [Version] 1048832 [Id] WindowsEditor(7,DESKTOP-68B3NIF) [Debug] 1 [PackageName] WindowsEditor [ProjectName] Editor" 
+
+Player connection [12488] Host joined multi-casting on [225.0.0.222:54997]...
+Player connection [12488] Host joined alternative multi-casting on [225.0.0.222:34997]...
+Input System module state changed to: Initialized.
+[Physics::Module] Initialized fallback backend.
+[Physics::Module] Id: 0xdecafbad
+[Package Manager] Connected to IPC stream "Upm-11380" after 0.2 seconds.
+[Licensing::Client] Successfully resolved entitlement details
+Library Redirect Path: Library/
+Initialising UDS system complete:
+  - System type: Client
+  - Resource namespace: 889291c8d32991b115e59b20872e7bfc
+  - Shared memory size: 1073741824
+  - Command buffer id: 1052576
+  - Command buffer size: 8192
+  - Hashmap size: 4194304
+  - Service connected: false
+Launching Unity Data Store - C:/Program Files/Unity/Hub/Editor/6000.6.0f1/Editor/Data/Tools/Unity.DataStore.exe 
+Unity Data Store artifact dir = Library/DataStore, working dir = C:/unitydev/voxel[Physics::Module] Selected backend.
+[Physics::Module] Name: PhysX
+[Physics::Module] Id: 0xf2b8ea05
+[Physics::Module] SDK Version: 4.1.2
+[Physics::Module] Integration Version: 1.0.0
+[Physics::Module] Threading Mode: Multi-Threaded
+Unity Data Store running and initialised
+Initialize engine version: 6000.6.0f1 (f7f8ed4d1e24)
+[EntityIdStore] init: VM path (explicit commit), pageSize=4096, blockCount=1048576, entitiesPerBlock=256, slots reserved=4294967296 bytes
+[Subsystems] Discovering subsystems at path C:/Program Files/Unity/Hub/Editor/6000.6.0f1/Editor/Data/Resources/UnitySubsystems
+[Subsystems] Discovering subsystems at path C:/unitydev/voxel/Assets
+GfxDevice: creating device client; kGfxThreadingModeNonThreaded
+d3d12: failed to query info queue interface (0x80004002).
+Direct3D:
+    Version:         Direct3D 12 [level 12.2]
+    Renderer:        AMD Radeon 780M Graphics (ID=0x1900)
+    Vendor:          ATI
+    VRAM:            7830 MB
+    App VRAM Budget: 7533 MB
+    Driver:          32.0.13022.3006
+    Unified Memory Architecture
+Initialize mono
+Mono path[0] = 'C:/Program Files/Unity/Hub/Editor/6000.6.0f1/Editor/Data/Managed'
+Mono path[1] = 'C:/Program Files/Unity/Hub/Editor/6000.6.0f1/Editor/Data/BCLExtensions/runtime/netstandard2.1'
+Mono path[2] = 'C:/Program Files/Unity/Hub/Editor/6000.6.0f1/Editor/Data/MonoBleedingEdge/lib/mono/unityjit-win32'
+Mono config path = 'C:/Program Files/Unity/Hub/Editor/6000.6.0f1/Editor/Data/MonoBleedingEdge/etc'
+Using monoOptions --debugger-agent=transport=dt_socket,embedding=1,server=y,suspend=n,address=127.0.0.1:56380
+CodeReloadManager initialized
+ImportWorker Server TCP listen port: 0
+AcceleratorClientConnectionCallback - disconnected - :0
+Begin MonoManager ReloadAssembly
+Registering precompiled unity dll's ...
+Register platform support module: C:/Program Files/Unity/Hub/Editor/6000.6.0f1/Editor/Data/PlaybackEngines/WebGLSupport/UnityEditor.WebGL.Extensions.dll
+Register platform support module: C:/Program Files/Unity/Hub/Editor/6000.6.0f1/Editor/Data/PlaybackEngines/WindowsStandaloneSupport/UnityEditor.WindowsStandalone.Extensions.dll
+Registered in 0.001799 seconds.
+Native extension for WindowsStandalone target not found
+Native extension for WebGL target not found
+Package Manager log level set to [2]
+ScheduleIndexationOnStartup MainProcess:False IndexOnStartup:True
+Scripting: successfully reloaded assembly
+- Finished resetting the current domain, in  0.984 seconds
+Domain Reload Profiling: 1482ms
+	BeginReloadAssembly (115ms)
+		CreateAndSetChildDomain (5ms)
+	RebuildCommonClasses (5ms)
+	RebuildNativeTypeToScriptingClass (13ms)
+	initialDomainReloadingComplete (56ms)
+	LoadAllAssembliesAndSetupDomain (308ms)
+		LoadAssemblies (107ms)
+		TypeCache.Refresh (204ms)
+			TypeCache.ScanAssembly (187ms)
+		AnalyzeDomain (1ms)
+	FinalizeReload (986ms)
+		SetupLoadedEditorAssemblies (0ms)
+			InitializePlatformSupportModulesInManaged (3ms)
+			BeforeProcessingInitializeOnLoad (102ms)
+			ProcessInitializeOnLoadAttributes (128ms)
+			ProcessInitializeOnLoadMethodAttributes (519ms)
+[Licensing::Client] Successfully resolved entitlement details
+Application.AssetDatabase Initial Refresh Start
+[Package Manager] Restoring resolved packages state from cache
+[Licensing::Client] Successfully resolved entitlement details
+[Package Manager] Registered 53 packages:
+  Packages from [https://packages.unity.com]:
+    com.unity.ide.rider@3.0.38 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.ide.rider@1f60b3138684)
+    com.unity.ide.visualstudio@2.0.26 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.ide.visualstudio@a99d56dec63f)
+    com.unity.searcher@4.9.5 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.searcher@a463122f2c00)
+    com.unity.profiling.core@1.0.3 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.profiling.core@8a49f7027d06)
+    com.unity.nuget.mono-cecil@1.11.6 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.nuget.mono-cecil@ecb9724e46ff)
+  Built-in packages:
+    com.unity.render-pipelines.universal@17.6.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.render-pipelines.universal@8457e85b8184)
+    com.unity.test-framework@1.8.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.test-framework@7a3849e09bd0)
+    com.unity.modules.accessibility@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.accessibility)
+    com.unity.modules.adaptiveperformance@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.adaptiveperformance)
+    com.unity.modules.ai@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.ai)
+    com.unity.modules.androidjni@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.androidjni)
+    com.unity.modules.animation@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.animation)
+    com.unity.modules.assetbundle@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.assetbundle)
+    com.unity.modules.audio@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.audio)
+    com.unity.modules.cloth@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.cloth)
+    com.unity.modules.director@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.director)
+    com.unity.modules.imageconversion@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.imageconversion)
+    com.unity.modules.imgui@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.imgui)
+    com.unity.modules.jsonserialize@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.jsonserialize)
+    com.unity.modules.particlesystem@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.particlesystem)
+    com.unity.modules.physics@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.physics)
+    com.unity.modules.physics2d@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.physics2d)
+    com.unity.modules.physicscore2d@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.physicscore2d)
+    com.unity.modules.screencapture@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.screencapture)
+    com.unity.modules.terrain@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.terrain)
+    com.unity.modules.terrainphysics@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.terrainphysics)
+    com.unity.modules.tetgen@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.tetgen)
+    com.unity.modules.tilemap@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.tilemap)
+    com.unity.modules.timelinefoundation@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.timelinefoundation)
+    com.unity.modules.ui@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.ui)
+    com.unity.modules.uielements@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.uielements)
+    com.unity.modules.umbra@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.umbra)
+    com.unity.modules.unityanalytics@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.unityanalytics)
+    com.unity.modules.unitywebrequest@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.unitywebrequest)
+    com.unity.modules.unitywebrequestassetbundle@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.unitywebrequestassetbundle)
+    com.unity.modules.unitywebrequestaudio@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.unitywebrequestaudio)
+    com.unity.modules.unitywebrequesttexture@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.unitywebrequesttexture)
+    com.unity.modules.unitywebrequestwww@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.unitywebrequestwww)
+    com.unity.modules.vectorgraphics@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.vectorgraphics)
+    com.unity.modules.vehicles@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.vehicles)
+    com.unity.modules.video@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.video)
+    com.unity.modules.wind@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.wind)
+    com.unity.modules.xr@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.xr)
+    com.unity.modules.subsystems@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.subsystems)
+    com.unity.modules.hierarchycore@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.modules.hierarchycore)
+    com.unity.ext.nunit@2.1.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.ext.nunit@0198eae3b53e)
+    com.unity.render-pipelines.core@17.6.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.render-pipelines.core@2d66c71e606e)
+    com.unity.shadergraph@17.6.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.shadergraph@ef6135652377)
+    com.unity.render-pipelines.universal-config@17.6.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.render-pipelines.universal-config@561422b74439)
+    com.unity.graph-authoring@1.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.graph-authoring@cfd2588851ee)
+    com.unity.burst@2.0.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.burst@626e66ab421b)
+    com.unity.collections@6.6.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.collections@10fff0607388)
+    com.unity.test-framework.performance@6.6.0 (location: C:\unitydev\voxel\Library\PackageCache\com.unity.test-framework.performance@0a60b857a52e)
+[Subsystems] No new subsystems found in resolved package list.
+[Package Manager] Done registering packages in 0.01 seconds
+[ScriptCompilation] Requested script compilation because: AssetDatabase observed changes in script compilation related files
+Starting: C:\Program Files\Unity\Hub\Editor\6000.6.0f1\Editor\Data\Tools\BuildPipeline\bee_backend.exe --ipc --defer-dag-verification --dagfile="Library/Bee/1900b0aEDbg.dag" --continue-on-failure --profile="Library/Bee/backend1.traceevents" ScriptAssemblies
+WorkingDir: C:/unitydev/voxel
+warn: Unity.ILPP.Runner.PostProcessingAssemblyLoadContext[0]
+      Assembly system.runtime.interopservices.windowsruntime has duplicate hint path. Ignoring "C:\Program Files\Unity\Hub\Editor\6000.6.0f1\Editor\Data\UnityReferenceAssemblies\unity-4.8-api\Facades\System.Runtime.InteropServices.WindowsRuntime.dll" in favor of "C:\Program Files\Unity\Hub\Editor\6000.6.0f1\Editor\Data\NetStandard\Extensions\2.0.0\System.Runtime.InteropServices.WindowsRuntime.dll"
+warn: Unity.ILPP.Runner.PostProcessingAssemblyLoadContext[0]
+      Assembly system.componentmodel.composition has duplicate hint path. Ignoring "C:\Program Files\Unity\Hub\Editor\6000.6.0f1\Editor\Data\UnityReferenceAssemblies\unity-4.8-api\System.ComponentModel.Composition.dll" in favor of "C:\Program Files\Unity\Hub\Editor\6000.6.0f1\Editor\Data\NetStandard\compat\2.1.0\shims\netfx\System.ComponentModel.Composition.dll"
+DisplayProgressbar: Compiling Scripts
+Starting: C:\Program Files\Unity\Hub\Editor\6000.6.0f1\Editor\Data\DotNetSdk\dotnet.exe "C:\Program Files\Unity\Hub\Editor\6000.6.0f1\Editor\Data\Tools\BuildPipeline\ScriptCompilationBuildProgram.exe" "Library/Bee/1900b0aEDbg.dag.json" "Library/Bee/1900b0aEDbg-inputdata.json" "Library\Bee\buildprogram0.traceevents"
+WorkingDir: C:/unitydev/voxel
+ExitCode: 4 Duration: 0s236ms
+[537/676    0s] ILPP-Configuration Library/ilpp-configuration.nevergeneratedoutput
+Rebuilding DAG because FileSignature timestamp changed: Library/Bee/1900b0aEDbg-inputdata.json
+*** Tundra requires additional run (0.19 seconds), 1 items updated, 539 evaluated
+ExitCode: 0 Duration: 0s723ms
+Starting: C:\Program Files\Unity\Hub\Editor\6000.6.0f1\Editor\Data\Tools\BuildPipeline\bee_backend.exe --ipc --defer-dag-verification --dagfile="Library/Bee/1900b0aEDbg.dag" --continue-on-failure --dagfilejson="Library\Bee\1900b0aEDbg.dag.json" --profile="Library/Bee/backend2.traceevents" ScriptAssemblies
+WorkingDir: C:/unitydev/voxel
+ExitCode: 0 Duration: 1s511ms
+Finished compiling graph: 679 nodes, 10864 flattened edges (9844 ToBuild, 98 ToUse), maximum node priority 339
+[417/676    0s] WriteText Library/Bee/artifacts/1900b0aEDbg.dag/VoxelV2.rsp
+[535/676    0s] ILPP-Configuration Library/ilpp-configuration.nevergeneratedoutput
+[668/676    0s] Csc Library/Bee/artifacts/1900b0aEDbg.dag/VoxelV2.dll (+2 others)
+Assets\VoxelV2\Player\SimplePlayerMovement.cs(80,34): warning CS0618: 'Object.FindFirstObjectByType<T>()' is obsolete: 'FindFirstObjectByType has been deprecated because it relies on instance ID ordering. Use FindAnyObjectByType instead, which does not depend on ordering.'
+
+Assets\VoxelV2\Player\SimplePlayerMovement.cs(85,34): warning CS0618: 'Object.FindFirstObjectByType<T>()' is obsolete: 'FindFirstObjectByType has been deprecated because it relies on instance ID ordering. Use FindAnyObjectByType instead, which does not depend on ordering.'
+
+Assets\VoxelV2\Player\SimplePlayerMovement.cs(92,29): warning CS0618: 'Object.FindFirstObjectByType<T>()' is obsolete: 'FindFirstObjectByType has been deprecated because it relies on instance ID ordering. Use FindAnyObjectByType instead, which does not depend on ordering.'
+
+Assets\VoxelV2\VoxelPlanetGpuRenderer.cs(374,38): warning CS0618: 'FindObjectsSortMode' is obsolete: 'FindObjectsSortMode has been deprecated. Use the FindObjectsByType overloads that do not take a FindObjectsSortMode parameter.'
+
+Assets\VoxelV2\VoxelPlanetGpuRenderer.cs(374,13): warning CS0618: 'Object.FindObjectsByType<T>(FindObjectsSortMode)' is obsolete: 'FindObjectsByType with FindObjectsSortMode parameter has been deprecated. Use FindObjectsByType<T>() or FindObjectsByType<T>(FindObjectsInactive) instead. InstanceID will be replaced in the future with EntityId and previous sort order cannot be maintained.'
+
+Assets\VoxelV2\Player\SimplePlayerMovement.cs(16,36): warning CS0414: The field 'SimplePlayerMovement.planetMass' is assigned but its value is never used
+
+Assets\VoxelV2\Player\Crosshair.cs(7,36): warning CS0414: The field 'Crosshair.gap' is assigned but its value is never used
+[669/676    0s] Csc Library/Bee/artifacts/1900b0aEDbg.dag/VoxelPlanetEngine.Tests.PlayMode.dll (+2 others)
+[670/676    0s] ILPostProcess Library/Bee/artifacts/1900b0aEDbg.dag/post-processed/VoxelV2.dll (+pdb)
+Processing assembly Library/Bee/artifacts/1900b0aEDbg.dag/VoxelV2.dll, with 148 defines and 292 references
+
+processors: Unity.Jobs.CodeGen.JobsILPostProcessor, zzzUnity.Burst.CodeGen.BurstILPostProcessor
+
+1 processor(s) skipped this assembly
+
+running Unity.Jobs.CodeGen.JobsILPostProcessor
+[671/676    0s] ILPostProcess Library/Bee/artifacts/1900b0aEDbg.dag/post-processed/VoxelPlanetEngine.Tests.PlayMode.dll (+pdb)
+Processing assembly Library/Bee/artifacts/1900b0aEDbg.dag/VoxelPlanetEngine.Tests.PlayMode.dll, with 148 defines and 292 references
+
+processors: Unity.Jobs.CodeGen.JobsILPostProcessor, zzzUnity.Burst.CodeGen.BurstILPostProcessor
+
+1 processor(s) skipped this assembly
+
+running Unity.Jobs.CodeGen.JobsILPostProcessor
+[672/676    0s] CopyFiles Library/ScriptAssemblies/VoxelPlanetEngine.Tests.PlayMode.pdb
+[673/676    0s] CopyFiles Library/ScriptAssemblies/VoxelV2.pdb
+[674/676    0s] CopyFiles Library/ScriptAssemblies/VoxelPlanetEngine.Tests.PlayMode.dll
+[675/676    0s] CopyFiles Library/ScriptAssemblies/VoxelV2.dll
+*** Tundra build success (1.49 seconds), 10 items updated, 676 evaluated
+Assets\VoxelV2\Player\SimplePlayerMovement.cs(80,34): warning CS0618: 'Object.FindFirstObjectByType<T>()' is obsolete: 'FindFirstObjectByType has been deprecated because it relies on instance ID ordering. Use FindAnyObjectByType instead, which does not depend on ordering.'
+Assets\VoxelV2\Player\SimplePlayerMovement.cs(85,34): warning CS0618: 'Object.FindFirstObjectByType<T>()' is obsolete: 'FindFirstObjectByType has been deprecated because it relies on instance ID ordering. Use FindAnyObjectByType instead, which does not depend on ordering.'
+Assets\VoxelV2\Player\SimplePlayerMovement.cs(92,29): warning CS0618: 'Object.FindFirstObjectByType<T>()' is obsolete: 'FindFirstObjectByType has been deprecated because it relies on instance ID ordering. Use FindAnyObjectByType instead, which does not depend on ordering.'
+Assets\VoxelV2\VoxelPlanetGpuRenderer.cs(374,38): warning CS0618: 'FindObjectsSortMode' is obsolete: 'FindObjectsSortMode has been deprecated. Use the FindObjectsByType overloads that do not take a FindObjectsSortMode parameter.'
+Assets\VoxelV2\VoxelPlanetGpuRenderer.cs(374,13): warning CS0618: 'Object.FindObjectsByType<T>(FindObjectsSortMode)' is obsolete: 'FindObjectsByType with FindObjectsSortMode parameter has been deprecated. Use FindObjectsByType<T>() or FindObjectsByType<T>(FindObjectsInactive) instead. InstanceID will be replaced in the future with EntityId and previous sort order cannot be maintained.'
+Assets\VoxelV2\Player\SimplePlayerMovement.cs(16,36): warning CS0414: The field 'SimplePlayerMovement.planetMass' is assigned but its value is never used
+Assets\VoxelV2\Player\Crosshair.cs(7,36): warning CS0414: The field 'Crosshair.gap' is assigned but its value is never used
+AssetDatabase: script compilation time: 3.255734s
+Begin MonoManager ReloadAssembly
+'Packages/com.unity.render-pipelines.core/Editor/Deprecated.cs' contains partial class of Unity.Object, exactly 1 of the partial classes needs to be in a file with the same filename. This is to know the one that can be referenced from ie. GameObjects
+'Packages/com.unity.render-pipelines.core/Editor/Deprecated.cs' contains partial class of Unity.Object, exactly 1 of the partial classes needs to be in a file with the same filename. This is to know the one that can be referenced from ie. GameObjects
+Importing 'GUID: 93d41e32ca1f18e468bc20f814eb1d39 - Path: Assets/VoxelPlanetEngine/Scenes' with importer (DefaultImporter)
+Imported 'GUID: 93d41e32ca1f18e468bc20f814eb1d39' -> (Import Result ID: 'a9f23e3c0cff156201b8a44b98101be5') in 0.031 seconds [static dependencies only]. Details - ImportResultOutputID=d91f2a081d090ac15aa4e33a167dd9a5 DependenciesID=41d5589f301fa978d63f502fec6950ac StaticDependenciesID=cfd71ff6256d6b4566b75b667da4cc31 
+Importing 'GUID: 065bc78b187990a4c9bd55f1c7e5abff - Path: Assets/VoxelPlanetEngine/Scenes/Tests' with importer (DefaultImporter)
+Imported 'GUID: 065bc78b187990a4c9bd55f1c7e5abff' -> (Import Result ID: '76f123bdfad0ba727319776a7ab81d89') in 0.008 seconds [static dependencies only]. Details - ImportResultOutputID=8acffd7c150b74cb244412b02f711ad9 DependenciesID=cee12f4a6cc1460c1f08b8369078ae33 StaticDependenciesID=5cc2b332a242d6b9b7eccb7f49738f4b 
+Native extension for WindowsStandalone target not found
+Native extension for WebGL target not found
+ScheduleIndexationOnStartup MainProcess:True IndexOnStartup:True
+Scripting: successfully reloaded assembly
+- Finished resetting the current domain, in  0.869 seconds
+Domain Reload Profiling: 1772ms
+	BeginReloadAssembly (385ms)
+		DisableScriptedObjects (32ms)
+		CreateAndSetChildDomain (166ms)
+	RebuildCommonClasses (10ms)
+	RebuildNativeTypeToScriptingClass (16ms)
+	initialDomainReloadingComplete (50ms)
+	LoadAllAssembliesAndSetupDomain (442ms)
+		LoadAssemblies (305ms)
+		TypeCache.Refresh (79ms)
+			TypeCache.ScanAssembly (72ms)
+		AnalyzeDomain (33ms)
+			BuildScriptInfoCaches (27ms)
+			ResolveRequiredComponents (5ms)
+	FinalizeReload (870ms)
+		SetupLoadedEditorAssemblies (0ms)
+			LogAssemblyErrors (3ms)
+			BeforeProcessingInitializeOnLoad (131ms)
+			ProcessInitializeOnLoadAttributes (138ms)
+			ProcessInitializeOnLoadMethodAttributes (94ms)
+			AfterProcessingInitializeOnLoad (4ms)
+		AwakeInstancesAfterBackupRestoration (29ms)
+Starting new worker id: 0 with log in C:/unitydev/voxel/Logs/AssetImportWorkerHW0.log
+
+Asset Pipeline Refresh (id=3df22cef40a891a48b6cb720fd187abb): Total: 5.846 seconds - Initiated by InitialRefreshV2(ForceSynchronousImport)
+	(Values over 0.05ms)
+	Summary:
+		Imports: total=2 (actual=2, local cache=0, cache server=0)
+		Asset DB Process Time: managed=4 ms, native=1217 ms
+		Asset DB Callback time: managed=351 ms, native=14 ms
+		Scripting: domain reloads=1, domain reload time=950 ms, compile time=3257 ms, other=49 ms
+		Project Asset Count: scripts=772, non-scripts=1484
+		Asset File Changes: new=4, changed=4, moved=0, deleted=0
+		Scan Filter Count: 0
+	InvokePackagesCallback: 12.900ms
+	ApplyChangesToAssetFolders: 0.585ms
+	Scan: 69.582ms
+	Collect global state as custom dependencies: 21.686ms
+	OnSourceAssetsModified: 0.553ms
+	CategorizeScriptCompilationAssets: 12.795ms
+	ProcessAssetsWithTransientArtifactChanges: 37.765ms
+	CategorizeAssets: 33.858ms
+	CompileScripts: 3257.330ms
+	ImportOutOfDateAssets: 925.715ms (872.715ms without children)
+		ImportManagerImport: 43.458ms (3.805ms without children)
+		UnloadImportedAssets: 1.056ms
+		EnsureUptoDateAssetsAreRegisteredWithGuidPM: 0.341ms
+		ImportSchedulerStart: 8.093ms
+	PostProcessAllAssets: 352.319ms
+		VCAutoAddAssetPostprocess 1.260ms
+		VersionControlSettings.HiddenFilePostprocess 0.146ms
+		MonoPostProcessAllAssets: 350.292ms
+			SyncVS.PostprocessSyncProject 222.748ms
+			AssetPostprocessor.OnPostprocessAllAssets 70.845ms
+			StyleCatalogPostProcessor.OnPostprocessAllAssets 14.353ms
+			UniversalRenderPipelineGlobalSettingsPostprocessor.OnPostprocessAllAssets 13.583ms
+			BuilderAssetPostprocessor.OnPostprocessAllAssets 3.639ms
+			AssetChangedListener.OnPostprocessAllAssets 2.009ms
+			ShaderGraphAssetPostProcessor.OnPostprocessAllAssets 2.000ms
+			WindowAssetPostprocessingWatcher.OnPostprocessAllAssets 1.943ms
+			SpeedTree9Postprocessor.OnPostprocessAllAssets 1.662ms
+			RetainedModeAssetPostprocessor.OnPostprocessAllAssets 1.106ms
+			EditModeScopePostprocessor.OnPostprocessAllAssets 0.978ms
+			MaterialPostprocessor.OnPostprocessAllAssets 0.767ms
+			RenderPipelineGlobalSettingsPostprocessor.OnPostprocessAllAssets 0.603ms
+			ArtifactBrowserPostProcessor.OnPostprocessAllAssets 0.520ms
+			ShaderReflectionAssetPostProcessor.OnPostprocessAllAssets 0.436ms
+			PostProcessor.OnPostprocessAllAssets 0.419ms
+			TextAssetPostProcessor.OnPostprocessAllAssets 0.411ms
+			AudioMixerPostprocessor.OnPostprocessAllAssets 0.274ms
+			AssetEvents.OnPostprocessAllAssets 0.263ms
+			SpeedTreePostProcessor.OnPostprocessAllAssets 0.227ms
+			TerrainToolbarOverlayPostProcessor.OnPostprocessAllAssets 0.213ms
+			ReferencedClipsPostProcessor.OnPostprocessAllAssets 0.197ms
+			AssetDatabaseCallbacks.OnPostprocessAllAssets 0.168ms
+			ThemePostprocessor.OnPostprocessAllAssets 0.158ms
+			ConfigAssetsTracker.OnPostprocessAllAssets 0.155ms
+			ScenarioDriftAssetsTracker.OnPostprocessAllAssets 0.124ms
+			AudioContainerPostProcessor.OnPostprocessAllAssets 0.111ms
+	PostAssetChangesProfiler: 2.364ms
+	UnloadStreamsBegin: 1.368ms
+	PersistCurrentRevisions: 0.112ms
+	GenerateScriptTypeHashes: 1.087ms
+	GenerateScriptTypeSerializationHashes: 1.956ms
+	Untracked: 1093.811ms
+
+Application.AssetDatabase Initial Refresh End
+Launched and connected shader compiler UnityShaderCompiler.exe after 0.01 seconds
+Scanning for USB devices : 3.858ms
+Initializing Unity extensions:
+[MODES] ModeService[none].Initialize
+[MODES] ModeService[none].LoadModes
+[MODES] Loading mode Default (0) for mode-current-id-vpe_bootstrap_project
+Worker ready: AssetImportWorkerHW0 0
+GetVirtualKey: Could not map char: z (122) to any virtual key
+GetVirtualKey: Could not map char: y (121) to any virtual key
+GetVirtualKey: Could not map char: [ (91) to any virtual key
+GetVirtualKey: Could not map char: ] (93) to any virtual key
+GetVirtualKey: Could not map char: x (120) to any virtual key
+GetVirtualKey: Could not map char: c (99) to any virtual key
+GetVirtualKey: Could not map char: v (118) to any virtual key
+GetVirtualKey: Could not map char: V (86) to any virtual key
+GetVirtualKey: Could not map char: d (100) to any virtual key
+GetVirtualKey: Could not map char: f (102) to any virtual key
+GetVirtualKey: Could not map char: f (102) to any virtual key
+GetVirtualKey: Could not map char: a (97) to any virtual key
+GetVirtualKey: Could not map char: d (100) to any virtual key
+GetVirtualKey: Could not map char: c (99) to any virtual key
+GetVirtualKey: Could not map char: r (114) to any virtual key
+GetVirtualKey: Could not map char: i (105) to any virtual key
+GetVirtualKey: Could not map char: l (108) to any virtual key
+GetVirtualKey: Could not map char: f (102) to any virtual key
+GetVirtualKey: Could not map char: k (107) to any virtual key
+GetVirtualKey: Could not map char: p (112) to any virtual key
+GetVirtualKey: Could not map char: p (112) to any virtual key
+GetVirtualKey: Could not map char: p (112) to any virtual key
+GetVirtualKey: Could not map char: c (99) to any virtual key
+GetVirtualKey: Could not map char: r (114) to any virtual key
+GetVirtualKey: Could not map char: P (80) to any virtual key
+GetVirtualKey: Could not map char: n (110) to any virtual key
+GetVirtualKey: Could not map char: n (110) to any virtual key
+GetVirtualKey: Could not map char: g (103) to any virtual key
+GetVirtualKey: Could not map char: f (102) to any virtual key
+GetVirtualKey: Could not map char: f (102) to any virtual key
+GetVirtualKey: Could not map char: a (97) to any virtual key
+GetVirtualKey: Could not map char: a (97) to any virtual key
+GetVirtualKey: Could not map char: n (110) to any virtual key
+GetVirtualKey: Could not map char: o (111) to any virtual key
+GetVirtualKey: Could not map char: s (115) to any virtual key
+GetVirtualKey: Could not map char: s (115) to any virtual key
+GetVirtualKey: Could not map char: b (98) to any virtual key
+GetVirtualKey: Could not map char: b (98) to any virtual key
+GetVirtualKey: Could not map char: c (99) to any virtual key
+GetVirtualKey: Could not map char: u (117) to any virtual key
+Unloading 80 Unused Serialized files (Serialized files now loaded: 0)
+Unloading 2994 unused Assets / (13.5 MB). Loaded Objects now: 3926.
+Memory consumption went from 331.7 MB to 318.3 MB.
+Total: 14.957400 ms (FindLiveObjects: 0.660900 ms CreateObjectMapping: 0.179300 ms MarkObjects: 8.295200 ms  DeleteObjects: 5.669500 ms)
+
+GetVirtualKey: Could not map char: z (122) to any virtual key
+GetVirtualKey: Could not map char: y (121) to any virtual key
+GetVirtualKey: Could not map char: [ (91) to any virtual key
+GetVirtualKey: Could not map char: ] (93) to any virtual key
+GetVirtualKey: Could not map char: x (120) to any virtual key
+GetVirtualKey: Could not map char: c (99) to any virtual key
+GetVirtualKey: Could not map char: v (118) to any virtual key
+GetVirtualKey: Could not map char: V (86) to any virtual key
+GetVirtualKey: Could not map char: d (100) to any virtual key
+GetVirtualKey: Could not map char: f (102) to any virtual key
+GetVirtualKey: Could not map char: f (102) to any virtual key
+GetVirtualKey: Could not map char: a (97) to any virtual key
+GetVirtualKey: Could not map char: d (100) to any virtual key
+GetVirtualKey: Could not map char: c (99) to any virtual key
+GetVirtualKey: Could not map char: r (114) to any virtual key
+GetVirtualKey: Could not map char: i (105) to any virtual key
+GetVirtualKey: Could not map char: l (108) to any virtual key
+GetVirtualKey: Could not map char: f (102) to any virtual key
+GetVirtualKey: Could not map char: k (107) to any virtual key
+GetVirtualKey: Could not map char: p (112) to any virtual key
+GetVirtualKey: Could not map char: p (112) to any virtual key
+GetVirtualKey: Could not map char: p (112) to any virtual key
+GetVirtualKey: Could not map char: c (99) to any virtual key
+GetVirtualKey: Could not map char: r (114) to any virtual key
+GetVirtualKey: Could not map char: P (80) to any virtual key
+GetVirtualKey: Could not map char: n (110) to any virtual key
+GetVirtualKey: Could not map char: n (110) to any virtual key
+GetVirtualKey: Could not map char: g (103) to any virtual key
+GetVirtualKey: Could not map char: f (102) to any virtual key
+GetVirtualKey: Could not map char: f (102) to any virtual key
+GetVirtualKey: Could not map char: a (97) to any virtual key
+GetVirtualKey: Could not map char: a (97) to any virtual key
+GetVirtualKey: Could not map char: n (110) to any virtual key
+GetVirtualKey: Could not map char: o (111) to any virtual key
+GetVirtualKey: Could not map char: s (115) to any virtual key
+GetVirtualKey: Could not map char: s (115) to any virtual key
+GetVirtualKey: Could not map char: b (98) to any virtual key
+GetVirtualKey: Could not map char: b (98) to any virtual key
+GetVirtualKey: Could not map char: c (99) to any virtual key
+GetVirtualKey: Could not map char: u (117) to any virtual key
+Importing 'GUID: 1d91e7f03960dbd41ae88fefaf2a5bb3 - Path: Assets/VoxelV2/VoxelPlanetDefinition_NoisyTest.asset' with importer (NativeFormatImporter)
+Imported 'GUID: 1d91e7f03960dbd41ae88fefaf2a5bb3' -> (Import Result ID: '7fee6667efe2e1de9f19756999de55c4') in 0.004 seconds [static dependencies only]. Details - ImportResultOutputID=4eeb23ff698003b09b84b8c2435cb2b2 DependenciesID=bd5bd79ca8defc2f7b02df2710101f80 StaticDependenciesID=a2f86643b579f0e826d9baa25972f2b7 
+Asset Pipeline Refresh (id=503445ed03b0f4b4fa9662984c8f0786): Total: 0.075 seconds - Initiated by StopAssetImportingV2(NoUpdateAssetOptions)
+Unloading 0 Unused Serialized files (Serialized files now loaded: 0)
+Unloading 1 unused Assets / (1.5 KB). Loaded Objects now: 3926.
+Memory consumption went from 309.0 MB to 309.0 MB.
+Total: 5.936300 ms (FindLiveObjects: 0.188500 ms CreateObjectMapping: 0.042500 ms MarkObjects: 5.563800 ms  DeleteObjects: 0.027600 ms)
+
+Importing 'GUID: f5aedc2606cebfa488c7731f8c42e733 - Path: Assets/VoxelPlanetEngine/Scenes/Tests/AdaptiveDC_Noisy_Test.unity' with importer (DefaultImporter)
+Imported 'GUID: f5aedc2606cebfa488c7731f8c42e733' -> (Import Result ID: '0f62c41d7600467311bce66e17bb709f') in 0.001 seconds [static dependencies only]. Details - ImportResultOutputID=5967511a76d3f4ede2b6608e99408ac1 DependenciesID=0711eb389be82f3aba7389e922d98b36 StaticDependenciesID=9cdbad5a2628ffc61faf576aa18016a0 
+Asset Pipeline Refresh (id=bee9d6d2055830145b24b9a444ae4759): Total: 0.032 seconds - Initiated by StopAssetImportingV2(NoUpdateAssetOptions)
+Asset Pipeline Refresh (id=a1fc34c51db400540b9889f7f144e621): Total: 0.009 seconds - Initiated by RefreshV2(NoUpdateAssetOptions)
+[V2NoisyTestSceneBuilder] saved Assets/VoxelPlanetEngine/Scenes/Tests/AdaptiveDC_Noisy_Test.unity
+UnityEngine.Debug:ExtractStackTraceNoAlloc (byte*,int,string)
+UnityEngine.StackTraceUtility:ExtractStackTrace ()
+UnityEngine.DebugLogHandler:Internal_Log (UnityEngine.LogType,UnityEngine.LogOption,string,UnityEngine.Object)
+UnityEngine.DebugLogHandler:LogFormat (UnityEngine.LogType,UnityEngine.Object,string,object[])
+UnityEngine.Logger:Log (UnityEngine.LogType,object)
+UnityEngine.Debug:Log (object)
+VoxelV2.EditorTools.V2NoisyTestSceneBuilder:Build () (at Assets/VoxelV2/Editor/V2NoisyTestSceneBuilder.cs:140)
+
+(Filename: Assets/VoxelV2/Editor/V2NoisyTestSceneBuilder.cs Line: 140)
+
+Batchmode quit successfully invoked - shutting down!
+[Physics::Module] Cleanup current backend.
+[Physics::Module] Id: 0xf2b8ea05
+Input System module state changed to: ShutdownInProgress.
+Input Polling Thread exited.
+Input System module state changed to: Shutdown.
+[Licensing::IpcConnector] LicenseClient-NB-sreznikovskiy-notifications channel disconnected successfully.
+[Licensing::IpcConnector] LicenseClient-NB-sreznikovskiy channel disconnected successfully.
+Shut down UDS service system complete
+Lingering sessions upon destruction of worker manager
+Unity Data Store service was successfully shut down
+UDS shutting down local client system
+AcceleratorClientConnectionCallback - disconnected - :0
+Cleanup mono
+CodeReloadManager destroyed
+abort_threads: Failed aborting id: 00000000000055B4, mono_thread_manage will ignore it
+
+abort_threads: Failed aborting id: 00000000000060AC, mono_thread_manage will ignore it
+
+abort_threads: Failed aborting id: 00000000000055B4, mono_thread_manage will ignore it
+
+abort_threads: Failed aborting id: 00000000000060AC, mono_thread_manage will ignore it
+
+debugger-agent: Unable to listen on 3648
+Exiting batchmode successfully now!
+[ExitDontLaunchBugReporter] Exiting without the bug reporter. Application will exit with return code 0

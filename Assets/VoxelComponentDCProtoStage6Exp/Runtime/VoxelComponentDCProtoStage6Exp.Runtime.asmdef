@@ -1,0 +1,14 @@
+{
+    "name": "VoxelComponentDCProtoStage6Exp.Runtime",
+    "rootNamespace": "VoxelComponentDCProtoStage6Exp",
+    "references": [],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

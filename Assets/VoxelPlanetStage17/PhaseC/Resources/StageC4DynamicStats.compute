@@ -1,0 +1,84 @@
+#pragma kernel ResetStats
+#pragma kernel CollectCurrent
+#pragma kernel CollectPrevious
+
+struct StageCNode { uint4 box; uint4 link; };
+StructuredBuffer<StageCNode> _NodesRead, _PreviousNodes;
+StructuredBuffer<uint> _TreeState, _PreviousState;
+RWStructuredBuffer<uint> _Stats;
+int _Capacity, _PreviousCapacity, _DispatchBase;
+static const uint NONE=0xffffffffu;
+uint Width(uint level) { return 1u << (13u-level); }
+bool SplitInCurrent(StageCNode target)
+{
+    uint3 p=target.box.xyz;
+    uint i=(p.x/256)*64+(p.y/256)*8+p.z/256;
+    for(uint depth=0;depth<=8;depth++) {
+        if(i>=_TreeState[0])return false;
+        StageCNode n=_NodesRead[i];
+        if(n.box.w==target.box.w)return n.link.x!=NONE;
+        if(n.link.x==NONE || n.box.w>=target.box.w)return false;
+        uint3 m=n.box.xyz+Width(n.box.w)/2;
+        i=n.link.x+(p.x>=m.x?1u:0u)+(p.y>=m.y?2u:0u)+(p.z>=m.z?4u:0u);
+    }
+    return false;
+}
+bool SplitInPrevious(StageCNode target)
+{
+    if(_PreviousState[5]==0 || _PreviousState[1]!=0)return false;
+    uint3 p=target.box.xyz;
+    uint i=(p.x/256)*64+(p.y/256)*8+p.z/256;
+    for(uint depth=0;depth<=8;depth++) {
+        if(i>=_PreviousState[0])return false;
+        StageCNode n=_PreviousNodes[i];
+        if(n.box.w==target.box.w)return n.link.x!=NONE;
+        if(n.link.x==NONE || n.box.w>=target.box.w)return false;
+        uint3 m=n.box.xyz+Width(n.box.w)/2;
+        i=n.link.x+(p.x>=m.x?1u:0u)+(p.y>=m.y?2u:0u)+(p.z>=m.z?4u:0u);
+    }
+    return false;
+}
+[numthreads(1,1,1)]
+void ResetStats(uint3 id : SV_DispatchThreadID)
+{
+    for(uint i=0;i<16;i++)_Stats[i]=0;
+    _Stats[15]=_TreeState[1];
+    if(_TreeState[1]==0)_Stats[14]=_TreeState[0];
+}
+groupshared uint Local[16];
+[numthreads(256,1,1)]
+void CollectCurrent(uint3 id : SV_DispatchThreadID,uint lane : SV_GroupIndex)
+{
+    if(lane<16)Local[lane]=0;
+    GroupMemoryBarrierWithGroupSync();
+    uint i=id.x+(uint)_DispatchBase;
+    uint ignored;
+    if(i<(uint)_Capacity && i<_TreeState[0] && _TreeState[1]==0) {
+        StageCNode n=_NodesRead[i];
+        if(n.link.x!=NONE) {
+            if(!SplitInPrevious(n))InterlockedAdd(Local[12],1,ignored);
+        } else if(n.box.w<5 || n.box.w>13)InterlockedOr(_Stats[15],2,ignored);
+        else {
+            InterlockedAdd(Local[n.box.w-5],1,ignored);
+            float3 lo=(float3)n.box.xyz*0.5-512.0,hi=lo+Width(n.box.w)*0.5;
+            float3 near=max(max(lo,-hi),0.0),far=max(abs(lo),abs(hi));
+            uint sphere=dot(far,far)<=250000.0?11u:dot(near,near)>250000.0?9u:10u;
+            InterlockedAdd(Local[sphere],1,ignored);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<13 && Local[lane]!=0)InterlockedAdd(_Stats[lane],Local[lane],ignored);
+}
+[numthreads(256,1,1)]
+void CollectPrevious(uint3 id : SV_DispatchThreadID,uint lane : SV_GroupIndex)
+{
+    if(lane==0)Local[0]=0;
+    GroupMemoryBarrierWithGroupSync();
+    uint i=id.x+(uint)_DispatchBase;
+    if(_PreviousState[5]!=0 && _PreviousState[1]==0 && _TreeState[1]==0 && i<(uint)_PreviousCapacity && i<_PreviousState[0]) {
+        StageCNode n=_PreviousNodes[i];
+        if(n.link.x!=NONE && !SplitInCurrent(n)) { uint ignored;InterlockedAdd(Local[0],1,ignored); }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane==0 && Local[0]!=0){uint ignored;InterlockedAdd(_Stats[13],Local[0],ignored);}
+}

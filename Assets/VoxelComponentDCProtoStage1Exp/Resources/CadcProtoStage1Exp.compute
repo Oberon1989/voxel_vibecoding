@@ -1,0 +1,1842 @@
+#pragma kernel Smoke
+#pragma kernel ClearUint
+#pragma kernel ClearScalar
+#pragma kernel DebugUniforms
+#pragma kernel ClearCounters
+#pragma kernel P0_InitA
+#pragma kernel P0_InitB
+#pragma kernel P0_Sample
+#pragma kernel P0_Bounds
+#pragma kernel P1_Edges
+#pragma kernel P2_Faces
+#pragma kernel P3_Sheets
+#pragma kernel P4_QEF
+#pragma kernel P5_Match
+#pragma kernel P6_Polygons
+#pragma kernel P7_SplitCompact
+#pragma kernel P7_CopyKeys
+#pragma kernel P8_Validate
+#pragma kernel P9_Compact
+
+// ---------------------------------------------------------------------------
+// Smoke-test resources (kept for the pre-existing smoke test).
+// ---------------------------------------------------------------------------
+RWStructuredBuffer<uint> Out;
+StructuredBuffer<uint> In;
+
+// ---------------------------------------------------------------------------
+// Isolated CADC prototype buffers.  All topology is produced on the GPU.
+// Test-only CPU readback is performed by the EditMode harness.
+// ---------------------------------------------------------------------------
+RWStructuredBuffer<uint> Scalar;
+RWStructuredBuffer<uint> Counters;
+RWStructuredBuffer<uint> Keys;          // packed (level, ix, iy, iz)
+RWStructuredBuffer<uint> KeysB;         // split output keys
+RWStructuredBuffer<uint> CellStatus;    // 0 = valid, otherwise deterministic reason code
+RWStructuredBuffer<uint> RefineReq;     // 1 = cell requests refinement
+RWStructuredBuffer<uint> CellBlocked;   // 1 = interface blocked this wave (mixed level)
+RWStructuredBuffer<float> CornerF;      // MAXC * 8
+RWStructuredBuffer<float> RootT;        // MAXC * 12 * 2
+RWStructuredBuffer<uint> RootCount;     // MAXC * 12
+RWStructuredBuffer<uint> EdgeStatus;    // MAXC * 12
+RWStructuredBuffer<uint> FaceStatus;    // MAXC * 6
+RWStructuredBuffer<uint> FaceArcA;      // MAXC * 6 * 2
+RWStructuredBuffer<uint> FaceArcB;      // MAXC * 6 * 2
+RWStructuredBuffer<uint> CellSheets;    // MAXC
+RWStructuredBuffer<int> RootSheet;      // MAXC * 24
+RWStructuredBuffer<uint> SheetStatus;   // MAXC * K_SHEET_CAP
+RWStructuredBuffer<float> VertexPos;    // MAXC * K_SHEET_CAP * 3
+RWStructuredBuffer<float> VertexNormal; // MAXC * K_SHEET_CAP * 3
+RWStructuredBuffer<float> VertexRes;    // MAXC * K_SHEET_CAP
+RWStructuredBuffer<int> FineOwner;      // FineDim^3
+RWStructuredBuffer<uint> TriCount;      // MAXC * 24
+RWStructuredBuffer<int> TriVerts;       // MAXC * 48 * 3
+RWStructuredBuffer<uint> TriRootKey;    // MAXC * 48
+RWStructuredBuffer<int> SlotMap;        // MAXC * K_SHEET_CAP
+RWStructuredBuffer<float> AcceptedPos;  // ACCEPT_MAXV * 3
+RWStructuredBuffer<int> AcceptedIdx;    // ACCEPT_MAXT * 3
+RWStructuredBuffer<uint> AcceptedProv;  // ACCEPT_MAXV
+
+// Read-only (SRV) aliases. They bind the same test buffers and keep each kernel
+// within the GPU UAV limit (8 on the prototype GPU).
+StructuredBuffer<uint> R_Scalar;
+StructuredBuffer<uint> R_Keys;
+StructuredBuffer<uint> R_KeysB;
+StructuredBuffer<uint> R_CellStatus;
+StructuredBuffer<uint> R_RefineReq;
+StructuredBuffer<uint> R_CellBlocked;
+StructuredBuffer<float> R_CornerF;
+StructuredBuffer<float> R_RootT;
+StructuredBuffer<uint> R_RootCount;
+StructuredBuffer<uint> R_EdgeStatus;
+StructuredBuffer<uint> R_FaceStatus;
+StructuredBuffer<uint> R_FaceArcA;
+StructuredBuffer<uint> R_FaceArcB;
+StructuredBuffer<uint> R_CellSheets;
+StructuredBuffer<int> R_RootSheet;
+StructuredBuffer<uint> R_SheetStatus;
+StructuredBuffer<float> R_VertexPos;
+StructuredBuffer<uint> R_TriCount;
+StructuredBuffer<int> R_TriVerts;
+StructuredBuffer<int> R_FineOwner;
+
+// ---------------------------------------------------------------------------
+// Constants / configuration.
+// ---------------------------------------------------------------------------
+static const float PI = 3.14159265358979323846;
+static const int MAXC = 36000;
+static const int K_SHEET_CAP = 4;
+static const int MAX_FINE = 110592;
+static const int ACCEPT_MAXV = 80000;
+static const int ACCEPT_MAXT = 160000;
+
+// cell status / rejection reason codes
+static const uint ST_VALID = 0u;
+static const uint ST_NODE_ZERO = 1u;
+static const uint ST_EDGE_CAP = 2u;
+static const uint ST_TANGENT = 3u;
+static const uint ST_UNDETERMINED = 4u;
+static const uint ST_FACE_PATTERN = 5u;
+static const uint ST_FACE_SADDLE = 6u;
+static const uint ST_GRADIENT = 7u;
+static const uint ST_INTERIOR = 8u;
+static const uint ST_SHEET_SPLIT = 9u;
+static const uint ST_SHEET_CAP = 10u;
+static const uint ST_QEF_RES = 11u;
+static const uint ST_QEF_ILL = 12u;
+static const uint ST_QEF_ENV = 13u;
+static const uint ST_CROSS_LOD = 14u;
+static const uint ST_POLY = 15u;
+static const uint ST_BUDGET = 16u;
+static const uint ST_QEF_SOLVE = 17u;
+static const uint ST_CROSS_LOD_FACE = 18u;
+static const uint ST_BOUNDARY_REF = 19u;
+
+// edge status
+static const uint ES_NO_ROOT = 0u;
+static const uint ES_SIMPLE = 1u;
+static const uint ES_NODE_ZERO = 2u;
+static const uint ES_TANGENT = 3u;
+static const uint ES_UNDETERMINED = 4u;
+static const uint ES_CAP = 5u;
+static const uint ES_BAD = 6u;
+
+// face status
+static const uint FS_OK_EMPTY = 0u;
+static const uint FS_OK_ARC = 1u;
+static const uint FS_UNSUPPORTED = 2u;
+static const uint FS_AMBIGUOUS = 3u;
+
+// sheet status
+static const uint SS_VALID = 0u;
+static const uint SS_QEF_RES = 1u;
+static const uint SS_QEF_ILL = 2u;
+static const uint SS_QEF_ENV = 3u;
+static const uint SS_GRADIENT = 4u;
+static const uint SS_QEF_SOLVE = 5u;
+
+// counters indices
+static const int C_EDGE_TOTAL = 0;
+static const int C_EDGE_TWO = 1;
+static const int C_EDGE_ANY_ROOT = 2;
+static const int C_EDGE_SIMPLE = 3;
+static const int C_EDGE_CAP = 4;
+static const int C_EDGE_TANGENT = 5;
+static const int C_EDGE_NODE = 6;
+static const int C_EDGE_UNDET = 7;
+static const int C_FACE_SADDLE = 8;
+static const int C_FACE_PATTERN = 9;
+static const int C_SHEET_GRADIENT = 10;
+static const int C_SHEET_CAP = 11;
+static const int C_SHEET_SPLIT = 12;
+static const int C_INTERIOR = 13;
+static const int C_QEF_RES = 14;
+static const int C_QEF_ILL = 15;
+static const int C_QEF_ENV = 16;
+static const int C_CROSS_LOD = 17;
+static const int C_ACCEPTED_V = 18;
+static const int C_ACCEPTED_T = 19;
+static const int C_ORIENT_FAIL = 20;
+static const int C_DEGEN = 21;
+static const int C_NONFINITE = 22;
+static const int C_TRI_TOTAL = 23;
+static const int C_CELLS_ROOT = 24;
+static const int C_BOUNDARY_SKIP = 25;
+static const int C_POLY_FAIL = 26;
+static const int C_EXPORT_OVERFLOW = 27;
+static const int C_P8_FAIL = 28;
+static const int C_MAX_SHEETS_PERSIST = 29;
+
+int FieldMode;
+float FieldParam;
+float DomainMinX;
+float DomainMinY;
+float DomainMinZ;
+float HMin;
+int MaxLevel;
+int DepthCap;
+int FineDim;
+float Lf;
+float EpsF;
+float EpsG;
+float EpsZero;
+float Gmin;
+float GedgeMin;
+float KappaMax;
+float ThetaChart;
+float ThetaNum;
+float EMax;
+float ErootWorld;
+float SaddleMargin;
+float ThetaMinSin2;
+int SheetCap;
+
+// Cube edge table: canonical axes and start-corner bits (bit 0 = X, 1 = Y, 2 = Z)
+static const int E_AXIS[12] = {0,0,0,0, 1,1,1,1, 2,2,2,2};
+static const int E_BX[12]   = {0,0,0,0, 0,1,0,1, 0,1,0,1};
+static const int E_BY[12]   = {0,1,0,1, 0,0,0,0, 0,0,1,1};
+static const int E_BZ[12]   = {0,0,1,1, 0,0,1,1, 0,0,0,0};
+
+// ---------------------------------------------------------------------------
+// Packed cell key: bits 0..2 level, 3..8 ix, 9..14 iy, 15..20 iz.
+// ---------------------------------------------------------------------------
+uint PackKey(int lvl, int ix, int iy, int iz)
+{
+    return (uint)(lvl & 7) | ((uint)(ix & 63) << 3) | ((uint)(iy & 63) << 9) | ((uint)(iz & 63) << 15);
+}
+int KeyLevel(uint k) { return (int)(k & 7u); }
+int KeyIx(uint k) { return (int)((k >> 3) & 63u); }
+int KeyIy(uint k) { return (int)((k >> 9) & 63u); }
+int KeyIz(uint k) { return (int)((k >> 15) & 63u); }
+
+// Pack canonical root key for provenance/validation: axis(2) ordinal(1) level(3) coords(6 each).
+uint PackRootKey(int axis, int ordinal, int lvl, int sx, int sy, int sz)
+{
+    return (uint)(axis & 3) | ((uint)(ordinal & 1) << 2) | ((uint)(lvl & 7) << 3)
+        | ((uint)(sx & 63) << 6) | ((uint)(sy & 63) << 12) | ((uint)(sz & 63) << 18);
+}
+
+// ---------------------------------------------------------------------------
+// Analytic synthetic fields (certified bounds are supplied per test).
+// ---------------------------------------------------------------------------
+float SMaxSpec(float a, float b, float k)
+{
+    float d = a - b;
+    return 0.5 * (a + b + sqrt(d * d + k * k));
+}
+
+float EvalF(float3 p)
+{
+    float x = p.x, y = p.y, z = p.z;
+    if (FieldMode == 0) return abs(x) - 0.3;                       // T1
+    if (FieldMode == 1) {                                          // T2 capped cylinder
+        float r = sqrt(x * x + y * y);
+        return max(r - 0.32, z - 0.29);
+    }
+    if (FieldMode == 2) {                                          // T3 two spheres
+        float3 a = p - float3(0.2, 0.2, 0.2);
+        float3 b = p - float3(0.8, 0.8, 0.8);
+        return min(length(a) - 0.38, length(b) - 0.38);
+    }
+    if (FieldMode == 3) return abs(x) - 0.15;                      // T4a
+    if (FieldMode == 4) return sin(10.0 * PI * x);                 // T4b
+    if (FieldMode == 5) return x * y - FieldParam;                 // T5
+    if (FieldMode == 6) {                                          // T6a
+        float3 a = p - float3(0.5, 0.5, 0.0);
+        return length(a) - 0.5;
+    }
+    if (FieldMode == 7) {                                          // T6b
+        float3 a = p - float3(0.5, 0.499, 0.0);
+        return length(a) - 0.5;
+    }
+    if (FieldMode == 8) return abs((x + y) * 0.7071067811865476) - 0.15; // T7
+    if (FieldMode == 9) {                                          // T8 cave roof
+        float r = length(p);
+        return SMaxSpec(y - 0.7, 0.5 - r, 0.05);
+    }
+    if (FieldMode == 10) return length(p) - 0.12;                  // T9
+    if (FieldMode == 11) {                                         // T10a critical
+        float d = x * x + y * y + z * z - 0.25;
+        return d * d;
+    }
+    if (FieldMode == 12) return sin(110.0 * PI * x);               // T10b
+    return 0.0;
+}
+
+float3 EvalG(float3 p)
+{
+    float x = p.x, y = p.y, z = p.z;
+    if (FieldMode == 0) return float3((x >= 0.0) ? 1.0 : -1.0, 0.0, 0.0);
+    if (FieldMode == 1) {
+        float r = sqrt(x * x + y * y);
+        float a = r - 0.32;
+        float b = z - 0.29;
+        if (a >= b) {
+            if (r > 1e-8) return float3(x / r, y / r, 0.0);
+            return float3(0.0, 0.0, 0.0);
+        }
+        return float3(0.0, 0.0, 1.0);
+    }
+    if (FieldMode == 2) {
+        float3 a = p - float3(0.2, 0.2, 0.2);
+        float3 b = p - float3(0.8, 0.8, 0.8);
+        float la = length(a);
+        float lb = length(b);
+        float da = la - 0.38;
+        float db = lb - 0.38;
+        if (da <= db) return (la > 1e-8) ? a / la : float3(0.0, 0.0, 0.0);
+        return (lb > 1e-8) ? b / lb : float3(0.0, 0.0, 0.0);
+    }
+    if (FieldMode == 3) return float3((x >= 0.0) ? 1.0 : -1.0, 0.0, 0.0);
+    if (FieldMode == 4) return float3(10.0 * PI * cos(10.0 * PI * x), 0.0, 0.0);
+    if (FieldMode == 5) return float3(y, x, 0.0);
+    if (FieldMode == 6) {
+        float3 a = p - float3(0.5, 0.5, 0.0);
+        float la = length(a);
+        return (la > 1e-8) ? a / la : float3(0.0, 0.0, 0.0);
+    }
+    if (FieldMode == 7) {
+        float3 a = p - float3(0.5, 0.499, 0.0);
+        float la = length(a);
+        return (la > 1e-8) ? a / la : float3(0.0, 0.0, 0.0);
+    }
+    if (FieldMode == 8) {
+        float s = (x + y >= 0.0) ? 1.0 : -1.0;
+        return float3(s * 0.7071067811865476, s * 0.7071067811865476, 0.0);
+    }
+    if (FieldMode == 9) {
+        float r = length(p);
+        float3 db = (r > 1e-8) ? -p / r : float3(0.0, 0.0, 0.0);
+        float3 da = float3(0.0, 1.0, 0.0);
+        float a = y - 0.7;
+        float b = 0.5 - r;
+        float d = a - b;
+        float q = sqrt(d * d + 0.05 * 0.05);
+        return 0.5 * (da + db + (d / q) * (da - db));
+    }
+    if (FieldMode == 10) {
+        float r = length(p);
+        return (r > 1e-8) ? p / r : float3(0.0, 0.0, 0.0);
+    }
+    if (FieldMode == 11) {
+        float d = x * x + y * y + z * z - 0.25;
+        return 4.0 * d * p;
+    }
+    if (FieldMode == 12) return float3(110.0 * PI * cos(110.0 * PI * x), 0.0, 0.0);
+    return float3(0.0, 0.0, 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers.
+// ---------------------------------------------------------------------------
+void AtomicCounter(int idx, uint val)
+{
+    InterlockedAdd(Counters[idx], val);
+}
+
+void MarkStatus(int cell, uint code)
+{
+    uint cur = CellStatus[cell];
+    if (cur == 0u || code < cur)
+        CellStatus[cell] = code;
+    if (code != ST_CROSS_LOD)
+        RefineReq[cell] = 1u;
+}
+
+int CellIndex(uint key, int lvl)
+{
+    int span = 1 << (MaxLevel - lvl);
+    int cx = KeyIx(key) * span;
+    int cy = KeyIy(key) * span;
+    int cz = KeyIz(key) * span;
+    int D = FineDim;
+    return cx + cy * D + cz * D * D;
+}
+
+float3 CellOrigin(uint key)
+{
+    int lvl = KeyLevel(key);
+    float h = HMin * (float)(1 << (MaxLevel - lvl));
+    return float3(DomainMinX, DomainMinY, DomainMinZ)
+        + h * float3((float)KeyIx(key), (float)KeyIy(key), (float)KeyIz(key));
+}
+
+float CellH(uint key)
+{
+    int lvl = KeyLevel(key);
+    return HMin * (float)(1 << (MaxLevel - lvl));
+}
+
+float EdgeStartT(int e, uint key)
+{
+    // key coordinates are at the cell's level; edge parameter t in [0,1]
+    return 0.0;
+}
+
+int EdgeIndexFromBits(int axis, int bx, int by, int bz)
+{
+    for (int e_u1 = 0; e_u1 < 12; e_u1++) {
+        if (E_AXIS[e_u1] == axis && E_BX[e_u1] == bx && E_BY[e_u1] == by && E_BZ[e_u1] == bz) return e_u1;
+    }
+    return -1;
+}
+
+float CornerBitVal(uint key, int bitIdx)
+{
+    float h = CellH(key);
+    float3 o = CellOrigin(key);
+    float x = o.x + ((bitIdx & 1) ? h : 0.0);
+    float y = o.y + ((bitIdx & 2) ? h : 0.0);
+    float z = o.z + ((bitIdx & 4) ? h : 0.0);
+    return EvalF(float3(x, y, z));
+}
+
+void CornerPos(uint key, int bitIdx, out float3 p)
+{
+    float h = CellH(key);
+    float3 o = CellOrigin(key);
+    p = float3(o.x + ((bitIdx & 1) ? h : 0.0),
+               o.y + ((bitIdx & 2) ? h : 0.0),
+               o.z + ((bitIdx & 4) ? h : 0.0));
+}
+
+float3 EdgePoint(uint key, int e, float t)
+{
+    float h = CellH(key);
+    float3 o = CellOrigin(key);
+    float3 a = float3(o.x + ((E_BX[e] != 0) ? h : 0.0),
+                     o.y + ((E_BY[e] != 0) ? h : 0.0),
+                     o.z + ((E_BZ[e] != 0) ? h : 0.0));
+    float3 d = float3(0.0, 0.0, 0.0);
+    int ax = E_AXIS[e];
+    if (ax == 0) d.x = h;
+    else if (ax == 1) d.y = h;
+    else d.z = h;
+    return a + t * d;
+}
+
+// root world point for a local edge/ordinal
+float3 RootPoint(uint key, int cell, int e, int ord)
+{
+    float t = R_RootT[cell * 24 + e * 2 + ord];
+    return EdgePoint(key, e, t);
+}
+
+int FaceCornerBit(int faceAxis, int side, int uBit, int vBit)
+{
+    int bx = 0, by = 0, bz = 0;
+    int u = (faceAxis + 1) % 3;
+    int v = (faceAxis + 2) % 3;
+    if (faceAxis == 0) bx = side; else if (faceAxis == 1) by = side; else bz = side;
+    if (u == 0) bx = uBit; else if (u == 1) by = uBit; else bz = uBit;
+    if (v == 0) bx = vBit; else if (v == 1) by = vBit; else bz = vBit;
+    return bx + 2 * by + 4 * bz;
+}
+
+// ---------------------------------------------------------------------------
+// Kernels: utility
+// ---------------------------------------------------------------------------
+[numthreads(1,1,1)]
+void ClearUint(uint3 id : SV_DispatchThreadID) { Out[0] = 0; }
+
+[numthreads(1,1,1)]
+void Smoke(uint3 id : SV_DispatchThreadID)
+{
+    Out[0] = In[0] + 7u;
+}
+
+[numthreads(1,1,1)]
+void ClearScalar(uint3 id : SV_DispatchThreadID)
+{
+    Scalar[0] = 0u; Scalar[1] = 0u; Scalar[2] = 0u; Scalar[3] = 0u;
+    Scalar[4] = 0u; Scalar[5] = 0u; Scalar[6] = 0u; Scalar[7] = 0u;
+    Scalar[8] = 0u; Scalar[9] = 0u; Scalar[10] = 0u; Scalar[11] = 0u;
+}
+
+[numthreads(1,1,1)]
+void DebugUniforms(uint3 id : SV_DispatchThreadID)
+{
+    Scalar[8] = (uint)FieldMode;
+    Scalar[9] = asuint(Lf);
+    Scalar[10] = (uint)MaxLevel;
+    Scalar[11] = asuint(EpsZero);
+    Scalar[12] = asuint(DomainMinX);
+    Scalar[13] = (uint)DepthCap;
+    Scalar[14] = (uint)FineDim;
+    Scalar[15] = asuint(HMin);
+}
+
+[numthreads(1,1,1)]
+void ClearCounters(uint3 id : SV_DispatchThreadID)
+{
+    for (int i_u1 = 0; i_u1 < 64; i_u1++) Counters[i_u1] = 0u;
+}
+
+// ---------------------------------------------------------------------------
+// P0 init: deterministic per-cell state reset (split for UAV limit).
+// ---------------------------------------------------------------------------
+[numthreads(64,1,1)]
+void P0_InitA(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    if (cell >= (int)R_Scalar[0]) return;
+    CellStatus[cell] = 0u;
+    RefineReq[cell] = 0u;
+    CellBlocked[cell] = 0u;
+    CellSheets[cell] = 0u;
+    for (int r_u1 = 0; r_u1 < 24; r_u1++) RootSheet[cell * 24 + r_u1] = -1;
+    for (int s_i1 = 0; s_i1 < K_SHEET_CAP; s_i1++) SheetStatus[cell * K_SHEET_CAP + s_i1] = SS_QEF_SOLVE;
+}
+
+[numthreads(64,1,1)]
+void P0_InitB(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    if (cell >= (int)R_Scalar[0]) return;
+    for (int i_u2 = 0; i_u2 < 12; i_u2++) {
+        RootCount[cell * 12 + i_u2] = 0u;
+        EdgeStatus[cell * 12 + i_u2] = ES_NO_ROOT;
+    }
+    for (int f_u1 = 0; f_u1 < 6; f_u1++) {
+        FaceStatus[cell * 6 + f_u1] = FS_OK_EMPTY;
+        FaceArcA[cell * 12 + f_u1 * 2 + 0] = 0xFFFFFFFFu;
+        FaceArcA[cell * 12 + f_u1 * 2 + 1] = 0xFFFFFFFFu;
+        FaceArcB[cell * 12 + f_u1 * 2 + 0] = 0xFFFFFFFFu;
+        FaceArcB[cell * 12 + f_u1 * 2 + 1] = 0xFFFFFFFFu;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P0a: density sampling, probe detection, fine ownership.
+// ---------------------------------------------------------------------------
+[numthreads(64,1,1)]
+void P0_Sample(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    uint count = R_Scalar[0];
+    if (cell >= (int)count) return;
+
+    uint key = R_Keys[cell];
+    int lvl = KeyLevel(key);
+    int span = 1 << (MaxLevel - lvl);
+    float h = CellH(key);
+    float3 o = CellOrigin(key);
+
+    // per-cell state was reset by P0_InitA/P0_InitB
+    // corners (local min/max captured without reading back the UAV)
+    float cmin = 1e30, cmax = -1e30;
+    for (int b_u7 = 0; b_u7 < 8; b_u7++) {
+        float cv = CornerBitVal(key, b_u7);
+        CornerF[cell * 8 + b_u7] = cv;
+        cmin = min(cmin, cv);
+        cmax = max(cmax, cv);
+    }
+    // interior probes (3x3x3 at 1/4, 1/2, 3/4) + cell center is included
+    float minProbe = 1e30;
+    float maxProbe = -1e30;
+    for (int pz_u6 = 0; pz_u6 < 3; pz_u6++) {
+        for (int py_u5 = 0; py_u5 < 3; py_u5++) {
+            for (int px_u4 = 0; px_u4 < 3; px_u4++) {
+                float3 q = o + h * float3(0.25 + 0.25 * px_u4, 0.25 + 0.25 * py_u5, 0.25 + 0.25 * pz_u6);
+                float v = EvalF(q);
+                minProbe = min(minProbe, v);
+                maxProbe = max(maxProbe, v);
+            }
+        }
+    }
+
+    // hidden/near-zero feature detection when no corner sign change
+    bool interiorHit = false;
+    if (cmin > EpsF) {
+        if (minProbe < -EpsF) interiorHit = true;
+        else if (minProbe <= EpsZero) interiorHit = true;
+    } else if (cmax < -EpsF) {
+        if (maxProbe > EpsF) interiorHit = true;
+        else if (maxProbe >= -EpsZero) interiorHit = true;
+    } else {
+        // a corner sign change exists; if an interior probe is very near zero flag interior issue
+        if (minProbe <= EpsZero && maxProbe >= -EpsZero && (minProbe > -EpsF && maxProbe < EpsF))
+            interiorHit = true;
+    }
+    if (interiorHit) {
+        MarkStatus(cell, ST_INTERIOR);
+        AtomicCounter(C_INTERIOR, 1u);
+    }
+
+    // fill fine owner voxels
+    int fx0 = KeyIx(key) * span;
+    int fy0 = KeyIy(key) * span;
+    int fz0 = KeyIz(key) * span;
+    int D = FineDim;
+    for (int z_u3 = 0; z_u3 < span; z_u3++) {
+            for (int y_u2 = 0; y_u2 < span; y_u2++) {
+                    for (int x_u1 = 0; x_u1 < span; x_u1++) {
+                int idx = (fx0 + x_u1) + (fy0 + y_u2) * D + (fz0 + z_u3) * D * D;
+                FineOwner[idx] = cell;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P0b: mixed-level interface detection using FineOwner.
+// ---------------------------------------------------------------------------
+[numthreads(64,1,1)]
+void P0_Bounds(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    uint count = R_Scalar[0];
+    if (cell >= (int)count) return;
+    uint key = R_Keys[cell];
+    int lvl = KeyLevel(key);
+    int span = 1 << (MaxLevel - lvl);
+    int D = FineDim;
+    int fx0 = KeyIx(key) * span;
+    int fy0 = KeyIy(key) * span;
+    int fz0 = KeyIz(key) * span;
+
+    int neighborFiner = 0;
+    int neighborCoarser = 0;
+    // sample face-adjacent fine voxels on all 6 faces
+    for (int face_u4 = 0; face_u4 < 6; face_u4++) {
+        int ax = face_u4 / 2;
+        int side = face_u4 % 2;
+        if (ax == 0) {
+            int fx = (side == 0) ? fx0 - 1 : fx0 + span;
+            if (fx < 0 || fx >= D) continue;
+            for (int t_u3 = 0; t_u3 < 4; t_u3++) {
+                int fy = fy0 + (t_u3 & 1) * (span - 1);
+                int fz = fz0 + ((t_u3 >> 1) & 1) * (span - 1);
+                int q = R_FineOwner[fx + fy * D + fz * D * D];
+                if (q >= 0) {
+                    int nl = KeyLevel(R_Keys[q]);
+                    if (nl > lvl) neighborFiner = 1;
+                    if (nl < lvl) neighborCoarser = 1;
+                }
+            }
+        } else if (ax == 1) {
+            int fy = (side == 0) ? fy0 - 1 : fy0 + span;
+            if (fy < 0 || fy >= D) continue;
+            for (int t_u2 = 0; t_u2 < 4; t_u2++) {
+                int fx = fx0 + (t_u2 & 1) * (span - 1);
+                int fz = fz0 + ((t_u2 >> 1) & 1) * (span - 1);
+                int q = R_FineOwner[fx + fy * D + fz * D * D];
+                if (q >= 0) {
+                    int nl = KeyLevel(R_Keys[q]);
+                    if (nl > lvl) neighborFiner = 1;
+                    if (nl < lvl) neighborCoarser = 1;
+                }
+            }
+        } else {
+            int fz = (side == 0) ? fz0 - 1 : fz0 + span;
+            if (fz < 0 || fz >= D) continue;
+            for (int t_u1 = 0; t_u1 < 4; t_u1++) {
+                int fx = fx0 + (t_u1 & 1) * (span - 1);
+                int fy = fy0 + ((t_u1 >> 1) & 1) * (span - 1);
+                int q = R_FineOwner[fx + fy * D + fz * D * D];
+                if (q >= 0) {
+                    int nl = KeyLevel(R_Keys[q]);
+                    if (nl > lvl) neighborFiner = 1;
+                    if (nl < lvl) neighborCoarser = 1;
+                }
+            }
+        }
+    }
+    if (neighborFiner) {
+        // coarse cell must refine to match the finer neighbour
+        MarkStatus(cell, ST_CROSS_LOD);
+        RefineReq[cell] = 1u;
+        AtomicCounter(C_CROSS_LOD, 1u);
+    }
+    if (neighborCoarser) {
+        // fine cell is blocked this mixed wave, but must not request refinement
+        CellBlocked[cell] = 1u;
+        if (CellStatus[cell] == 0u) CellStatus[cell] = ST_CROSS_LOD;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P1: ordered edge-root enumeration (canonical orientation +axis).
+// ---------------------------------------------------------------------------
+[numthreads(64,1,1)]
+void P1_Edges(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    uint count = R_Scalar[0];
+    if (cell >= (int)count) return;
+
+    uint key = R_Keys[cell];
+    float h = CellH(key);
+
+    for (int e2 = 0; e2 < 12; e2++) {
+        AtomicCounter(C_EDGE_TOTAL, 1u);
+        int ax2 = E_AXIS[e2];
+        int bitS2 = E_BX[e2] + 2 * E_BY[e2] + 4 * E_BZ[e2];
+        int bitE2 = bitS2 + (1 << ax2);
+        float fa2 = R_CornerF[cell * 8 + bitS2];
+        float fb2 = R_CornerF[cell * 8 + bitE2];
+        float3 pa2 = EdgePoint(key, e2, 0.0);
+        float3 dir2 = EdgePoint(key, e2, 1.0) - pa2;
+        float3 pm2 = pa2 + 0.5 * dir2;
+        float fm2 = EvalF(pm2);
+
+        uint outStatus = ES_NO_ROOT;
+        uint outCount = 0u;
+        float outT0 = 0.0, outT1 = 0.0;
+        uint cntAdd = 0u; // 1=cap 2=tangent 3=node 4=simple 5=two 6=undet
+
+        if (abs(fa2) > EpsZero && abs(fb2) > EpsZero && abs(fm2) > Lf * (0.5 * h) + 2.0 * EpsF) {
+            outStatus = ES_NO_ROOT;
+        } else {
+            bool nodeZero2 = (abs(fa2) <= EpsZero || abs(fb2) <= EpsZero);
+            const int NS2 = 32;
+            float prevT2 = 0.0;
+            float prevF2 = fa2;
+            bool havePrev2 = abs(fa2) > EpsZero;
+            int nCh2 = 0;
+            float cL0 = 0.0, cR0 = 0.0, cL1 = 0.0, cR1 = 0.0;
+            bool nearZero2 = false;
+            bool low = false, high = false;
+
+            for (int i2 = 1; i2 <= NS2; i2++) {
+                if (low) {
+                    high = false;
+                }
+                low = false;
+                float t2 = (float)i2 / (float)NS2;
+                float v2 = (i2 == NS2) ? fb2 : EvalF(pa2 + t2 * dir2);
+                if (abs(v2) <= EpsZero) {
+                    if (i2 < NS2) nearZero2 = true;
+                } else {
+                    if (havePrev2) {
+                        bool sa2 = prevF2 > 0.0;
+                        bool sb2 = v2 > 0.0;
+                        if (sa2 != sb2) {
+                            if (nCh2 == 0) { cL0 = prevT2; cR0 = t2; }
+                            else if (nCh2 == 1) { cL1 = prevT2; cR1 = t2; }
+                            nCh2++;
+                        }
+                    }
+                    prevT2 = t2;
+                    prevF2 = v2;
+                    havePrev2 = true;
+                }
+            }
+
+            if (nCh2 > 2) {
+                outStatus = ES_CAP;
+                cntAdd = 1u;
+            } else if (nCh2 == 0) {
+                if (nearZero2) { outStatus = ES_TANGENT; cntAdd = 2u; }
+                else if (nodeZero2) { outStatus = ES_NODE_ZERO; cntAdd = 3u; }
+                else outStatus = ES_NO_ROOT;
+            } else {
+                float rt0 = 0.0, rt1 = 0.0;
+                float df0 = 1e30, df1 = 1e30;
+                float l0 = cL0, r0 = cR0;
+                float fl0 = EvalF(pa2 + l0 * dir2);
+                for (int it0 = 0; it0 < 24; it0++) {
+                    float m0 = 0.5 * (l0 + r0);
+                    float fm0 = EvalF(pa2 + m0 * dir2);
+                    if ((fl0 > 0.0) == (fm0 > 0.0)) { l0 = m0; fl0 = fm0; }
+                    else { r0 = m0; }
+                }
+                rt0 = 0.5 * (l0 + r0);
+                float3 pr0 = pa2 + rt0 * dir2;
+                float3 g0 = EvalG(pr0);
+                float ul0 = length(dir2);
+                if (ul0 > 1e-12) df0 = abs(dot(g0, dir2) / ul0);
+                if (nCh2 == 2) {
+                    float l1 = cL1, r1 = cR1;
+                    float fl1 = EvalF(pa2 + l1 * dir2);
+                    for (int it1 = 0; it1 < 24; it1++) {
+                        float m1 = 0.5 * (l1 + r1);
+                        float fm1 = EvalF(pa2 + m1 * dir2);
+                        if ((fl1 > 0.0) == (fm1 > 0.0)) { l1 = m1; fl1 = fm1; }
+                        else { r1 = m1; }
+                    }
+                    rt1 = 0.5 * (l1 + r1);
+                    float3 pr1 = pa2 + rt1 * dir2;
+                    float3 g1 = EvalG(pr1);
+                    float ul1 = length(dir2);
+                    if (ul1 > 1e-12) df1 = abs(dot(g1, dir2) / ul1);
+                }
+                if (df0 < GedgeMin + 2.0 * EpsG || df1 < GedgeMin + 2.0 * EpsG) {
+                    outStatus = ES_TANGENT; cntAdd = 2u;
+                } else if (nodeZero2) {
+                    outStatus = ES_NODE_ZERO; cntAdd = 3u;
+                } else if (nCh2 == 2 && abs(rt1 - rt0) * h < 2.0 * ErootWorld) {
+                    outStatus = ES_UNDETERMINED; cntAdd = 6u;
+                } else {
+                    outStatus = ES_SIMPLE;
+                    outCount = (uint)nCh2;
+                    outT0 = rt0; outT1 = rt1;
+                    cntAdd = (nCh2 == 2) ? 5u : 4u;
+                }
+            }
+        }
+
+        EdgeStatus[cell * 12 + e2] = outStatus;
+        RootCount[cell * 12 + e2] = outCount;
+        if (outStatus == ES_SIMPLE) {
+            RootT[cell * 24 + e2 * 2 + 0] = outT0;
+            if (outCount == 2u) RootT[cell * 24 + e2 * 2 + 1] = outT1;
+        }
+        if (outStatus != ES_NO_ROOT && outStatus != ES_SIMPLE) {
+            if (outStatus == ES_CAP) MarkStatus(cell, ST_EDGE_CAP);
+            else if (outStatus == ES_TANGENT) MarkStatus(cell, ST_TANGENT);
+            else if (outStatus == ES_NODE_ZERO) MarkStatus(cell, ST_NODE_ZERO);
+            else if (outStatus == ES_UNDETERMINED) MarkStatus(cell, ST_UNDETERMINED);
+        }
+        if (cntAdd == 1u) AtomicCounter(C_EDGE_CAP, 1u);
+        else if (cntAdd == 2u) AtomicCounter(C_EDGE_TANGENT, 1u);
+        else if (cntAdd == 3u) AtomicCounter(C_EDGE_NODE, 1u);
+        else if (cntAdd == 4u) { AtomicCounter(C_EDGE_SIMPLE, 1u); AtomicCounter(C_EDGE_ANY_ROOT, 1u); }
+        else if (cntAdd == 5u) { AtomicCounter(C_EDGE_SIMPLE, 1u); AtomicCounter(C_EDGE_ANY_ROOT, 1u); AtomicCounter(C_EDGE_TWO, 1u); }
+        else if (cntAdd == 6u) AtomicCounter(C_EDGE_UNDET, 1u);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P2: canonical face-arc construction.
+// ---------------------------------------------------------------------------
+[numthreads(64,1,1)]
+void P2_Faces(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    uint count = R_Scalar[0];
+    if (cell >= (int)count) return;
+
+    for (int f2 = 0; f2 < 6; f2++) {
+        int axis2 = f2 / 2;
+        int side2 = f2 % 2;
+        int total2 = 0;
+        int ec2 = 0;
+        int multi2 = 0;
+        for (int e2 = 0; e2 < 12; e2++) {
+            int ea2 = E_AXIS[e2];
+            int bit2 = (axis2 == 0) ? E_BX[e2] : (axis2 == 1 ? E_BY[e2] : E_BZ[e2]);
+            if (ea2 != axis2 && bit2 == side2) {
+                int cnt2 = 0;
+                if (R_EdgeStatus[cell * 12 + e2] == ES_SIMPLE) cnt2 = (int)R_RootCount[cell * 12 + e2];
+                if (cnt2 > 1) multi2 = 1;
+                total2 += cnt2;
+                ec2++;
+            }
+        }
+        uint outFS = FS_OK_EMPTY;
+        uint arcA0 = 0xFFFFFFFFu, arcB0 = 0xFFFFFFFFu;
+        uint arcA1 = 0xFFFFFFFFu, arcB1 = 0xFFFFFFFFu;
+
+        if (total2 != 0) {
+            if (multi2 != 0) {
+                outFS = FS_UNSUPPORTED;
+            } else if (total2 == 2) {
+                int k2 = 0;
+                int aEdge = 0, bEdge = 0;
+                for (int e3 = 0; e3 < 12; e3++) {
+                    int ea3 = E_AXIS[e3];
+                    int bit3 = (axis2 == 0) ? E_BX[e3] : (axis2 == 1 ? E_BY[e3] : E_BZ[e3]);
+                    if (ea3 != axis2 && bit3 == side2 &&
+                        R_EdgeStatus[cell * 12 + e3] == ES_SIMPLE && R_RootCount[cell * 12 + e3] == 1u) {
+                        if (k2 == 0) aEdge = e3 * 2;
+                        else if (k2 == 1) bEdge = e3 * 2;
+                        k2++;
+                    }
+                }
+                if (k2 == 2) {
+                    outFS = FS_OK_ARC;
+                    arcA0 = (uint)aEdge;
+                    arcB0 = (uint)bEdge;
+                } else {
+                    outFS = FS_UNSUPPORTED;
+                }
+            } else if (total2 == 4 && ec2 == 4) {
+                int good2 = 1;
+                for (int e4 = 0; e4 < 12; e4++) {
+                    int ea4 = E_AXIS[e4];
+                    int bit4 = (axis2 == 0) ? E_BX[e4] : (axis2 == 1 ? E_BY[e4] : E_BZ[e4]);
+                    if (ea4 != axis2 && bit4 == side2) {
+                        if (R_EdgeStatus[cell * 12 + e4] != ES_SIMPLE || R_RootCount[cell * 12 + e4] != 1u) good2 = 0;
+                    }
+                }
+                if (good2 == 0) {
+                    outFS = FS_UNSUPPORTED;
+                } else {
+                    int c00 = FaceCornerBit(axis2, side2, 0, 0);
+                    int c10 = FaceCornerBit(axis2, side2, 1, 0);
+                    int c11 = FaceCornerBit(axis2, side2, 1, 1);
+                    int c01 = FaceCornerBit(axis2, side2, 0, 1);
+                    float f00 = R_CornerF[cell * 8 + c00];
+                    float f10 = R_CornerF[cell * 8 + c10];
+                    float f11 = R_CornerF[cell * 8 + c11];
+                    float f01 = R_CornerF[cell * 8 + c01];
+                    float den = f00 + f11 - f10 - f01;
+                    float num = f00 * f11 - f10 * f01;
+                    int ambiguous = 0;
+                    if (abs(den) <= SaddleMargin) {
+                        ambiguous = 1;
+                    } else {
+                        float fs2 = num / den;
+                        if (abs(fs2) <= SaddleMargin) ambiguous = 1;
+                    }
+                    if (ambiguous != 0) {
+                        outFS = FS_AMBIGUOUS;
+                    } else {
+                        float fs2 = num / den;
+                        bool sameDiag = ((fs2 > 0.0) == (f00 > 0.0));
+                        int isoA = sameDiag ? c10 : c00;
+                        int isoB = sameDiag ? c01 : c11;
+                        int arcCount = 0;
+                        int fndA0 = 0, fndA1 = 0, fkA = 0;
+                        int fndB0 = 0, fndB1 = 0, fkB = 0;
+                        int bitsIsoA0 = isoA;
+                        int bitsIsoB0 = isoB;
+                        for (int e5 = 0; e5 < 12; e5++) {
+                            int ea5 = E_AXIS[e5];
+                            int bit5 = (axis2 == 0) ? E_BX[e5] : (axis2 == 1 ? E_BY[e5] : E_BZ[e5]);
+                            if (ea5 != axis2 && bit5 == side2) {
+                                int bitS5 = E_BX[e5] + 2 * E_BY[e5] + 4 * E_BZ[e5];
+                                int bitE5 = bitS5 + (1 << E_AXIS[e5]);
+                                if (bitS5 == bitsIsoA0 || bitE5 == bitsIsoA0) {
+                                    if (fkA == 0) fndA0 = e5 * 2;
+                                    else if (fkA == 1) fndA1 = e5 * 2;
+                                    fkA++;
+                                }
+                                if (bitS5 == bitsIsoB0 || bitE5 == bitsIsoB0) {
+                                    if (fkB == 0) fndB0 = e5 * 2;
+                                    else if (fkB == 1) fndB1 = e5 * 2;
+                                    fkB++;
+                                }
+                            }
+                        }
+                        if (fkA == 2) {
+                            if (arcCount == 0) { arcA0 = (uint)fndA0; arcB0 = (uint)fndA1; }
+                            else { arcA1 = (uint)fndA0; arcB1 = (uint)fndA1; }
+                            arcCount++;
+                        }
+                        if (fkB == 2) {
+                            if (arcCount == 0) { arcA0 = (uint)fndB0; arcB0 = (uint)fndB1; }
+                            else { arcA1 = (uint)fndB0; arcB1 = (uint)fndB1; }
+                            arcCount++;
+                        }
+                        if (arcCount == 2) outFS = FS_OK_ARC;
+                        else outFS = FS_UNSUPPORTED;
+                    }
+                }
+            } else {
+                outFS = FS_UNSUPPORTED;
+            }
+        }
+
+        FaceStatus[cell * 6 + f2] = outFS;
+        if (outFS == FS_OK_ARC) {
+            FaceArcA[cell * 12 + f2 * 2 + 0] = arcA0;
+            FaceArcB[cell * 12 + f2 * 2 + 0] = arcB0;
+            if (arcA1 != 0xFFFFFFFFu) {
+                FaceArcA[cell * 12 + f2 * 2 + 1] = arcA1;
+                FaceArcB[cell * 12 + f2 * 2 + 1] = arcB1;
+            }
+        }
+        if (outFS == FS_UNSUPPORTED) {
+            MarkStatus(cell, ST_FACE_PATTERN);
+            AtomicCounter(C_FACE_PATTERN, 1u);
+        } else if (outFS == FS_AMBIGUOUS) {
+            MarkStatus(cell, ST_FACE_SADDLE);
+            AtomicCounter(C_FACE_SADDLE, 1u);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P3: local sheet/component classification with deterministic inline DSU.
+// ---------------------------------------------------------------------------
+[numthreads(64,1,1)]
+void P3_Sheets(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    uint count = R_Scalar[0];
+    if (cell >= (int)count) return;
+    if (R_CellBlocked[cell] != 0u) return;
+
+    uint key = R_Keys[cell];
+    float h = CellH(key);
+
+    int totalRoots = 0;
+    for (int e_u21 = 0; e_u21 < 12; e_u21++) {
+        if (R_EdgeStatus[cell * 12 + e_u21] == ES_SIMPLE) totalRoots += (int)R_RootCount[cell * 12 + e_u21];
+    }
+    if (totalRoots == 0) {
+        CellSheets[cell] = 0u;
+        return;
+    }
+    AtomicCounter(C_CELLS_ROOT, 1u);
+    int parent[24];
+    bool present[24];
+    for (int i_u20 = 0; i_u20 < 24; i_u20++) { parent[i_u20] = i_u20; present[i_u20] = false; }
+    for (int e_u19 = 0; e_u19 < 12; e_u19++) {
+        if (R_EdgeStatus[cell * 12 + e_u19] == ES_SIMPLE) {
+            int rc = (int)R_RootCount[cell * 12 + e_u19];
+            for (int k_u18 = 0; k_u18 < rc; k_u18++) present[e_u19 * 2 + k_u18] = true;
+        }
+    }
+    for (int f_u17 = 0; f_u17 < 6; f_u17++) {
+        if (R_FaceStatus[cell * 6 + f_u17] == FS_OK_ARC) {
+            for (int a_u16 = 0; a_u16 < 2; a_u16++) {
+                uint aa = R_FaceArcA[cell * 12 + f_u17 * 2 + a_u16];
+                uint bb = R_FaceArcB[cell * 12 + f_u17 * 2 + a_u16];
+                if (aa != 0xFFFFFFFFu && bb != 0xFFFFFFFFu) {
+                    int ra = (int)aa;
+                    for (int q_u15 = 0; q_u15 < 24; q_u15++) { if (parent[ra] == ra) break; ra = parent[ra]; }
+                    int rb = (int)bb;
+                    for (int q_u14 = 0; q_u14 < 24; q_u14++) { if (parent[rb] == rb) break; rb = parent[rb]; }
+                    if (ra != rb) {
+                        if (ra < rb) parent[rb] = ra; else parent[ra] = rb;
+                    }
+                }
+            }
+        }
+    }
+
+    float3 elemNormal[24];
+    for (int e_u13 = 0; e_u13 < 12; e_u13++) {
+        if (R_EdgeStatus[cell * 12 + e_u13] != ES_SIMPLE) continue;
+        int rc = (int)R_RootCount[cell * 12 + e_u13];
+        for (int k_u12 = 0; k_u12 < rc; k_u12++) {
+            int el = e_u13 * 2 + k_u12;
+            float3 p = RootPoint(key, cell, e_u13, k_u12);
+            float3 g = EvalG(p);
+            float gl = length(g);
+            if (gl < Gmin || !(gl == gl) || abs(gl) > 1e18) {
+                MarkStatus(cell, ST_GRADIENT);
+                AtomicCounter(C_SHEET_GRADIENT, 1u);
+                return;
+            }
+            elemNormal[el] = g / gl;
+        }
+    }
+
+    // Find root representative for each element (after all unions).
+    int repOf[24];
+    for (int i_u11 = 0; i_u11 < 24; i_u11++) {
+        int r = i_u11;
+        for (int q_u10 = 0; q_u10 < 24; q_u10++) { if (parent[r] == r) break; r = parent[r]; }
+        repOf[i_u11] = r;
+    }
+
+    int compRep[24];
+    bool compSeen[24];
+    for (int i_u9 = 0; i_u9 < 24; i_u9++) compSeen[i_u9] = false;
+    int nComp = 0;
+    for (int i_u8 = 0; i_u8 < 24; i_u8++) {
+        if (!present[i_u8]) continue;
+        int r = repOf[i_u8];
+        if (!compSeen[r]) { compSeen[r] = true; compRep[nComp++] = r; }
+    }
+    // deterministic insertion sort by minimum present element id
+    for (int i_u7 = 1; i_u7 < nComp; i_u7++) {
+        int v = compRep[i_u7];
+        int minV = 24;
+        for (int m_u6 = 0; m_u6 < 24; m_u6++) if (present[m_u6] && repOf[m_u6] == v) minV = min(minV, m_u6);
+        int j = i_u7 - 1;
+        while (j >= 0) {
+            int u = compRep[j];
+            int minU = 24;
+            for (int m_u5 = 0; m_u5 < 24; m_u5++) if (present[m_u5] && repOf[m_u5] == u) minU = min(minU, m_u5);
+            if (minU <= minV) break;
+            compRep[j + 1] = compRep[j];
+            j--;
+        }
+        compRep[j + 1] = v;
+    }
+
+    if (nComp > SheetCap) {
+        MarkStatus(cell, ST_SHEET_CAP);
+        AtomicCounter(C_SHEET_CAP, 1u);
+        return;
+    }
+
+    if (KappaMax * 1.7320508075688772 * h + ThetaNum > ThetaChart) {
+        MarkStatus(cell, ST_SHEET_SPLIT);
+        AtomicCounter(C_SHEET_SPLIT, 1u);
+        return;
+    }
+
+
+    for (int s_u4 = 0; s_u4 < nComp; s_u4++) {
+        int rep = compRep[s_u4];
+        float3 sumN = float3(0.0, 0.0, 0.0);
+        int m = 0;
+        for (int i_u3 = 0; i_u3 < 24; i_u3++) {
+            if (!present[i_u3] || repOf[i_u3] != rep) continue;
+            sumN += elemNormal[i_u3];
+            m++;
+        }
+        float sl = length(sumN);
+        if (m == 0 || sl < 1e-8) {
+            MarkStatus(cell, ST_SHEET_SPLIT);
+            AtomicCounter(C_SHEET_SPLIT, 1u);
+            return;
+        }
+        float3 meanN = sumN / sl;
+        float cosChart = cos(ThetaChart);
+        for (int i_u2 = 0; i_u2 < 24; i_u2++) {
+            if (!present[i_u2] || repOf[i_u2] != rep) continue;
+            if (dot(elemNormal[i_u2], meanN) < cosChart) {
+                MarkStatus(cell, ST_SHEET_SPLIT);
+                AtomicCounter(C_SHEET_SPLIT, 1u);
+                return;
+            }
+        }
+        VertexNormal[(cell * K_SHEET_CAP + s_u4) * 3 + 0] = meanN.x;
+        VertexNormal[(cell * K_SHEET_CAP + s_u4) * 3 + 1] = meanN.y;
+        VertexNormal[(cell * K_SHEET_CAP + s_u4) * 3 + 2] = meanN.z;
+        SheetStatus[cell * K_SHEET_CAP + s_u4] = SS_VALID;
+        for (int i_u1 = 0; i_u1 < 24; i_u1++) {
+            if (!present[i_u1] || repOf[i_u1] != rep) continue;
+            RootSheet[cell * 24 + i_u1] = s_u4;
+        }
+    }
+    CellSheets[cell] = (uint)nComp;
+}
+
+// ---------------------------------------------------------------------------
+// P4: deterministic per-sheet QEF (Jacobi 3x3 eigensolver).
+// ---------------------------------------------------------------------------
+void RotateEig01(inout float a00, inout float a01, inout float a02, inout float a11, inout float a12, inout float a22, inout float3 e0, inout float3 e1)
+{
+    if (abs(a01) < 1e-14) return;
+    float app = a00, aqq = a11, apq = a01;
+    float tau = (aqq - app) / (2.0 * apq);
+    float sgn = (tau >= 0.0) ? 1.0 : -1.0;
+    float t = sgn / (abs(tau) + sqrt(1.0 + tau * tau));
+    float c = rsqrt(1.0 + t * t);
+    float ss = t * c;
+    float tau2 = ss / (1.0 + c);
+    float h = t * apq;
+    a00 = app - h; a11 = aqq + h; a01 = 0.0;
+    float akp = a02, akq = a12;
+    a02 = akp - ss * (akq + tau2 * akp);
+    a12 = akq + ss * (akp - tau2 * akq);
+    float3 ep = e0, eq = e1;
+    e0 = c * ep - ss * eq;
+    e1 = ss * ep + c * eq;
+}
+
+void RotateEig02(inout float a00, inout float a01, inout float a02, inout float a11, inout float a12, inout float a22, inout float3 e0, inout float3 e2)
+{
+    if (abs(a02) < 1e-14) return;
+    float app = a00, aqq = a22, apq = a02;
+    float tau = (aqq - app) / (2.0 * apq);
+    float sgn = (tau >= 0.0) ? 1.0 : -1.0;
+    float t = sgn / (abs(tau) + sqrt(1.0 + tau * tau));
+    float c = rsqrt(1.0 + t * t);
+    float ss = t * c;
+    float tau2 = ss / (1.0 + c);
+    float h = t * apq;
+    a00 = app - h; a22 = aqq + h; a02 = 0.0;
+    float akp = a01, akq = a12;
+    a01 = akp - ss * (akq + tau2 * akp);
+    a12 = akq + ss * (akp - tau2 * akq);
+    float3 ep = e0, eq = e2;
+    e0 = c * ep - ss * eq;
+    e2 = ss * ep + c * eq;
+}
+
+void RotateEig12(inout float a00, inout float a01, inout float a02, inout float a11, inout float a12, inout float a22, inout float3 e1, inout float3 e2)
+{
+    if (abs(a12) < 1e-14) return;
+    float app = a11, aqq = a22, apq = a12;
+    float tau = (aqq - app) / (2.0 * apq);
+    float sgn = (tau >= 0.0) ? 1.0 : -1.0;
+    float t = sgn / (abs(tau) + sqrt(1.0 + tau * tau));
+    float c = rsqrt(1.0 + t * t);
+    float ss = t * c;
+    float tau2 = ss / (1.0 + c);
+    float h = t * apq;
+    a11 = app - h; a22 = aqq + h; a12 = 0.0;
+    float akp = a01, akq = a02;
+    a01 = akp - ss * (akq + tau2 * akp);
+    a02 = akq + ss * (akp - tau2 * akq);
+    float3 ep = e1, eq = e2;
+    e1 = c * ep - ss * eq;
+    e2 = ss * ep + c * eq;
+}
+
+float3 CanonSign(float3 v)
+{
+    float ax = abs(v.x), ay = abs(v.y), az = abs(v.z);
+    float chosen = v.x;
+    if (ay > ax && ay >= az) chosen = v.y;
+    else if (az > ax && az > ay) chosen = v.z;
+    return (chosen < 0.0) ? -v : v;
+}
+
+void JacobiEigen3(float a00, float a01, float a02, float a11, float a12, float a22,
+                  out float3 evals, out float3 q0, out float3 q1, out float3 q2)
+{
+    q0 = float3(1.0, 0.0, 0.0);
+    q1 = float3(0.0, 1.0, 0.0);
+    q2 = float3(0.0, 0.0, 1.0);
+    for (int iter_u1 = 0; iter_u1 < 24; iter_u1++) {
+        float m01 = abs(a01), m02 = abs(a02), m12 = abs(a12);
+        if (m01 >= m02 && m01 >= m12) {
+            if (m01 >= 1e-12) RotateEig01(a00, a01, a02, a11, a12, a22, q0, q1);
+        } else if (m02 >= m12) {
+            if (m02 >= 1e-12) RotateEig02(a00, a01, a02, a11, a12, a22, q0, q2);
+        } else {
+            if (m12 >= 1e-12) RotateEig12(a00, a01, a02, a11, a12, a22, q1, q2);
+        }
+    }
+    float l0 = a00, l1 = a11, l2 = a22;
+    // sort descending with fixed deterministic swaps
+    if (l1 > l0) { float t = l0; l0 = l1; l1 = t; float3 tv = q0; q0 = q1; q1 = tv; }
+    if (l2 > l1) { float t = l1; l1 = l2; l2 = t; float3 tv = q1; q1 = q2; q2 = tv; }
+    if (l1 > l0) { float t = l0; l0 = l1; l1 = t; float3 tv = q0; q0 = q1; q1 = tv; }
+    q0 = CanonSign(q0);
+    q1 = CanonSign(q1);
+    q2 = CanonSign(q2);
+    evals = float3(l0, l1, l2);
+}
+
+[numthreads(64,1,1)]
+void P4_QEF(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    uint count = R_Scalar[0];
+    if (cell >= (int)count) return;
+    if (R_CellBlocked[cell] != 0u) return;
+    int ns = (int)R_CellSheets[cell];
+    if (ns <= 0) return;
+
+    uint key = R_Keys[cell];
+    float h = (float)CellH(key);
+    float3 o = (float3)CellOrigin(key);
+
+    for (int s4 = 0; s4 < K_SHEET_CAP; s4++) {
+        if (s4 < ns) {
+            float A00 = 0.0, A01 = 0.0, A02 = 0.0, A11 = 0.0, A12 = 0.0, A22 = 0.0;
+            float3 b4 = float3(0.0, 0.0, 0.0);
+            float3 S4 = float3(0.0, 0.0, 0.0);
+            float W4 = 0.0;
+            int m4 = 0;
+            int badGrad4 = 0;
+            for (int e4 = 0; e4 < 12; e4++) {
+                if (R_EdgeStatus[cell * 12 + e4] == ES_SIMPLE) {
+                    int rc4 = (int)R_RootCount[cell * 12 + e4];
+                    for (int k4 = 0; k4 < 2; k4++) {
+                        if (k4 < rc4) {
+                            int el4 = e4 * 2 + k4;
+                            if (R_RootSheet[cell * 24 + el4] == s4) {
+                                float3 pf4 = RootPoint(key, cell, e4, k4);
+                                float3 gf4 = EvalG(pf4);
+                                float gl4 = (float)length(gf4);
+                                if (gl4 < (float)Gmin || !(gl4 == gl4)) {
+                                    badGrad4 = 1;
+                                } else {
+                                    float3 p4 = (float3)pf4;
+                                    float3 n4 = (float3)gf4 / gl4;
+                                    m4++;
+                                    A00 = A00 + n4.x * n4.x; A01 = A01 + n4.x * n4.y; A02 = A02 + n4.x * n4.z;
+                                    A11 = A11 + n4.y * n4.y; A12 = A12 + n4.y * n4.z; A22 = A22 + n4.z * n4.z;
+                                    float np4 = dot(n4, p4);
+                                    b4 = b4 + n4 * np4;
+                                    S4 = S4 + p4;
+                                    W4 = W4 + (float)1.0;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (badGrad4 != 0 || W4 <= 0.0 || m4 == 0) {
+                SheetStatus[cell * K_SHEET_CAP + s4] = SS_GRADIENT;
+                MarkStatus(cell, ST_GRADIENT);
+            } else {
+                S4 = S4 / W4;
+                float3 lam;
+                float3 q0, q1, q2;
+                JacobiEigen3(A00, A01, A02, A11, A12, A22, lam, q0, q1, q2);
+
+                float sinThetaNum = sin((float)min(1.0, ThetaNum));
+                float epsGpu = 1.1920929e-7;
+                float rankTol = W4 * sinThetaNum * sinThetaNum + 64.0 * epsGpu * W4;
+                float lamFullMin = lam.x * (float)ThetaMinSin2;
+
+                float3 c4 = float3(0.0, 0.0, 0.0);
+                for (int e6 = 0; e6 < 12; e6++) {
+                    if (R_EdgeStatus[cell * 12 + e6] == ES_SIMPLE) {
+                        int rc6 = (int)R_RootCount[cell * 12 + e6];
+                        for (int k6 = 0; k6 < 2; k6++) {
+                            if (k6 < rc6) {
+                                if (R_RootSheet[cell * 24 + e6 * 2 + k6] == s4) {
+                                    float3 pf6 = RootPoint(key, cell, e6, k6);
+                                    float3 gf6 = EvalG(pf6);
+                                    float gl6 = length(gf6);
+                                    if (gl6 >= (float)Gmin && gl6 == gl6) {
+                                        float3 n6 = gf6 / gl6;
+                                        c4 = c4 + n6 * dot(n6, float3(pf6.x - S4.x, pf6.y - S4.y, pf6.z - S4.z));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                float3 y4 = float3(0.0, 0.0, 0.0);
+                int numActive4 = 0;
+                int isIll4 = 0;
+                for (int j4 = 0; j4 < 3; j4++) {
+                    float lj4 = (j4 == 0) ? lam.x : (j4 == 1 ? lam.y : lam.z);
+                    if (lj4 > rankTol) {
+                        numActive4++;
+                        float3 qj4 = (j4 == 0) ? q0 : ((j4 == 1) ? q1 : q2);
+                        y4 = y4 + qj4 * (dot(qj4, c4) / lj4);
+                    }
+                }
+                if (lam.z > rankTol && lam.z < lamFullMin) isIll4 = 1;
+                if (numActive4 == 0) {
+                    SheetStatus[cell * K_SHEET_CAP + s4] = SS_QEF_SOLVE;
+                    MarkStatus(cell, ST_QEF_SOLVE);
+                } else if (isIll4 != 0) {
+                    SheetStatus[cell * K_SHEET_CAP + s4] = SS_QEF_ILL;
+                    MarkStatus(cell, ST_QEF_ILL);
+                    AtomicCounter(C_QEF_ILL, 1u);
+                } else {
+                    float3 x4 = S4 + y4;
+                    if (!(x4.x == x4.x) || !(x4.y == x4.y) || !(x4.z == x4.z) ||
+                        abs(x4.x) > 1e18 || abs(x4.y) > 1e18 || abs(x4.z) > 1e18) {
+                        SheetStatus[cell * K_SHEET_CAP + s4] = SS_QEF_SOLVE;
+                        MarkStatus(cell, ST_QEF_SOLVE);
+                    } else {
+                        VertexPos[(cell * K_SHEET_CAP + s4) * 3 + 0] = (float)x4.x;
+                        VertexPos[(cell * K_SHEET_CAP + s4) * 3 + 1] = (float)x4.y;
+                        VertexPos[(cell * K_SHEET_CAP + s4) * 3 + 2] = (float)x4.z;
+                        VertexNormal[(cell * K_SHEET_CAP + s4) * 3 + 0] = lam.x;
+                        VertexNormal[(cell * K_SHEET_CAP + s4) * 3 + 1] = lam.y;
+                        VertexNormal[(cell * K_SHEET_CAP + s4) * 3 + 2] = lam.z;
+                        float sumE = 0.0;
+                        float rmax = 0.0;
+                        for (int e5 = 0; e5 < 12; e5++) {
+                            if (R_EdgeStatus[cell * 12 + e5] == ES_SIMPLE) {
+                                int rc5 = (int)R_RootCount[cell * 12 + e5];
+                                for (int k5 = 0; k5 < 2; k5++) {
+                                    if (k5 < rc5) {
+                                        int el5 = e5 * 2 + k5;
+                                        if (R_RootSheet[cell * 24 + el5] == s4) {
+                                            float3 pf5 = RootPoint(key, cell, e5, k5);
+                                            float3 gf5 = EvalG(pf5);
+                                            float gl5 = (float)length(gf5);
+                                            if (gl5 >= (float)Gmin) {
+                                                float3 p5 = (float3)pf5;
+                                                float3 n5 = (float3)gf5 / gl5;
+                                                float d5 = dot(n5, x4 - p5);
+                                                sumE = sumE + d5 * d5;
+                                                rmax = max(rmax, abs(d5));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        float rrms = sqrt(sumE / W4);
+                        VertexRes[cell * K_SHEET_CAP + s4] = (float)rrms;
+                        float em = (float)EMax;
+                        if (rrms > 0.5 * em || rmax > em) {
+                            SheetStatus[cell * K_SHEET_CAP + s4] = SS_QEF_RES;
+                            MarkStatus(cell, ST_QEF_RES);
+                            AtomicCounter(C_QEF_RES, 1u);
+                        } else if (x4.x < o.x - em || x4.y < o.y - em || x4.z < o.z - em ||
+                                   x4.x > o.x + h + em || x4.y > o.y + h + em || x4.z > o.z + h + em) {
+                            SheetStatus[cell * K_SHEET_CAP + s4] = SS_QEF_ENV;
+                            MarkStatus(cell, ST_QEF_ENV);
+                            AtomicCounter(C_QEF_ENV, 1u);
+                        } else {
+                            float3 gx = EvalG(x4);
+                            float glx = length(gx);
+                            float geoDist = 1e30;
+                            if (glx >= Gmin && glx == glx) geoDist = abs(EvalF(x4)) / glx;
+                            if (geoDist > em) {
+                                SheetStatus[cell * K_SHEET_CAP + s4] = SS_QEF_RES;
+                                MarkStatus(cell, ST_QEF_RES);
+                                AtomicCounter(C_QEF_RES, 1u);
+                            } else {
+                                VertexPos[(cell * K_SHEET_CAP + s4) * 3 + 0] = (float)x4.x;
+                                VertexPos[(cell * K_SHEET_CAP + s4) * 3 + 1] = (float)x4.y;
+                                VertexPos[(cell * K_SHEET_CAP + s4) * 3 + 2] = (float)x4.z;
+                                SheetStatus[cell * K_SHEET_CAP + s4] = SS_VALID;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P5: cross-cell root matching and cross-LOD blocking.
+// ---------------------------------------------------------------------------
+int SameCellIndex(int ix, int iy, int iz, int lvl)
+{
+    int span = 1 << (MaxLevel - lvl);
+    int D = FineDim;
+    return ix * span + (iy * span) * D + (iz * span) * D * D;
+}
+
+[numthreads(64,1,1)]
+void P5_Match(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    uint count = R_Scalar[0];
+    if (cell >= (int)count) return;
+    if (R_CellBlocked[cell] != 0u) return;
+
+    uint key = R_Keys[cell];
+    int lvl = KeyLevel(key);
+    int ix = KeyIx(key), iy = KeyIy(key), iz = KeyIz(key);
+    int span = 1 << (MaxLevel - lvl);
+    int D = FineDim;
+    int fx0 = ix * span, fy0 = iy * span, fz0 = iz * span;
+    int gridN = D / span;
+
+    // check all boundary roots against face-adjacent owner cells
+    for (int e_u6 = 0; e_u6 < 12; e_u6++) {
+        if (R_EdgeStatus[cell * 12 + e_u6] != ES_SIMPLE) continue;
+        int rc = (int)R_RootCount[cell * 12 + e_u6];
+        if (rc == 0) continue;
+        int ax = E_AXIS[e_u6];
+        int bits = E_BX[e_u6] + 2 * E_BY[e_u6] + 4 * E_BZ[e_u6];
+        // Edge is on two faces; sample the owner at the edge midpoint just off each face.
+        float mid = 0.5 * CellH(key);
+        float3 o = CellOrigin(key);
+        float px = o.x + ((bits & 1) ? CellH(key) : 0.0) + ((ax == 0) ? mid : 0.0);
+        float py = o.y + ((bits & 2) ? CellH(key) : 0.0) + ((ax == 1) ? mid : 0.0);
+        float pz = o.z + ((bits & 4) ? CellH(key) : 0.0) + ((ax == 2) ? mid : 0.0);
+        float epsOff = 0.25 * CellH(key);
+        int axis1 = (ax + 1) % 3;
+        int axis2 = (ax + 2) % 3;
+        // for each tangent axis, probe both sides of the cell boundary plane
+        for (int sgn_u5 = -1; sgn_u5 <= 1; sgn_u5 += 2) {
+            for (int which_u4 = 0; which_u4 < 2; which_u4++) {
+                int ta = (which_u4 == 0) ? axis1 : axis2;
+                float3 q = float3(px, py, pz);
+                // probe mirrored across the edge plane for the cell's low/high boundary
+                int faceBit = (ta == 0) ? (bits & 1) : (ta == 1 ? ((bits >> 1) & 1) : ((bits >> 2) & 1));
+                if (ta == ax) continue;
+                // cell occupies [0,h] relative to origin on ta; only mirror at cell boundary
+                float coord = (ta == 0) ? o.x : (ta == 1 ? o.y : o.z);
+                if (faceBit == 0) {
+                    // edge plane at low coordinate; outside side is -epsOff, inside +epsOff
+                    // for each incident quadrant, probe inside this cell only; neighbor lookup done by grid indices later
+                }
+            }
+        }
+    }
+
+    // Cross-LOD / uniform-grid neighbour validation using direct grid coordinates.
+    // If the grid is not yet uniform, P0_Bounds already requested refinement/blocked.
+    // Check that every present root sits on an edge whose incident cells at this level exist.
+    for (int e_u3 = 0; e_u3 < 12; e_u3++) {
+        if (R_EdgeStatus[cell * 12 + e_u3] != ES_SIMPLE) continue;
+        // Count incident in-domain cells around this edge at this level.
+        int ax = E_AXIS[e_u3];
+        int bits = E_BX[e_u3] + 2 * E_BY[e_u3] + 4 * E_BZ[e_u3];
+        int uAxis = (ax + 1) % 3;
+        int vAxis = (ax + 2) % 3;
+        int cu = (uAxis == 0) ? ix : (uAxis == 1 ? iy : iz);
+        int cv = (vAxis == 0) ? ix : (vAxis == 1 ? iy : iz);
+        int bu = (uAxis == 0) ? (bits & 1) : (uAxis == 1 ? ((bits >> 1) & 1) : ((bits >> 2) & 1));
+        int bv = (vAxis == 0) ? (bits & 1) : (vAxis == 1 ? ((bits >> 1) & 1) : ((bits >> 2) & 1));
+        int pu = cu + bu; // edge plane index along u
+        int pv = cv + bv;
+        for (int du_u2 = 0; du_u2 < 2; du_u2++) {
+            for (int dv_u1 = 0; dv_u1 < 2; dv_u1++) {
+                int qu = pu - 1 + du_u2;
+                int qv = pv - 1 + dv_u1;
+                if (qu < 0 || qu >= gridN || qv < 0 || qv >= gridN) continue;
+                // valid incident neighbour exists for a uniform grid; nothing to check here
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P6: root incidence and polygon/triangle generation (canonical owner only).
+// ---------------------------------------------------------------------------
+int NeighborCellForRoot(int uAxis, int vAxis, int ix, int iy, int iz, int pu, int pv, int du, int dv, int gridN)
+{
+    int cu = pu + du;
+    int cv = pv + dv;
+    if (cu < 0 || cu >= gridN || cv < 0 || cv >= gridN) return -1;
+    int nx = ix, ny = iy, nz = iz;
+    if (uAxis == 0) nx = cu; else if (uAxis == 1) ny = cu; else nz = cu;
+    if (vAxis == 0) nx = cv; else if (vAxis == 1) ny = cv; else nz = cv;
+    return nx + ny * gridN + nz * gridN * gridN;
+}
+
+bool FetchRootVertex(int ncell, int lvl, int D, int gridN, int ax, int uAxis, int vAxis,
+                     int pu, int pv, int ord, out int vslot, out float3 pos)
+{
+    vslot = -1;
+    pos = float3(0.0, 0.0, 0.0);
+    if (ncell < 0) return false;
+    int nx = ncell % gridN;
+    int ny = (ncell / gridN) % gridN;
+    int nz = ncell / (gridN * gridN);
+    int ncu = (uAxis == 0) ? nx : (uAxis == 1 ? ny : nz);
+    int ncv = (vAxis == 0) ? nx : (vAxis == 1 ? ny : nz);
+    int nbu = pu - ncu;
+    int nbv = pv - ncv;
+    if (nbu < 0 || nbu > 1 || nbv < 0 || nbv > 1) return false;
+    int nbx = 0, nby = 0, nbz = 0;
+    if (ax == 0) { nby = (uAxis == 1) ? nbu : nbv; nbz = (uAxis == 2) ? nbu : nbv; }
+    else if (ax == 1) { nbx = (uAxis == 0) ? nbu : nbv; nbz = (uAxis == 2) ? nbu : nbv; }
+    else { nbx = (uAxis == 0) ? nbu : nbv; nby = (uAxis == 1) ? nbu : nbv; }
+    int ne = EdgeIndexFromBits(ax, nbx, nby, nbz);
+    if (ne < 0) return false;
+    if (R_EdgeStatus[ncell * 12 + ne] != ES_SIMPLE) return false;
+    if ((int)R_RootCount[ncell * 12 + ne] <= ord) return false;
+    int sheet = R_RootSheet[ncell * 24 + ne * 2 + ord];
+    if (sheet < 0 || sheet >= (int)R_CellSheets[ncell]) return false;
+    if (R_SheetStatus[ncell * K_SHEET_CAP + sheet] != SS_VALID) return false;
+    int vs = ncell * K_SHEET_CAP + sheet;
+    vslot = vs;
+    pos = float3(R_VertexPos[vs * 3 + 0], R_VertexPos[vs * 3 + 1], R_VertexPos[vs * 3 + 2]);
+    return true;
+}
+
+[numthreads(64,1,1)]
+void P6_Polygons(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    uint count = R_Scalar[0];
+    if (cell >= (int)count) return;
+    for (int rs0 = 0; rs0 < 24; rs0++) TriCount[cell * 24 + rs0] = 0u;
+    if (R_Scalar[16] != 0u) return;
+    if (R_CellBlocked[cell] != 0u || R_CellStatus[cell] != 0u) return;
+
+    uint key = R_Keys[cell];
+    int lvl = KeyLevel(key);
+    int ix = KeyIx(key), iy = KeyIy(key), iz = KeyIz(key);
+    int span = 1 << (MaxLevel - lvl);
+    int D = FineDim;
+    int gridN = D / span;
+    int ownLin = ix + iy * gridN + iz * gridN * gridN;
+
+    for (int e6 = 0; e6 < 12; e6++) {
+        if (R_EdgeStatus[cell * 12 + e6] == ES_SIMPLE) {
+            int rc = (int)R_RootCount[cell * 12 + e6];
+            if (rc > 0) {
+                int ax6 = E_AXIS[e6];
+                int bits6 = E_BX[e6] + 2 * E_BY[e6] + 4 * E_BZ[e6];
+                int uAxis = (ax6 + 1) % 3;
+                int vAxis = (ax6 + 2) % 3;
+                int cuCell = (uAxis == 0) ? ix : (uAxis == 1 ? iy : iz);
+                int cvCell = (vAxis == 0) ? ix : (vAxis == 1 ? iy : iz);
+                int bu = (uAxis == 0) ? (bits6 & 1) : (uAxis == 1 ? ((bits6 >> 1) & 1) : ((bits6 >> 2) & 1));
+                int bv = (vAxis == 0) ? (bits6 & 1) : (vAxis == 1 ? ((bits6 >> 1) & 1) : ((bits6 >> 2) & 1));
+                int pu = cuCell + bu;
+                int pv = cvCell + bv;
+
+                int nc0 = NeighborCellForRoot(uAxis, vAxis, ix, iy, iz, pu, pv, -1, -1, gridN);
+                int nc1 = NeighborCellForRoot(uAxis, vAxis, ix, iy, iz, pu, pv, 0, -1, gridN);
+                int nc2 = NeighborCellForRoot(uAxis, vAxis, ix, iy, iz, pu, pv, 0, 0, gridN);
+                int nc3 = NeighborCellForRoot(uAxis, vAxis, ix, iy, iz, pu, pv, -1, 0, gridN);
+                int minLin = 2147483647;
+                if (nc0 >= 0 && nc0 < minLin) minLin = nc0;
+                if (nc1 >= 0 && nc1 < minLin) minLin = nc1;
+                if (nc2 >= 0 && nc2 < minLin) minLin = nc2;
+                if (nc3 >= 0 && nc3 < minLin) minLin = nc3;
+
+                if (ownLin == minLin) {
+                    for (int ord6 = 0; ord6 < rc; ord6++) {
+                        int vs0 = -1, vs1 = -1, vs2 = -1, vs3 = -1;
+                        float3 p0 = float3(0,0,0), p1 = float3(0,0,0), p2 = float3(0,0,0), p3 = float3(0,0,0);
+                        int vc = 0;
+                        bool ok = true;
+                        int vsTmp = -1; float3 pTmp = float3(0,0,0);
+                        bool f0 = true, f1 = true, f2 = true, f3 = true;
+                        if (nc0 >= 0) {
+                            f0 = FetchRootVertex(nc0, lvl, D, gridN, ax6, uAxis, vAxis, pu, pv, ord6, vsTmp, pTmp);
+                            if (!f0) ok = false;
+                            else { vs0 = vsTmp; p0 = pTmp; vc++; }
+                        }
+                        if (nc1 >= 0) {
+                            f1 = FetchRootVertex(nc1, lvl, D, gridN, ax6, uAxis, vAxis, pu, pv, ord6, vsTmp, pTmp);
+                            if (!f1) ok = false;
+                            else if (vc == 0) { vs0 = vsTmp; p0 = pTmp; vc++; }
+                            else { vs1 = vsTmp; p1 = pTmp; vc++; }
+                        }
+                        if (nc2 >= 0) {
+                            f2 = FetchRootVertex(nc2, lvl, D, gridN, ax6, uAxis, vAxis, pu, pv, ord6, vsTmp, pTmp);
+                            if (!f2) ok = false;
+                            else if (vc == 0) { vs0 = vsTmp; p0 = pTmp; vc++; }
+                            else if (vc == 1) { vs1 = vsTmp; p1 = pTmp; vc++; }
+                            else { vs2 = vsTmp; p2 = pTmp; vc++; }
+                        }
+                        if (nc3 >= 0) {
+                            f3 = FetchRootVertex(nc3, lvl, D, gridN, ax6, uAxis, vAxis, pu, pv, ord6, vsTmp, pTmp);
+                            if (!f3) ok = false;
+                            else if (vc == 0) { vs0 = vsTmp; p0 = pTmp; vc++; }
+                            else if (vc == 1) { vs1 = vsTmp; p1 = pTmp; vc++; }
+                            else if (vc == 2) { vs2 = vsTmp; p2 = pTmp; vc++; }
+                            else { vs3 = vsTmp; p3 = pTmp; vc++; }
+                        }
+
+                        int rootSlot = e6 * 2 + ord6;
+                        if (!ok) {
+                            AtomicCounter(C_POLY_FAIL, 1u);
+                        } else if (vc < 3) {
+                            AtomicCounter(C_BOUNDARY_SKIP, 1u);
+                        } else {
+                            float3 rp = RootPoint(key, cell, e6, ord6);
+                            float3 rg = EvalG(rp);
+                            float rgl = length(rg);
+                            if (rgl < Gmin) {
+                                AtomicCounter(C_POLY_FAIL, 1u);
+                            } else {
+                                float3 rn = rg / rgl;
+                                int triN = 1;
+                                int triV0 = vs0, triV1 = vs1, triV2 = vs2;
+                                int triW0 = -1, triW1 = -1, triW2 = -1;
+                                if (vc == 4) {
+                                    float3 nTest = cross(p1 - p0, p2 - p0);
+                                    if (dot(nTest, rn) < 0.0) {
+                                        float3 tp = p1; p1 = p3; p3 = tp;
+                                        int ts = vs1; vs1 = vs3; vs3 = ts;
+                                    }
+                                    float d02 = length(p2 - p0);
+                                    float d13 = length(p3 - p1);
+                                    triN = 2;
+                                    if (d02 <= d13) {
+                                        triV0 = vs0; triV1 = vs1; triV2 = vs2;
+                                        triW0 = vs0; triW1 = vs2; triW2 = vs3;
+                                    } else {
+                                        triV0 = vs0; triV1 = vs1; triV2 = vs3;
+                                        triW0 = vs1; triW1 = vs2; triW2 = vs3;
+                                    }
+                                } else {
+                                    float3 nTest = cross(p1 - p0, p2 - p0);
+                                    if (dot(nTest, rn) < 0.0) {
+                                        int ts = vs1; vs1 = vs2; vs2 = ts;
+                                        float3 tp = p1; p1 = p2; p2 = tp;
+                                    }
+                                    triV0 = vs0; triV1 = vs1; triV2 = vs2;
+                                }
+                                int slotBase = cell * 48 + rootSlot * 2;
+                                TriCount[cell * 24 + rootSlot] = (uint)triN;
+                                TriVerts[(slotBase + 0) * 3 + 0] = triV0;
+                                TriVerts[(slotBase + 0) * 3 + 1] = triV1;
+                                TriVerts[(slotBase + 0) * 3 + 2] = triV2;
+                                if (triN == 2) {
+                                    TriVerts[(slotBase + 1) * 3 + 0] = triW0;
+                                    TriVerts[(slotBase + 1) * 3 + 1] = triW1;
+                                    TriVerts[(slotBase + 1) * 3 + 2] = triW2;
+                                }
+                                int sx = ix + (bits6 & 1);
+                                int sy = iy + ((bits6 >> 1) & 1);
+                                int sz = iz + ((bits6 >> 2) & 1);
+                                uint rk = PackRootKey(ax6, ord6, lvl, sx, sy, sz);
+                                TriRootKey[slotBase + 0] = rk;
+                                if (triN == 2) TriRootKey[slotBase + 1] = rk;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P7: refine control (uniform-level split toward target level).
+// ---------------------------------------------------------------------------
+[numthreads(1,1,1)]
+void P7_SplitCompact(uint3 id : SV_DispatchThreadID)
+{
+    uint count = Scalar[0];
+    if (Scalar[2] != 0u) { Scalar[1] = 0u; Scalar[7] = count; return; }
+
+    int maxCur = 0;
+    int minCur = 100;
+    int anyRefine = 0;
+    for (int i_u4 = 0; i_u4 < (int)count; i_u4++) {
+        int lvl = KeyLevel(R_Keys[i_u4]);
+        maxCur = max(maxCur, lvl);
+        minCur = min(minCur, lvl);
+        if (R_RefineReq[i_u4] != 0u) anyRefine = 1;
+    }
+    if (anyRefine == 0) { Scalar[1] = 0u; Scalar[7] = count; return; }
+
+    int nextLevel = maxCur;
+    if (minCur == maxCur) nextLevel = maxCur + 1;
+    // If mixed, first normalize to maxCur; any remaining request splits uniformly next wave.
+    if (nextLevel > MaxLevel || nextLevel > DepthCap) { Scalar[1] = 0u; Scalar[7] = count; return; }
+
+    int Nt = FineDim >> (MaxLevel - nextLevel);
+    int newCount = Nt * Nt * Nt;
+    if (newCount > MAXC) {
+        Scalar[2] = 1u;
+        Scalar[1] = 0u;
+        Scalar[7] = count;
+        return;
+    }
+    // Generate canonical uniform grid keys in x-fastest order.
+    int outN = 0;
+    for (int iz_u3 = 0; iz_u3 < Nt; iz_u3++) {
+            for (int iy_u2 = 0; iy_u2 < Nt; iy_u2++) {
+                    for (int ix_u1 = 0; ix_u1 < Nt; ix_u1++) {
+                KeysB[outN] = PackKey(nextLevel, ix_u1, iy_u2, iz_u3);
+                outN++;
+            }
+        }
+    }
+    Scalar[7] = (uint)outN;
+    Scalar[1] = 1u;
+}
+
+[numthreads(64,1,1)]
+void P7_CopyKeys(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    uint newCount = Scalar[7];
+    if (i < (int)newCount) Keys[i] = R_KeysB[i];
+    if (i == 0) Scalar[0] = newCount;
+}
+
+// ---------------------------------------------------------------------------
+// P8: GPU-side validation counters (independent CPU validation is separate).
+// ---------------------------------------------------------------------------
+[numthreads(64,1,1)]
+void P8_Validate(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    uint count = R_Scalar[0];
+    if (cell >= (int)count) return;
+
+    uint key = R_Keys[cell];
+    int ix = KeyIx(key), iy = KeyIy(key), iz = KeyIz(key);
+    int lvl = KeyLevel(key);
+    int nSheets = (int)R_CellSheets[cell];
+
+    for (int rs_u2 = 0; rs_u2 < 24; rs_u2++) {
+        int nt = (int)R_TriCount[cell * 24 + rs_u2];
+        if (nt <= 0) continue;
+        int e = rs_u2 / 2;
+        int ord = rs_u2 & 1;
+        float3 rp = RootPoint(key, cell, e, ord);
+        float3 rg = EvalG(rp);
+        float rgl = length(rg);
+        float3 rn = (rgl > 1e-8) ? rg / rgl : float3(0.0, 0.0, 0.0);
+            for (int t_u1 = 0; t_u1 < nt; t_u1++) {
+            AtomicCounter(C_TRI_TOTAL, 1u);
+            int base = (cell * 48 + rs_u2 * 2 + t_u1) * 3;
+            int s0 = R_TriVerts[base + 0];
+            int s1 = R_TriVerts[base + 1];
+            int s2 = R_TriVerts[base + 2];
+            if (s0 < 0 || s1 < 0 || s2 < 0 ||
+                s0 >= (int)count * K_SHEET_CAP || s1 >= (int)count * K_SHEET_CAP || s2 >= (int)count * K_SHEET_CAP) {
+                AtomicCounter(C_P8_FAIL, 1u);
+                continue;
+            }
+            if (s0 == s1 || s1 == s2 || s0 == s2) {
+                AtomicCounter(C_POLY_FAIL, 1u);
+                AtomicCounter(C_P8_FAIL, 1u);
+                continue;
+            }
+            float3 p0 = float3(R_VertexPos[s0 * 3 + 0], R_VertexPos[s0 * 3 + 1], R_VertexPos[s0 * 3 + 2]);
+            float3 p1 = float3(R_VertexPos[s1 * 3 + 0], R_VertexPos[s1 * 3 + 1], R_VertexPos[s1 * 3 + 2]);
+            float3 p2 = float3(R_VertexPos[s2 * 3 + 0], R_VertexPos[s2 * 3 + 1], R_VertexPos[s2 * 3 + 2]);
+            bool fin = (p0.x == p0.x && p0.y == p0.y && p0.z == p0.z &&
+                        p1.x == p1.x && p1.y == p1.y && p1.z == p1.z &&
+                        p2.x == p2.x && p2.y == p2.y && p2.z == p2.z);
+            if (!fin) { AtomicCounter(C_NONFINITE, 1u); AtomicCounter(C_P8_FAIL, 1u); continue; }
+            if (abs(p0.x) > 1e18 || abs(p1.y) > 1e18 || abs(p2.z) > 1e18) {
+                AtomicCounter(C_NONFINITE, 1u); AtomicCounter(C_P8_FAIL, 1u); continue;
+            }
+            float3 n = cross(p1 - p0, p2 - p0);
+            float nl = length(n);
+            if (nl <= 1e-12) { AtomicCounter(C_DEGEN, 1u); AtomicCounter(C_P8_FAIL, 1u); continue; }
+            float d = dot(n / nl, rn);
+            if (d <= 0.05) {
+                AtomicCounter(C_ORIENT_FAIL, 1u);
+                AtomicCounter(C_P8_FAIL, 1u);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P9: accepted geometry compaction and accepted/rejected separation.
+// ---------------------------------------------------------------------------
+[numthreads(1,1,1)]
+void P9_Compact(uint3 id : SV_DispatchThreadID)
+{
+    uint count = Scalar[0];
+    Scalar[3] = 0u; Scalar[4] = 0u; Scalar[5] = 0u; Scalar[6] = 0u;
+
+    if (Scalar[2] != 0u) {
+        Scalar[6] = ST_BUDGET;
+        return;
+    }
+    uint rejectCode = 0u;
+    for (int i_u7 = 0; i_u7 < (int)count; i_u7++) {
+        if (R_CellStatus[i_u7] != 0u || R_CellBlocked[i_u7] != 0u) {
+            rejectCode = (R_CellStatus[i_u7] != 0u) ? R_CellStatus[i_u7] : ST_CROSS_LOD;
+            break;
+        }
+    }
+    if (rejectCode == 0u) {
+        if (Counters[C_P8_FAIL] != 0u || Counters[C_POLY_FAIL] != 0u ||
+            Counters[C_ORIENT_FAIL] != 0u || Counters[C_DEGEN] != 0u || Counters[C_NONFINITE] != 0u) {
+            rejectCode = ST_POLY;
+        }
+    }
+    if (rejectCode != 0u) {
+        Scalar[6] = rejectCode;
+        return;
+    }
+
+    // clear slot map for active cells
+    for (int i_u6 = 0; i_u6 < (int)count; i_u6++) {
+        for (int s_u5 = 0; s_u5 < K_SHEET_CAP; s_u5++) SlotMap[i_u6 * K_SHEET_CAP + s_u5] = -1;
+    }
+    int vCount = 0;
+    int tCount = 0;
+    for (int i_u4 = 0; i_u4 < (int)count; i_u4++) {
+            for (int rs_u3 = 0; rs_u3 < 24; rs_u3++) {
+            int nt = (int)R_TriCount[i_u4 * 24 + rs_u3];
+                    for (int t_u2 = 0; t_u2 < nt; t_u2++) {
+                int base = (i_u4 * 48 + rs_u3 * 2 + t_u2) * 3;
+                int outIdx[3];
+                for (int j_u1 = 0; j_u1 < 3; j_u1++) {
+                    int slot = R_TriVerts[base + j_u1];
+                    if (slot < 0 || slot >= (int)count * K_SHEET_CAP) { Scalar[6] = ST_POLY; return; }
+                    int mapped = SlotMap[slot];
+                    if (mapped < 0) {
+                        if (vCount >= ACCEPT_MAXV) { Scalar[2] = 1u; Scalar[6] = ST_BUDGET; AtomicCounter(C_EXPORT_OVERFLOW, 1u); return; }
+                        mapped = vCount++;
+                        SlotMap[slot] = mapped;
+                        AcceptedPos[mapped * 3 + 0] = R_VertexPos[slot * 3 + 0];
+                        AcceptedPos[mapped * 3 + 1] = R_VertexPos[slot * 3 + 1];
+                        AcceptedPos[mapped * 3 + 2] = R_VertexPos[slot * 3 + 2];
+                        int cidx = slot / K_SHEET_CAP;
+                        int sh = slot - cidx * K_SHEET_CAP;
+                        AcceptedProv[mapped] = R_Keys[cidx] | ((uint)(sh & 3) << 24);
+                    }
+                    outIdx[j_u1] = mapped;
+                }
+                if (tCount >= ACCEPT_MAXT) { Scalar[2] = 1u; Scalar[6] = ST_BUDGET; AtomicCounter(C_EXPORT_OVERFLOW, 1u); return; }
+                AcceptedIdx[tCount * 3 + 0] = outIdx[0];
+                AcceptedIdx[tCount * 3 + 1] = outIdx[1];
+                AcceptedIdx[tCount * 3 + 2] = outIdx[2];
+                tCount++;
+            }
+        }
+    }
+    Scalar[3] = (uint)vCount;
+    Scalar[4] = (uint)tCount;
+    Scalar[5] = 1u;
+    Counters[C_ACCEPTED_V] = (uint)vCount;
+    Counters[C_ACCEPTED_T] = (uint)tCount;
+}

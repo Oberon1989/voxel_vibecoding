@@ -1,0 +1,7 @@
+#pragma kernel Probe
+RWStructuredBuffer<uint> _Result;
+[numthreads(32,1,1)]
+void Probe(uint3 id : SV_DispatchThreadID)
+{
+    _Result[id.x] = (id.x * 1664525u + 1013904223u) ^ 0x17c0u;
+}

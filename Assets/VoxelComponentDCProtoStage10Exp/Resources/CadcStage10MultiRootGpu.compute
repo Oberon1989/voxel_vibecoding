@@ -1,0 +1,1885 @@
+// Stage 9 isolated GPU multi-root topology pipeline.
+// All topology (roots, contours, sheets, QEF vertices, polygons, triangulation,
+// validation and accepted output) is produced on the GPU. CPU only uploads
+// analytic field parameters, schedules dispatches and reads back for
+// diagnostic validation.
+//
+// Hard constraint: every kernel binds at most 8 UAV slots simultaneously.
+// The C# runner stores the exact binding list per kernel and asserts <= 8 at
+// every dispatch; diagnostics/uav_binding_audit.json records the audit.
+
+#pragma kernel S9_ClearCounters
+#pragma kernel S9_ClearFlags
+#pragma kernel S9_ClearEdges
+#pragma kernel S9_ClearFaces
+#pragma kernel S9_ClearCells
+#pragma kernel S9_ClearPolySlots
+#pragma kernel S9_ClearHash
+#pragma kernel S9_ClearTest
+#pragma kernel S9_RootDetect
+#pragma kernel S9_RootOrder
+#pragma kernel S9_FaceContours
+#pragma kernel S9_CellQEF
+#pragma kernel S9_Polygons
+#pragma kernel S9_ScanInitVerts
+#pragma kernel S9_ScanInitPolys
+#pragma kernel S9_ScanInitTests
+#pragma kernel S9_ScanStep
+#pragma kernel S9_TriangulatePolys
+#pragma kernel S9_TriangulateTests
+#pragma kernel S9_BuildMeshHash
+#pragma kernel S9_CheckMeshHash
+#pragma kernel S9_SetMeshCount
+#pragma kernel S9_ValidateMesh
+#pragma kernel S9_Finalize
+
+static const int NCELL = 10;
+static const int NNODE = 11;
+static const int EDGE_CAP = 8;
+static const int CONTOUR_CAP = 4;
+static const int SHEET_CAP = 4;
+static const int MAX_CROOTS = 8;
+static const int EDGE_COUNT = 3 * NNODE * NNODE * NNODE;          // 3993
+static const int FACE_COUNT = 3 * NNODE * NCELL * NCELL;          // 3300
+static const int CELL_COUNT = NCELL * NCELL * NCELL;              // 1000
+static const int VERT_SLOTS = CELL_COUNT * SHEET_CAP;             // 4000
+static const int POLY_SLOTS = EDGE_COUNT * EDGE_CAP;              // 31944
+static const int POLY_CAP = 32768;
+static const int MESH_MAX_TRI = POLY_CAP * 2;
+static const int HASH_SIZE = 65536;
+static const int HASH_MASK = HASH_SIZE - 1;
+static const int TEST_CAP = 32;
+static const int TEST_MAX_VERTS = 16;
+static const int TEST_MAX_TRI = 14;
+static const int S9_STATIONS = 1024;
+
+// Region flag bits.
+static const uint RF_ROOT_OVERFLOW = 1u;
+static const uint RF_ROOT_DUP = 2u;
+static const uint RF_ROOT_NODE = 4u;
+static const uint RF_ROOT_UNDER = 8u;
+static const uint RF_FACE_OVERFLOW = 16u;
+static const uint RF_FACE_AMBIG = 32u;
+static const uint RF_CELL_OVERFLOW = 64u;
+static const uint RF_QEF_REJECT = 128u;
+static const uint RF_POLY_REJECT = 256u;
+static const uint RF_POLY_OVERFLOW = 512u;
+static const uint RF_MESH_WINDING = 1024u;
+static const uint RF_MESH_NONMANIFOLD = 2048u;
+static const uint RF_MESH_BOUNDARY = 4096u;
+static const uint RF_MESH_TRI_BAD = 8192u;
+static const uint RF_MESH_HASH_OVERFLOW = 16384u;
+static const uint RF_MIXED_LOD_UNSUPPORTED = 32768u;
+static const uint RF_EMPTY = 65536u;
+
+// Reject codes.
+static const uint RC_VALID = 0u;
+static const uint RC_ROOT_CAP = 1u;
+static const uint RC_ROOT_DUP = 2u;
+static const uint RC_ROOT_NODE = 3u;
+static const uint RC_ROOT_UNDER = 4u;
+static const uint RC_FACE_CAP = 5u;
+static const uint RC_FACE_AMBIG = 6u;
+static const uint RC_CELL_CAP = 7u;
+static const uint RC_QEF = 8u;
+static const uint RC_POLY = 9u;
+static const uint RC_MESH = 10u;
+static const uint RC_MIXED_LOD_UNSUPPORTED = 11u;
+static const uint RC_EMPTY = 12u;
+static const uint RC_MESH_HASH_OVERFLOW = 13u;
+
+// Counter indices.
+static const int C_EDGES_TOTAL = 0;
+static const int C_EDGES_VALID = 1;
+static const int C_EDGES_WITH_ROOTS = 2;
+static const int C_EDGES_MULTI = 3;
+static const int C_EDGES_ROOTCAP = 4;
+static const int C_ROOT_HIST = 10;      // 10..18 => 0..8 roots, 18 = >8
+static const int C_EDGES_ORDER_FIXED = 20;
+static const int C_ROOT_DUP = 21;
+static const int C_ROOT_NODE = 22;
+static const int C_ROOT_UNDER = 23;
+static const int C_FACES_TOTAL = 30;
+static const int C_FACES_WITH_CONTOURS = 31;
+static const int C_FACES_OVERFLOW = 32;
+static const int C_FACES_AMBIG = 33;
+static const int C_CONTOURS_TOTAL = 34;
+static const int C_CONTOUR_HIST = 35;   // 35..39 => contours 0..4 per face
+static const int C_CELLS_TOTAL = 40;
+static const int C_CELLS_WITH_SHEETS = 41;
+static const int C_CELLS_MULTI = 42;
+static const int C_CELLS_OVERFLOW = 43;
+static const int C_SHEET_VERTS_VALID = 44;
+static const int C_SHEET_VERTS_REJECT = 45;
+static const int C_QEF_RES_REJECT = 46;
+static const int C_QEF_ENV_REJECT = 47;
+static const int C_QEF_ILL_REJECT = 48;
+static const int C_QEF_GRAD_REJECT = 49;
+static const int C_POLYS_TOTAL = 50;
+static const int C_POLY_BOUNDARY_SKIP = 51;
+static const int C_POLY_BAD = 52;
+static const int C_MESH_TRIANGLES = 53;
+static const int C_MESH_BOUNDARY_EDGES = 54;
+static const int C_MESH_WINDING = 55;
+static const int C_MESH_NONMANIFOLD = 56;
+static const int C_MESH_UNEXPLAINED = 57;
+static const int C_MESH_DEGEN = 58;
+static const int C_MESH_NONFINITE = 59;
+static const int C_MESH_ORIENT = 60;
+static const int C_HASH_OVERFLOW = 61;
+static const int C_ACCEPTED_V = 62;
+static const int C_ACCEPTED_T = 63;
+static const int C_POLY_TESTS_PASS = 64;
+static const int C_POLY_TESTS_FAIL = 65;
+
+struct RootRec
+{
+    uint EdgeKey;
+    uint Ordinal;
+    uint Sheet;
+    uint Flags;
+    float T;
+    float Px;
+    float Py;
+    float Pz;
+};
+
+struct ContourRec
+{
+    uint FaceKey;
+    uint Sheet;
+    uint RootCount;
+    uint Valid;
+    uint KeyLo;
+    uint KeyHi;
+    uint Pad0;
+    uint Pad1;
+    uint RootLo[MAX_CROOTS];
+    uint RootHi[MAX_CROOTS];
+};
+
+struct SheetVert
+{
+    uint CellKey;
+    uint Sheet;
+    uint Component;
+    uint Status;
+    float X;
+    float Y;
+    float Z;
+    float Residual;
+    float MinEig;
+    float MaxEig;
+    float GeomErr;
+    float Pad;
+    uint RootCount;
+    uint ContourCount;
+    uint Level;
+    uint Pad2;
+};
+
+struct PolyRec
+{
+    uint Key;
+    uint Sheet;
+    uint Component;
+    uint Level;
+    uint Count;
+    uint SourceEdge;
+    uint Oriented;
+    uint Pad;
+    int V[8];
+    float P[24];
+};
+
+struct PolyTestIn
+{
+    uint CaseId;
+    uint VCount;
+    uint Sheet;
+    uint Flags;
+    float X[TEST_MAX_VERTS];
+    float Y[TEST_MAX_VERTS];
+    float Z[TEST_MAX_VERTS];
+};
+
+struct MeshHashEntry
+{
+    uint U;
+    uint V;
+    uint Count;
+    int Orient;
+};
+
+struct TriMeta
+{
+    uint Sheet;
+    uint Component;
+    uint Level;
+    uint RootKey;
+};
+
+// UAVs.
+RWStructuredBuffer<uint> Counters;
+RWStructuredBuffer<uint> RegionFlags;
+RWStructuredBuffer<RootRec> EdgeRoots;
+RWStructuredBuffer<uint> EdgeRootCount;
+RWStructuredBuffer<uint> EdgeStatus;
+RWStructuredBuffer<ContourRec> FaceContours;
+RWStructuredBuffer<uint> FaceContourCount;
+RWStructuredBuffer<uint> FaceStatus;
+RWStructuredBuffer<SheetVert> SheetVerts;
+RWStructuredBuffer<uint> CellSheetCount;
+RWStructuredBuffer<PolyRec> Polys;
+RWStructuredBuffer<uint> PolyValid;
+RWStructuredBuffer<MeshHashEntry> MeshHash;
+RWStructuredBuffer<uint> MeshIndices;
+RWStructuredBuffer<TriMeta> TriMetaOut;
+RWStructuredBuffer<uint> ScanA;
+RWStructuredBuffer<uint> ScanB;
+RWStructuredBuffer<PolyTestIn> PolyTests;
+RWStructuredBuffer<uint> TestTriangles;
+RWStructuredBuffer<uint> TestTriCount;
+RWStructuredBuffer<uint> TestStatus;
+RWStructuredBuffer<float> AcceptedPos;
+RWStructuredBuffer<uint> AcceptedProv;
+RWStructuredBuffer<int> AcceptedIdx;
+RWStructuredBuffer<uint> AcceptedRoot;
+RWStructuredBuffer<uint> AcceptedMeta;
+RWStructuredBuffer<uint> DrawArgs;
+
+// SRVs (read-only aliases for phase inputs).
+StructuredBuffer<uint> R_Counters;
+StructuredBuffer<uint> R_RegionFlags;
+StructuredBuffer<RootRec> R_EdgeRoots;
+StructuredBuffer<uint> R_EdgeRootCount;
+StructuredBuffer<uint> R_EdgeStatus;
+StructuredBuffer<ContourRec> R_FaceContours;
+StructuredBuffer<uint> R_FaceContourCount;
+StructuredBuffer<SheetVert> R_SheetVerts;
+StructuredBuffer<uint> R_CellSheetCount;
+StructuredBuffer<PolyRec> R_Polys;
+StructuredBuffer<uint> R_PolyValid;
+StructuredBuffer<MeshHashEntry> R_MeshHash;
+StructuredBuffer<uint> R_MeshIndices;
+StructuredBuffer<TriMeta> R_TriMetaOut;
+StructuredBuffer<uint> R_ScanA;
+StructuredBuffer<uint> R_ScanB;
+StructuredBuffer<PolyTestIn> R_PolyTests;
+StructuredBuffer<uint> R_TestTriangles;
+StructuredBuffer<uint> R_TestTriCount;
+StructuredBuffer<uint> R_TestStatus;
+
+// Uniforms (set by C# runner; not UAVs).
+int S9FieldKind;        // 0 empty, 1 local wave, 2 plane sheets
+int S9RootK;            // wave root count
+int S9ChannelCount;     // plane channels 1..5
+int S9GridN;            // always NCELL (documented)
+float S9Regularizer;    // QEF mass-term lambda
+float S9EMax;
+int S9Level;            // LOD provenance (6 for uniform fine lattice)
+int S9RequireMesh;
+int S9MixedLodMode;     // 1 = explicit unsupported mixed-LOD request
+int S9ReverseTraversal; // 1 = sample each edge from the opposite endpoint
+int S9PolyTestCount;
+int S9ScanOffset;
+int S9ScanCount;
+float4 PlaneN[5];
+float4 PlaneD[5];
+
+static const float PI = 3.14159265358979323846;
+
+float Fraction(float v) { return v - floor(v); }
+
+float EvalChannel(int c, float3 p)
+{
+    return dot(PlaneN[c].xyz, p) - PlaneD[c].x;
+}
+
+float EvalWave(float t)
+{
+    return cos(PI * (float)S9RootK * t);
+}
+
+float EvalFieldT(int c, float3 a, float3 dir, float invN, float t)
+{
+    // Traversal direction is normalized to the canonical low->high edge
+    // orientation before sampling. Reversed traversal produces the same
+    // canonical root keys and physical ordering.
+    float u = (S9ReverseTraversal != 0) ? (1.0f - t) : t;
+    if (S9FieldKind == 1) return EvalWave(u);
+    return EvalChannel(c, a + dir * (u * invN));
+}
+
+float3 EdgeStart(int axis, int ix, int iy, int iz)
+{
+    return float3((float)ix, (float)iy, (float)iz) * (1.0 / (float)NCELL);
+}
+
+float3 EdgeDir(int axis)
+{
+    return (axis == 0) ? float3(1.0, 0.0, 0.0) : ((axis == 1) ? float3(0.0, 1.0, 0.0) : float3(0.0, 0.0, 1.0));
+}
+
+int EdgeIndex(int axis, int ix, int iy, int iz)
+{
+    return (((iz * NNODE + iy) * NNODE + ix) * 3 + axis);
+}
+
+uint EdgeKey(int axis, int ix, int iy, int iz)
+{
+    return (uint)axis | ((uint)ix << 2) | ((uint)iy << 8) | ((uint)iz << 14) | ((uint)(S9Level & 7) << 20);
+}
+
+void DecodeEdge(int idx, out int axis, out int ix, out int iy, out int iz)
+{
+    axis = idx % 3;
+    int t = idx / 3;
+    ix = t % NNODE; t /= NNODE;
+    iy = t % NNODE; iz = t / NNODE;
+}
+
+int CellIndex(int ix, int iy, int iz)
+{
+    return ix + iy * NCELL + iz * NCELL * NCELL;
+}
+
+void DecodeCell(int c, out int ix, out int iy, out int iz)
+{
+    ix = c % NCELL; int t = c / NCELL;
+    iy = t % NCELL; iz = t / NCELL;
+}
+
+uint CellKey(int ix, int iy, int iz)
+{
+    return (uint)(ix & 15) | ((uint)(iy & 15) << 4) | ((uint)(iz & 15) << 8) | ((uint)(S9Level & 7) << 16);
+}
+
+int FaceIndex(int axis, int plane, int u0, int v0)
+{
+    return (((axis * NNODE + plane) * NCELL + u0) * NCELL + v0);
+}
+
+void DecodeFace(int idx, out int axis, out int plane, out int u0, out int v0)
+{
+    v0 = idx % NCELL; int t = idx / NCELL;
+    u0 = t % NCELL; t /= NCELL;
+    plane = t % NNODE; axis = t / NNODE;
+}
+
+uint FaceKey(int axis, int plane, int u0, int v0)
+{
+    return (uint)axis | ((uint)plane << 2) | ((uint)u0 << 8) | ((uint)v0 << 14) | ((uint)(S9Level & 7) << 20);
+}
+
+uint HashEdgeKey(uint k, uint seed)
+{
+    uint h = seed ^ k;
+    h = (h ^ (h >> 16)) * 0x7feb352du;
+    h = (h ^ (h >> 15)) * 0x846ca68bu;
+    return h ^ (h >> 16);
+}
+
+uint MixPair(uint a, uint b, uint seed)
+{
+    return HashEdgeKey(a ^ (HashEdgeKey(b, seed) * 0x9e3779b1u), seed);
+}
+
+uint Mul32High(uint a, uint b)
+{
+    uint a0 = a & 0xFFFFu, a1 = a >> 16;
+    uint b0 = b & 0xFFFFu, b1 = b >> 16;
+    uint p0 = a0 * b0;
+    uint p1 = a0 * b1;
+    uint p2 = a1 * b0;
+    uint p3 = a1 * b1;
+    uint mid = (p0 >> 16) + (p1 & 0xFFFFu) + (p2 & 0xFFFFu);
+    return p3 + (p1 >> 16) + (p2 >> 16) + (mid >> 16);
+}
+
+// 64-bit FNV-1a multiply mod 2^64 using two 32-bit words (prime = 0x100000001B3).
+void FnvMulPrime(inout uint lo, inout uint hi)
+{
+    uint pLo = lo * 0x1B3u;
+    uint pHi = Mul32High(lo, 0x1B3u);
+    uint newHi = pHi + hi * 0x1B3u + lo * 0x100u;
+    lo = pLo;
+    hi = newHi;
+}
+
+void FnvXorMul64(inout uint lo, inout uint hi, uint xLo, uint xHi)
+{
+    lo ^= xLo; hi ^= xHi;
+    FnvMulPrime(lo, hi);
+}
+
+float3 CellCenter(int ix, int iy, int iz)
+{
+    float h = 1.0 / (float)NCELL;
+    return (float3((float)ix, (float)iy, (float)iz) + 0.5) * h;
+}
+
+// ---------------------------------------------------------------------------
+// Clear kernels. Each binds only 1..3 UAVs.
+// ---------------------------------------------------------------------------
+[numthreads(1,1,1)]
+void S9_ClearCounters(uint3 id : SV_DispatchThreadID)
+{
+    for (int i = 0; i < 256; i++) Counters[i] = 0u;
+}
+
+[numthreads(1,1,1)]
+void S9_ClearFlags(uint3 id : SV_DispatchThreadID)
+{
+    RegionFlags[0] = 0u;
+}
+
+[numthreads(64,1,1)]
+void S9_ClearEdges(uint3 id : SV_DispatchThreadID)
+{
+    int e = (int)id.x;
+    if (e >= EDGE_COUNT) return;
+    EdgeRootCount[e] = 0u;
+    EdgeStatus[e] = 0u;
+    for (int k = 0; k < EDGE_CAP; k++)
+    {
+        int s = e * EDGE_CAP + k;
+        EdgeRoots[s].EdgeKey = 0xFFFFFFFFu;
+        EdgeRoots[s].Ordinal = 0u;
+        EdgeRoots[s].Sheet = 0u;
+        EdgeRoots[s].Flags = 0u;
+        EdgeRoots[s].T = -1.0;
+        EdgeRoots[s].Px = 0.0; EdgeRoots[s].Py = 0.0; EdgeRoots[s].Pz = 0.0;
+    }
+}
+
+[numthreads(64,1,1)]
+void S9_ClearFaces(uint3 id : SV_DispatchThreadID)
+{
+    int f = (int)id.x;
+    if (f >= FACE_COUNT) return;
+    FaceContourCount[f] = 0u;
+    FaceStatus[f] = 0u;
+}
+
+[numthreads(64,1,1)]
+void S9_ClearCells(uint3 id : SV_DispatchThreadID)
+{
+    int c = (int)id.x;
+    if (c >= CELL_COUNT) return;
+    CellSheetCount[c] = 0u;
+    for (int s = 0; s < SHEET_CAP; s++)
+    {
+        int v = c * SHEET_CAP + s;
+        SheetVerts[v].CellKey = 0u;
+        SheetVerts[v].Sheet = 0u;
+        SheetVerts[v].Component = 0u;
+        SheetVerts[v].Status = 0xFFFFFFFFu;
+        SheetVerts[v].X = 0.0; SheetVerts[v].Y = 0.0; SheetVerts[v].Z = 0.0;
+        SheetVerts[v].Residual = 0.0; SheetVerts[v].MinEig = 0.0; SheetVerts[v].MaxEig = 0.0;
+        SheetVerts[v].GeomErr = 0.0; SheetVerts[v].Pad = 0.0;
+        SheetVerts[v].RootCount = 0u; SheetVerts[v].ContourCount = 0u;
+        SheetVerts[v].Level = (uint)(S9Level & 7); SheetVerts[v].Pad2 = 0u;
+    }
+}
+
+[numthreads(64,1,1)]
+void S9_ClearPolySlots(uint3 id : SV_DispatchThreadID)
+{
+    int s = (int)id.x;
+    if (s >= POLY_CAP) return;
+    PolyValid[s] = 0u;
+    for (int i = 0; i < 8; i++) Polys[s].V[i] = -1;
+    for (int i2 = 0; i2 < 24; i2++) Polys[s].P[i2] = 0.0;
+    Polys[s].Count = 0u; Polys[s].Sheet = 0u; Polys[s].Key = 0u;
+}
+
+[numthreads(64,1,1)]
+void S9_ClearHash(uint3 id : SV_DispatchThreadID)
+{
+    int s = (int)id.x;
+    if (s >= HASH_SIZE) return;
+    MeshHash[s].U = 0xFFFFFFFFu;
+    MeshHash[s].V = 0u;
+    MeshHash[s].Count = 0u;
+    MeshHash[s].Orient = 0;
+}
+
+[numthreads(64,1,1)]
+void S9_ClearTest(uint3 id : SV_DispatchThreadID)
+{
+    int c = (int)id.x;
+    if (c >= TEST_CAP) return;
+    TestTriCount[c] = 0u;
+    TestStatus[c] = 0u;
+    for (int i = 0; i < TEST_MAX_TRI * 3; i++) TestTriangles[c * TEST_MAX_TRI * 3 + i] = 0u;
+}
+
+// ---------------------------------------------------------------------------
+// Root detection: deterministic sampling + bisection per sheet channel.
+// Capacity 8 roots per canonical edge, explicit overflow/duplicate/node/
+// undersampled flags, no silent truncation.
+// ---------------------------------------------------------------------------
+int CountCrossings(int ch, float3 a, float3 dir, float invN, int intervals)
+{
+    int crossings = 0;
+    float prev = EvalFieldT(ch, a, dir, invN, 0.0);
+    for (int j = 1; j <= intervals; j++)
+    {
+        float t = (float)j / (float)intervals;
+        float cur = EvalFieldT(ch, a, dir, invN, t);
+        if (cur == 0.0f) { crossings++; prev = cur; continue; }
+        if (prev != 0.0f && ((prev < 0.0f) != (cur < 0.0f))) crossings++;
+        prev = cur;
+    }
+    return crossings;
+}
+
+[numthreads(64,1,1)]
+void S9_RootDetect(uint3 id : SV_DispatchThreadID)
+{
+    int e = (int)id.x;
+    if (e >= EDGE_COUNT) return;
+    InterlockedAdd(Counters[C_EDGES_TOTAL], 1u);
+    int axis, ix, iy, iz;
+    DecodeEdge(e, axis, ix, iy, iz);
+    bool valid = (axis == 0) ? (ix < NCELL) : ((axis == 1) ? (iy < NCELL) : (iz < NCELL));
+    if (!valid) return;
+    InterlockedAdd(Counters[C_EDGES_VALID], 1u);
+    if (S9MixedLodMode != 0)
+    {
+        InterlockedOr(RegionFlags[0], RF_MIXED_LOD_UNSUPPORTED);
+        EdgeStatus[e] = 0x20u;
+        return;
+    }
+    uint ek = EdgeKey(axis, ix, iy, iz);
+    float3 a = EdgeStart(axis, ix, iy, iz);
+    float3 dir = EdgeDir(axis);
+    float invN = 1.0f / (float)NCELL;
+
+    int channels = (S9FieldKind == 1) ? 1 : S9ChannelCount;
+    if (S9FieldKind == 0) channels = 0;
+
+    // Sampling-band consistency check: two different station counts must see the
+    // same number of sign changes. A mismatch indicates unresolved oscillation.
+    bool under = false;
+    for (int c0 = 0; c0 < channels; c0++)
+    {
+        int n1 = CountCrossings(c0, a, dir, invN, S9_STATIONS);
+        int n2 = CountCrossings(c0, a, dir, invN, S9_STATIONS - 1);
+        if (n1 != n2) under = true;
+    }
+
+    int found = 0;
+    bool overflow = false;
+    bool nodeZero = false;
+    bool dup = false;
+    float candT[EDGE_CAP];
+    int candSheet[EDGE_CAP];
+    for (int i = 0; i < EDGE_CAP; i++) { candT[i] = 0.0; candSheet[i] = 0; }
+
+    for (int ch = 0; ch < channels; ch++)
+    {
+        int sheetId = (S9FieldKind == 1) ? 0 : ch;
+        float f0 = EvalFieldT(ch, a, dir, invN, 0.0);
+        float f1 = EvalFieldT(ch, a, dir, invN, 1.0);
+        if (abs(f0) < 1e-6f || abs(f1) < 1e-6f)
+        {
+            nodeZero = true;
+            continue;
+        }
+        float prevT = 0.0;
+        float prevF = f0;
+        for (int j = 1; j <= S9_STATIONS; j++)
+        {
+            float t = (float)j / (float)S9_STATIONS;
+            float f = EvalFieldT(ch, a, dir, invN, t);
+            bool isRoot = false;
+            float rt = 0.0;
+            if (f == 0.0f)
+            {
+                isRoot = true; rt = t;
+            }
+            else if ((prevF < 0.0f) != (f < 0.0f))
+            {
+                float lo = prevT, hi = t, flo = prevF;
+                for (int it = 0; it < 28; it++)
+                {
+                    float mid = 0.5f * (lo + hi);
+                    float fm = EvalFieldT(ch, a, dir, invN, mid);
+                    if (fm == 0.0f) { lo = mid; hi = mid; break; }
+                    if ((flo < 0.0f) == (fm < 0.0f)) { lo = mid; flo = fm; }
+                    else hi = mid;
+                }
+                rt = 0.5f * (lo + hi);
+                isRoot = true;
+            }
+            if (isRoot)
+            {
+                float canonT = (S9ReverseTraversal != 0) ? (1.0f - rt) : rt;
+                // Dedup roots at interval join or exact sample zeros.
+                bool duplicateLocal = false;
+                for (int q = 0; q < found; q++)
+                    if (candSheet[q] == sheetId && abs(candT[q] - canonT) < 2e-5f) duplicateLocal = true;
+                if (!duplicateLocal)
+                {
+                    if (found < EDGE_CAP)
+                    {
+                        candT[found] = canonT;
+                        candSheet[found] = sheetId;
+                        found++;
+                    }
+                    else
+                    {
+                        overflow = true;
+                    }
+                }
+            }
+            prevT = t; prevF = f;
+        }
+    }
+
+    // Deterministic insertion sort by (t, sheet).
+    for (int i2 = 1; i2 < found; i2++)
+    {
+        float kt = candT[i2]; int ks = candSheet[i2];
+        int j2 = i2 - 1;
+        while (j2 >= 0 && (candT[j2] > kt || (candT[j2] == kt && candSheet[j2] > ks)))
+        {
+            candT[j2 + 1] = candT[j2]; candSheet[j2 + 1] = candSheet[j2];
+            j2--;
+        }
+        candT[j2 + 1] = kt; candSheet[j2 + 1] = ks;
+    }
+    for (int i3 = 1; i3 < found; i3++)
+        if (candSheet[i3] == candSheet[i3 - 1] && abs(candT[i3] - candT[i3 - 1]) < 1e-5f) dup = true;
+
+    uint st = 0u;
+    if (overflow) { st |= 1u; InterlockedAdd(Counters[C_EDGES_ROOTCAP], 1u); InterlockedOr(RegionFlags[0], RF_ROOT_OVERFLOW); }
+    if (nodeZero) { st |= 2u; InterlockedAdd(Counters[C_ROOT_NODE], 1u); InterlockedOr(RegionFlags[0], RF_ROOT_NODE); }
+    if (dup) { st |= 4u; InterlockedAdd(Counters[C_ROOT_DUP], 1u); InterlockedOr(RegionFlags[0], RF_ROOT_DUP); }
+    if (under) { st |= 8u; InterlockedAdd(Counters[C_ROOT_UNDER], 1u); InterlockedOr(RegionFlags[0], RF_ROOT_UNDER); }
+    EdgeStatus[e] = st;
+    EdgeRootCount[e] = (uint)found;
+    for (int k = 0; k < found; k++)
+    {
+        int slot = e * EDGE_CAP + k;
+        EdgeRoots[slot].EdgeKey = ek;
+        EdgeRoots[slot].Ordinal = (uint)k;
+        EdgeRoots[slot].Sheet = (uint)candSheet[k];
+        EdgeRoots[slot].Flags = 0u;
+        EdgeRoots[slot].T = candT[k];
+        float3 p = a + dir * (candT[k] * invN);
+        EdgeRoots[slot].Px = p.x; EdgeRoots[slot].Py = p.y; EdgeRoots[slot].Pz = p.z;
+    }
+    if (found > 0) InterlockedAdd(Counters[C_EDGES_WITH_ROOTS], 1u);
+    if (found > 1) InterlockedAdd(Counters[C_EDGES_MULTI], 1u);
+    InterlockedAdd(Counters[C_ROOT_HIST + min(found, EDGE_CAP)], 1u);
+    if (overflow) InterlockedAdd(Counters[C_ROOT_HIST + EDGE_CAP], 1u);
+}
+
+// GPU root ordering pass: canonical ascending root parameter, stable edge key
+// and ordinal identity. Also checks duplicate/missing ordering defects.
+[numthreads(64,1,1)]
+void S9_RootOrder(uint3 id : SV_DispatchThreadID)
+{
+    int e = (int)id.x;
+    if (e >= EDGE_COUNT) return;
+    int n = (int)R_EdgeRootCount[e];
+    if (n <= 0) return;
+    bool needsSort = false;
+    for (int i = 1; i < n; i++)
+    {
+        RootRec a = EdgeRoots[e * EDGE_CAP + i - 1];
+        RootRec b = EdgeRoots[e * EDGE_CAP + i];
+        if (a.T > b.T || (a.T == b.T && a.Sheet > b.Sheet)) needsSort = true;
+    }
+    if (needsSort)
+    {
+        for (int i2 = 1; i2 < n; i2++)
+        {
+            RootRec key = EdgeRoots[e * EDGE_CAP + i2];
+            int j = i2 - 1;
+            while (j >= 0)
+            {
+                RootRec prev = EdgeRoots[e * EDGE_CAP + j];
+                if (prev.T < key.T || (prev.T == key.T && prev.Sheet <= key.Sheet)) break;
+                EdgeRoots[e * EDGE_CAP + j + 1] = prev;
+                j--;
+            }
+            EdgeRoots[e * EDGE_CAP + j + 1] = key;
+        }
+        InterlockedAdd(Counters[C_EDGES_ORDER_FIXED], 1u);
+        EdgeStatus[e] |= 16u;
+    }
+    bool dup = false;
+    for (int k = 1; k < n; k++)
+    {
+        RootRec a2 = EdgeRoots[e * EDGE_CAP + k - 1];
+        RootRec b2 = EdgeRoots[e * EDGE_CAP + k];
+        if (a2.Sheet == b2.Sheet && abs(a2.T - b2.T) < 1e-5f) dup = true;
+        if (a2.EdgeKey != b2.EdgeKey || a2.T > b2.T) EdgeStatus[e] |= 32u;
+    }
+    if (dup)
+    {
+        EdgeStatus[e] |= 4u;
+        InterlockedAdd(Counters[C_ROOT_DUP], 1u);
+        InterlockedOr(RegionFlags[0], RF_ROOT_DUP);
+    }
+    // Canonical ordinal and identity rewrite.
+    for (int k2 = 0; k2 < n; k2++)
+    {
+        int slot = e * EDGE_CAP + k2;
+        EdgeRoots[slot].Ordinal = (uint)k2;
+        float3 p = float3(EdgeRoots[slot].Px, EdgeRoots[slot].Py, EdgeRoots[slot].Pz);
+        EdgeRoots[slot].Flags = EdgeStatus[e];
+        // Ensure non-finite positions are explicitly flagged.
+        if (!(p.x == p.x) || !(p.y == p.y) || !(p.z == p.z))
+        {
+            EdgeStatus[e] |= 64u;
+            InterlockedOr(RegionFlags[0], RF_ROOT_UNDER);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-contour canonical faces: group boundary roots by sheet, preserve
+// ordered perimeter boundary sequences, capacity 4 contours per face.
+// ---------------------------------------------------------------------------
+void FaceCorner(int axis, int plane, int u, int v, out int3 node)
+{
+    int c[3];
+    c[axis] = plane;
+    c[(axis + 1) % 3] = u;
+    c[(axis + 2) % 3] = v;
+    node = int3(c[0], c[1], c[2]);
+}
+
+int MakeFaceEdge(int a0, int a1, int b0, int b1, out int dirSign, out int edgeAxis)
+{
+    dirSign = 1; edgeAxis = 0;
+    int n0[3]; int n1[3];
+    n0[0] = a0; n1[0] = a1; n0[1] = b0; n1[1] = b1; n0[2] = 0; n1[2] = 0;
+    // Caller passes full 3D nodes through the wrapper below.
+    return 0;
+}
+
+int EdgeFromNodes(int3 p0, int3 p1, out int dirSign, out int edgeAxis)
+{
+    int axis = 0;
+    if (p0.x != p1.x) axis = 0; else if (p0.y != p1.y) axis = 1; else axis = 2;
+    edgeAxis = axis;
+    int3 lo = p0; int3 hi = p1;
+    dirSign = (p0[axis] < p1[axis]) ? 1 : -1;
+    if (p0[axis] > p1[axis]) { lo = p1; hi = p0; }
+    return EdgeIndex(axis, lo.x, lo.y, lo.z);
+}
+
+[numthreads(64,1,1)]
+void S9_FaceContours(uint3 id : SV_DispatchThreadID)
+{
+    int f = (int)id.x;
+    if (f >= FACE_COUNT) return;
+    InterlockedAdd(Counters[C_FACES_TOTAL], 1u);
+    int axis, plane, u0, v0;
+    DecodeFace(f, axis, plane, u0, v0);
+    uint fk = FaceKey(axis, plane, u0, v0);
+    int ua = (axis + 1) % 3;
+    int va = (axis + 2) % 3;
+    int3 corners[4];
+    int cc[4][3];
+    // Cyclic corner list in (u,v): (u0,v0),(u0+1,v0),(u0+1,v0+1),(u0,v0+1)
+    int cu[4] = { u0, u0 + 1, u0 + 1, u0 };
+    int cv[4] = { v0, v0, v0 + 1, v0 + 1 };
+    for (int i = 0; i < 4; i++)
+    {
+        int nn[3]; nn[axis] = plane; nn[ua] = cu[i]; nn[va] = cv[i];
+        cc[i][0] = nn[0]; cc[i][1] = nn[1]; cc[i][2] = nn[2];
+    }
+    int edgeIdx[4]; int edgeDir[4];
+    for (int e = 0; e < 4; e++)
+    {
+        int3 p0 = int3(cc[e][0], cc[e][1], cc[e][2]);
+        int3 p1 = int3(cc[(e + 1) % 4][0], cc[(e + 1) % 4][1], cc[(e + 1) % 4][2]);
+        int ea;
+        edgeIdx[e] = EdgeFromNodes(p0, p1, edgeDir[e], ea);
+    }
+    int channels = (S9FieldKind == 1) ? 1 : S9ChannelCount;
+    if (S9FieldKind == 0) channels = 0;
+    if (channels > 5) channels = 5;
+
+    int faceContours = 0;
+    bool overflow = false;
+    bool ambig = false;
+    for (int s = 0; s < channels; s++)
+    {
+        // Gather this sheet's boundary roots with perimeter coordinates.
+        float bs[MAX_CROOTS];
+        uint blo[MAX_CROOTS];
+        uint bhi[MAX_CROOTS];
+        int bn = 0;
+        bool overRoots = false;
+        for (int e2 = 0; e2 < 4; e2++)
+        {
+            int ei = edgeIdx[e2];
+            if (ei < 0 || ei >= EDGE_COUNT) continue;
+            int rc = (int)R_EdgeRootCount[ei];
+            for (int k = 0; k < rc; k++)
+            {
+                RootRec rr = R_EdgeRoots[ei * EDGE_CAP + k];
+                if ((int)rr.Sheet != s) continue;
+                float sCoord = (float)e2 + ((edgeDir[e2] > 0) ? rr.T : (1.0f - rr.T));
+                if (bn < MAX_CROOTS)
+                {
+                    bs[bn] = sCoord; blo[bn] = rr.EdgeKey; bhi[bn] = rr.Ordinal;
+                    bn++;
+                }
+                else overRoots = true;
+            }
+        }
+        if (bn == 0) continue;
+        // Insertion sort by perimeter coordinate (cyclic order).
+        for (int i2 = 1; i2 < bn; i2++)
+        {
+            float ks = bs[i2]; uint klo = blo[i2]; uint khi = bhi[i2];
+            int j2 = i2 - 1;
+            while (j2 >= 0 && (bs[j2] > ks || (bs[j2] == ks && (blo[j2] > klo || (blo[j2] == klo && bhi[j2] > khi)))))
+            {
+                bs[j2 + 1] = bs[j2]; blo[j2 + 1] = blo[j2]; bhi[j2 + 1] = bhi[j2];
+                j2--;
+            }
+            bs[j2 + 1] = ks; blo[j2 + 1] = klo; bhi[j2 + 1] = khi;
+        }
+        if (overRoots) { ambig = true; }
+        if ((bn & 1) != 0) ambig = true;
+        // Duplicate root keys in one contour.
+        for (int i3 = 1; i3 < bn; i3++)
+            if (blo[i3] == blo[i3 - 1] && bhi[i3] == bhi[i3 - 1]) ambig = true;
+        if (faceContours >= CONTOUR_CAP)
+        {
+            overflow = true;
+            continue;
+        }
+        // Deterministic two-word contour key from face key, sheet, and roots in
+        // canonical ascending (edgeKey, ordinal) order (Stage 8 reference rule).
+        uint slo[MAX_CROOTS]; uint shi[MAX_CROOTS];
+        for (int q = 0; q < bn; q++) { slo[q] = blo[q]; shi[q] = bhi[q]; }
+        for (int a = 1; a < bn; a++)
+        {
+            uint l = slo[a]; uint h = shi[a]; int j3 = a - 1;
+            while (j3 >= 0 && (slo[j3] > l || (slo[j3] == l && shi[j3] > h)))
+            { slo[j3 + 1] = slo[j3]; shi[j3 + 1] = shi[j3]; j3--; }
+            slo[j3 + 1] = l; shi[j3 + 1] = h;
+        }
+        // 64-bit FNV-1a contour identity exactly matching the Stage 8 reference:
+        // offset basis xor face key, xor (sheet+1), then each canonical
+        // (edgeKey<<8 | ordinal) root key, each step multiplied by the 64-bit prime.
+        uint hLo = 0x739D0383u, hHi = 0x14650FB0u;
+        FnvXorMul64(hLo, hHi, fk, 0u);
+        FnvXorMul64(hLo, hHi, (uint)s + 1u, 0u);
+        for (int q2 = 0; q2 < bn; q2++)
+        {
+            uint rkLo = (slo[q2] << 8) | (shi[q2] & 0xFFu);
+            uint rkHi = slo[q2] >> 24;
+            FnvXorMul64(hLo, hHi, rkLo, rkHi);
+        }
+        int ci = faceContours;
+        int slot = f * CONTOUR_CAP + ci;
+        FaceContours[slot].FaceKey = fk;
+        FaceContours[slot].Sheet = (uint)s;
+        FaceContours[slot].RootCount = (uint)bn;
+        FaceContours[slot].Valid = 1u;
+        FaceContours[slot].KeyLo = hLo;
+        FaceContours[slot].KeyHi = hHi;
+        FaceContours[slot].Pad0 = 0u; FaceContours[slot].Pad1 = 0u;
+        for (int k2 = 0; k2 < MAX_CROOTS; k2++)
+        {
+            FaceContours[slot].RootLo[k2] = (k2 < bn) ? blo[k2] : 0xFFFFFFFFu;
+            FaceContours[slot].RootHi[k2] = (k2 < bn) ? bhi[k2] : 0xFFFFFFFFu;
+        }
+        faceContours++;
+        InterlockedAdd(Counters[C_CONTOURS_TOTAL], 1u);
+    }
+    FaceContourCount[f] = (uint)faceContours;
+    uint st = 0u;
+    if (overflow) { st |= 1u; InterlockedAdd(Counters[C_FACES_OVERFLOW], 1u); InterlockedOr(RegionFlags[0], RF_FACE_OVERFLOW); }
+    if (ambig) { st |= 2u; InterlockedAdd(Counters[C_FACES_AMBIG], 1u); InterlockedOr(RegionFlags[0], RF_FACE_AMBIG); }
+    FaceStatus[f] = st;
+    if (faceContours > 0) InterlockedAdd(Counters[C_FACES_WITH_CONTOURS], 1u);
+    InterlockedAdd(Counters[C_CONTOUR_HIST + min(faceContours, CONTOUR_CAP)], 1u);
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic per-sheet QEF (Jacobi 3x3 eigensolver, mass-point
+// regularizer). Each sheet in a cell owns its own system and vertex.
+// ---------------------------------------------------------------------------
+void RotateEig01(inout float a00, inout float a01, inout float a02, inout float a11, inout float a12, inout float a22, inout float3 e0, inout float3 e1)
+{
+    if (abs(a01) < 1e-14) return;
+    float app = a00, aqq = a11, apq = a01;
+    float tau = (aqq - app) / (2.0 * apq);
+    float sgn = (tau >= 0.0) ? 1.0 : -1.0;
+    float t = sgn / (abs(tau) + sqrt(1.0 + tau * tau));
+    float c = rsqrt(1.0 + t * t);
+    float ss = t * c;
+    float tau2 = ss / (1.0 + c);
+    float h = t * apq;
+    a00 = app - h; a11 = aqq + h; a01 = 0.0;
+    float akp = a02, akq = a12;
+    a02 = akp - ss * (akq + tau2 * akp);
+    a12 = akq + ss * (akp - tau2 * akq);
+    float3 ep = e0, eq = e1;
+    e0 = c * ep - ss * eq;
+    e1 = ss * ep + c * eq;
+}
+
+void RotateEig02(inout float a00, inout float a01, inout float a02, inout float a11, inout float a12, inout float a22, inout float3 e0, inout float3 e2)
+{
+    if (abs(a02) < 1e-14) return;
+    float app = a00, aqq = a22, apq = a02;
+    float tau = (aqq - app) / (2.0 * apq);
+    float sgn = (tau >= 0.0) ? 1.0 : -1.0;
+    float t = sgn / (abs(tau) + sqrt(1.0 + tau * tau));
+    float c = rsqrt(1.0 + t * t);
+    float ss = t * c;
+    float tau2 = ss / (1.0 + c);
+    float h = t * apq;
+    a00 = app - h; a22 = aqq + h; a02 = 0.0;
+    float akp = a01, akq = a12;
+    a01 = akp - ss * (akq + tau2 * akp);
+    a12 = akq + ss * (akp - tau2 * akq);
+    float3 ep = e0, eq = e2;
+    e0 = c * ep - ss * eq;
+    e2 = ss * ep + c * eq;
+}
+
+void RotateEig12(inout float a00, inout float a01, inout float a02, inout float a11, inout float a12, inout float a22, inout float3 e1, inout float3 e2)
+{
+    if (abs(a12) < 1e-14) return;
+    float app = a11, aqq = a22, apq = a12;
+    float tau = (aqq - app) / (2.0 * apq);
+    float sgn = (tau >= 0.0) ? 1.0 : -1.0;
+    float t = sgn / (abs(tau) + sqrt(1.0 + tau * tau));
+    float c = rsqrt(1.0 + t * t);
+    float ss = t * c;
+    float tau2 = ss / (1.0 + c);
+    float h = t * apq;
+    a11 = app - h; a22 = aqq + h; a12 = 0.0;
+    float akp = a01, akq = a02;
+    a01 = akp - ss * (akq + tau2 * akp);
+    a02 = akq + ss * (akp - tau2 * akq);
+    float3 ep = e1, eq = e2;
+    e1 = c * ep - ss * eq;
+    e2 = ss * ep + c * eq;
+}
+
+float3 CanonSign(float3 v)
+{
+    float ax = abs(v.x), ay = abs(v.y), az = abs(v.z);
+    float chosen = v.x;
+    if (ay > ax && ay >= az) chosen = v.y;
+    else if (az > ax && az > ay) chosen = v.z;
+    return (chosen < 0.0) ? -v : v;
+}
+
+void JacobiEigen3(float a00, float a01, float a02, float a11, float a12, float a22,
+                  out float3 evals, out float3 q0, out float3 q1, out float3 q2)
+{
+    q0 = float3(1.0, 0.0, 0.0);
+    q1 = float3(0.0, 1.0, 0.0);
+    q2 = float3(0.0, 0.0, 1.0);
+    for (int iter_u1 = 0; iter_u1 < 24; iter_u1++)
+    {
+        float m01 = abs(a01), m02 = abs(a02), m12 = abs(a12);
+        if (m01 >= m02 && m01 >= m12)
+        {
+            if (m01 >= 1e-12) RotateEig01(a00, a01, a02, a11, a12, a22, q0, q1);
+        }
+        else if (m02 >= m12)
+        {
+            if (m02 >= 1e-12) RotateEig02(a00, a01, a02, a11, a12, a22, q0, q2);
+        }
+        else
+        {
+            if (m12 >= 1e-12) RotateEig12(a00, a01, a02, a11, a12, a22, q1, q2);
+        }
+    }
+    float l0 = a00, l1 = a11, l2 = a22;
+    if (l1 > l0) { float t = l0; l0 = l1; l1 = t; float3 tv = q0; q0 = q1; q1 = tv; }
+    if (l2 > l1) { float t = l1; l1 = l2; l2 = t; float3 tv = q1; q1 = q2; q2 = tv; }
+    if (l1 > l0) { float t = l0; l0 = l1; l1 = t; float3 tv = q0; q0 = q1; q1 = tv; }
+    q0 = CanonSign(q0); q1 = CanonSign(q1); q2 = CanonSign(q2);
+    evals = float3(l0, l1, l2);
+}
+
+int EdgeForCell(int ix, int iy, int iz, int e, out int axis, out int nix, out int niy, out int niz)
+{
+    axis = e / 4;
+    int k = e % 4;
+    int b1 = k & 1;
+    int b2 = (k >> 1) & 1;
+    nix = ix; niy = iy; niz = iz;
+    if (axis == 0) { niy += b1; niz += b2; }
+    else if (axis == 1) { nix += b1; niz += b2; }
+    else { nix += b1; niy += b2; }
+    return EdgeIndex(axis, nix, niy, niz);
+}
+
+[numthreads(64,1,1)]
+void S9_CellQEF(uint3 id : SV_DispatchThreadID)
+{
+    int cell = (int)id.x;
+    if (cell >= CELL_COUNT) return;
+    InterlockedAdd(Counters[C_CELLS_TOTAL], 1u);
+    int ix, iy, iz;
+    DecodeCell(cell, ix, iy, iz);
+    float h = 1.0 / (float)NCELL;
+    float3 cmin = float3((float)ix, (float)iy, (float)iz) * h;
+    float3 cmax = cmin + float3(h, h, h);
+    float3 ccen = cmin + float3(h, h, h) * 0.5;
+    float3 cen = CellCenter(ix, iy, iz);
+    uint ck = CellKey(ix, iy, iz);
+
+    int presentMask = 0;
+    int sheetOverflow = false;
+    // Count sheet presence on the 12 cell edges.
+    for (int e = 0; e < 12; e++)
+    {
+        int ax, nx, ny, nz;
+        int ei = EdgeForCell(ix, iy, iz, e, ax, nx, ny, nz);
+        int rc = (int)R_EdgeRootCount[ei];
+        for (int k = 0; k < rc; k++)
+        {
+            uint sh = R_EdgeRoots[ei * EDGE_CAP + k].Sheet;
+            if (sh >= 4u) sheetOverflow = true;
+            else presentMask |= (1 << (int)sh);
+        }
+    }
+    if (sheetOverflow)
+    {
+        InterlockedAdd(Counters[C_CELLS_OVERFLOW], 1u);
+        InterlockedOr(RegionFlags[0], RF_CELL_OVERFLOW);
+    }
+    if (presentMask != 0) InterlockedAdd(Counters[C_CELLS_WITH_SHEETS], 1u);
+    int nSheets = 0;
+    for (int s = 0; s < SHEET_CAP; s++) if ((presentMask & (1 << s)) != 0) nSheets++;
+    if (nSheets > 1) InterlockedAdd(Counters[C_CELLS_MULTI], 1u);
+    CellSheetCount[cell] = (uint)nSheets;
+
+    for (int s2 = 0; s2 < SHEET_CAP; s2++)
+    {
+        int vslot = cell * SHEET_CAP + s2;
+        SheetVerts[vslot].CellKey = ck;
+        SheetVerts[vslot].Sheet = (uint)s2;
+        SheetVerts[vslot].Component = (uint)(s2 + 1);
+        SheetVerts[vslot].Level = (uint)(S9Level & 7);
+        if ((presentMask & (1 << s2)) == 0)
+        {
+            SheetVerts[vslot].Status = 0xFFFFFFFFu;
+            continue;
+        }
+        float3 n = PlaneN[s2].xyz;
+        float nl = length(n);
+        if (!(nl > 0.5f) || !(n.x == n.x) || !(n.y == n.y) || !(n.z == n.z))
+        {
+            SheetVerts[vslot].Status = 4u;
+            InterlockedAdd(Counters[C_SHEET_VERTS_REJECT], 1u);
+            InterlockedAdd(Counters[C_QEF_GRAD_REJECT], 1u);
+            InterlockedOr(RegionFlags[0], RF_QEF_REJECT);
+            continue;
+        }
+        n = n / nl;
+        float a00 = S9Regularizer, a01 = 0.0, a02 = 0.0, a11 = S9Regularizer, a12 = 0.0, a22 = S9Regularizer;
+        float3 cvec = float3(0.0, 0.0, 0.0);
+        int mroots = 0;
+        int rootList[32]; // edge slot index list
+        int nlist = 0;
+        for (int e2 = 0; e2 < 12; e2++)
+        {
+            int ax2, nx2, ny2, nz2;
+            int ei2 = EdgeForCell(ix, iy, iz, e2, ax2, nx2, ny2, nz2);
+            int rc2 = (int)R_EdgeRootCount[ei2];
+            for (int k2 = 0; k2 < rc2; k2++)
+            {
+                int rslot = ei2 * EDGE_CAP + k2;
+                RootRec rr = R_EdgeRoots[rslot];
+                if ((int)rr.Sheet != s2) continue;
+                float3 p = float3(rr.Px, rr.Py, rr.Pz);
+                float3 d = p - cen;
+                a00 += n.x * n.x; a01 += n.x * n.y; a02 += n.x * n.z;
+                a11 += n.y * n.y; a12 += n.y * n.z; a22 += n.z * n.z;
+                cvec += n * dot(n, d);
+                if (nlist < 32) rootList[nlist++] = rslot;
+                mroots++;
+            }
+        }
+        if (mroots <= 0)
+        {
+            SheetVerts[vslot].Status = 4u;
+            InterlockedAdd(Counters[C_SHEET_VERTS_REJECT], 1u);
+            InterlockedAdd(Counters[C_QEF_GRAD_REJECT], 1u);
+            InterlockedOr(RegionFlags[0], RF_QEF_REJECT);
+            continue;
+        }
+        float3 evals, q0, q1, q2;
+        JacobiEigen3(a00, a01, a02, a11, a12, a22, evals, q0, q1, q2);
+        float maxCond = 1e8;
+        bool ill = !(evals.z > 0.0f) || !(evals.x > 0.0f) || (evals.x / max(evals.z, 1e-20f) > maxCond);
+        float3 y = float3(0.0, 0.0, 0.0);
+        if (!ill)
+        {
+            y = q0 * (dot(q0, cvec) / evals.x) + q1 * (dot(q1, cvec) / evals.y) + q2 * (dot(q2, cvec) / evals.z);
+        }
+        float3 x = cen + y;
+        bool finite = (x.x == x.x) && (x.y == x.y) && (x.z == x.z) &&
+                      abs(x.x) < 1e12f && abs(x.y) < 1e12f && abs(x.z) < 1e12f;
+        if (!finite)
+        {
+            SheetVerts[vslot].Status = 5u;
+            InterlockedAdd(Counters[C_SHEET_VERTS_REJECT], 1u);
+            InterlockedAdd(Counters[C_QEF_ILL_REJECT], 1u);
+            InterlockedOr(RegionFlags[0], RF_QEF_REJECT);
+            continue;
+        }
+        // Residual over this sheet's Hermite constraints.
+        float sumE = 0.0, rmax = 0.0;
+        for (int r = 0; r < nlist; r++)
+        {
+            RootRec rr2 = R_EdgeRoots[rootList[r]];
+            float3 p2 = float3(rr2.Px, rr2.Py, rr2.Pz);
+            float d2 = dot(n, x - p2);
+            sumE += d2 * d2;
+            rmax = max(rmax, abs(d2));
+        }
+        float rrms = sqrt(sumE / (float)mroots);
+        float geodist = abs(dot(n, x) - PlaneD[s2].x / max(nl, 1e-20f));
+        float em = S9EMax;
+        bool envOk = (x.x >= cmin.x - em) && (x.y >= cmin.y - em) && (x.z >= cmin.z - em) &&
+                     (x.x <= cmax.x + em) && (x.y <= cmax.y + em) && (x.z <= cmax.z + em);
+        uint vst = 0u;
+        if (ill)
+        {
+            vst = 2u;
+            InterlockedAdd(Counters[C_SHEET_VERTS_REJECT], 1u);
+            InterlockedAdd(Counters[C_QEF_ILL_REJECT], 1u);
+            InterlockedOr(RegionFlags[0], RF_QEF_REJECT);
+        }
+        else if (rrms > em || rmax > em || geodist > em || !(rrms == rrms) || !(geodist == geodist))
+        {
+            vst = 1u;
+            InterlockedAdd(Counters[C_SHEET_VERTS_REJECT], 1u);
+            InterlockedAdd(Counters[C_QEF_RES_REJECT], 1u);
+            InterlockedOr(RegionFlags[0], RF_QEF_REJECT);
+        }
+        else if (!envOk)
+        {
+            vst = 3u;
+            InterlockedAdd(Counters[C_SHEET_VERTS_REJECT], 1u);
+            InterlockedAdd(Counters[C_QEF_ENV_REJECT], 1u);
+            InterlockedOr(RegionFlags[0], RF_QEF_REJECT);
+        }
+        else
+        {
+            vst = 0u;
+            InterlockedAdd(Counters[C_SHEET_VERTS_VALID], 1u);
+        }
+        int contourCount = 0;
+        // Count incident styled faces of this cell that carry a contour for this sheet.
+        for (int faxis = 0; faxis < 3; faxis++)
+        {
+            for (int side = 0; side < 2; side++)
+            {
+                int plane = (faxis == 0) ? ix : ((faxis == 1) ? iy : iz);
+                plane += side;
+                int ua = (faxis + 1) % 3;
+                int va = (faxis + 2) % 3;
+                int uu = (ua == 0) ? ix : ((ua == 1) ? iy : iz);
+                int vv = (va == 0) ? ix : ((va == 1) ? iy : iz);
+                int fidx = FaceIndex(faxis, plane, uu, vv);
+                int fc = (int)R_FaceContourCount[fidx];
+                for (int ci = 0; ci < fc; ci++)
+                {
+                    if ((int)R_FaceContours[fidx * CONTOUR_CAP + ci].Sheet == s2) contourCount++;
+                }
+            }
+        }
+        SheetVerts[vslot].Status = vst;
+        SheetVerts[vslot].X = x.x; SheetVerts[vslot].Y = x.y; SheetVerts[vslot].Z = x.z;
+        SheetVerts[vslot].Residual = rrms;
+        SheetVerts[vslot].MinEig = evals.z;
+        SheetVerts[vslot].MaxEig = evals.x;
+        SheetVerts[vslot].GeomErr = geodist;
+        SheetVerts[vslot].RootCount = (uint)mroots;
+        SheetVerts[vslot].ContourCount = (uint)contourCount;
+        SheetVerts[vslot].Pad = rmax; SheetVerts[vslot].Pad2 = 0u;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Production polygon construction: one quad per interior canonical edge root
+// connecting the four incident cell/sheet QEF vertices. No fan fallback.
+// ---------------------------------------------------------------------------
+int CellAroundEdge(int axis, int ix, int iy, int iz, int ring)
+{
+    // ring 0..3 in (u,v) = ((axis+1)%3, (axis+2)%3) order.
+    int ua = (axis + 1) % 3;
+    int va = (axis + 2) % 3;
+    int base[3]; base[0] = ix; base[1] = iy; base[2] = iz;
+    int lu = (ring == 0 || ring == 3) ? base[ua] - 1 : base[ua];
+    int lv = (ring == 0 || ring == 1) ? base[va] - 1 : base[va];
+    int co[3]; co[0] = ix; co[1] = iy; co[2] = iz;
+    co[ua] = lu; co[va] = lv;
+    return CellIndex(co[0], co[1], co[2]);
+}
+
+[numthreads(64,1,1)]
+void S9_Polygons(uint3 id : SV_DispatchThreadID)
+{
+    int e = (int)id.x;
+    if (e >= EDGE_COUNT) return;
+    int axis, ix, iy, iz;
+    DecodeEdge(e, axis, ix, iy, iz);
+    int ua = (axis + 1) % 3;
+    int va = (axis + 2) % 3;
+    int coords[3]; coords[0] = ix; coords[1] = iy; coords[2] = iz;
+    int n = (int)R_EdgeRootCount[e];
+    if (n <= 0) return;
+    bool interior = (coords[ua] >= 1 && coords[ua] <= NCELL - 1 && coords[va] >= 1 && coords[va] <= NCELL - 1);
+    if (!interior)
+    {
+        for (int k0 = 0; k0 < n; k0++)
+            if (R_EdgeRoots[e * EDGE_CAP + k0].Sheet < 4u)
+                InterlockedAdd(Counters[C_POLY_BOUNDARY_SKIP], 1u);
+        return;
+    }
+    uint ek = EdgeKey(axis, ix, iy, iz);
+    for (int k = 0; k < n; k++)
+    {
+        RootRec rr = R_EdgeRoots[e * EDGE_CAP + k];
+        int s = (int)rr.Sheet;
+        if (s < 0 || s >= SHEET_CAP || S9FieldKind != 2) continue;
+        int slot = e * EDGE_CAP + k;
+        if (slot >= POLY_CAP) { InterlockedOr(RegionFlags[0], RF_POLY_OVERFLOW); continue; }
+        int vid0 = 0, vid1 = 0, vid2 = 0, vid3 = 0;
+        float3 q0 = float3(0,0,0), q1 = float3(0,0,0), q2 = float3(0,0,0), q3 = float3(0,0,0);
+        int c0 = CellAroundEdge(axis, ix, iy, iz, 0);
+        int c1 = CellAroundEdge(axis, ix, iy, iz, 1);
+        int c2 = CellAroundEdge(axis, ix, iy, iz, 2);
+        int c3 = CellAroundEdge(axis, ix, iy, iz, 3);
+        vid0 = c0 * SHEET_CAP + s; vid1 = c1 * SHEET_CAP + s;
+        vid2 = c2 * SHEET_CAP + s; vid3 = c3 * SHEET_CAP + s;
+        SheetVert s0 = R_SheetVerts[vid0];
+        SheetVert s1 = R_SheetVerts[vid1];
+        SheetVert s2 = R_SheetVerts[vid2];
+        SheetVert s3 = R_SheetVerts[vid3];
+        bool ok = s0.Status == 0u && s1.Status == 0u && s2.Status == 0u && s3.Status == 0u &&
+                  (int)s0.Sheet == s && (int)s1.Sheet == s && (int)s2.Sheet == s && (int)s3.Sheet == s;
+        if (!ok)
+        {
+            InterlockedAdd(Counters[C_POLY_BAD], 1u);
+            InterlockedOr(RegionFlags[0], RF_POLY_REJECT);
+            continue;
+        }
+        q0 = float3(s0.X, s0.Y, s0.Z); q1 = float3(s1.X, s1.Y, s1.Z);
+        q2 = float3(s2.X, s2.Y, s2.Z); q3 = float3(s3.X, s3.Y, s3.Z);
+        // Newell normal and orientation against the analytic sheet normal.
+        float3 nrm = float3(0.0, 0.0, 0.0);
+        nrm.x = (q0.y - q1.y) * (q0.z + q1.z) + (q1.y - q2.y) * (q1.z + q2.z) + (q2.y - q3.y) * (q2.z + q3.z) + (q3.y - q0.y) * (q3.z + q0.z);
+        nrm.y = (q0.z - q1.z) * (q0.x + q1.x) + (q1.z - q2.z) * (q1.x + q2.x) + (q2.z - q3.z) * (q2.x + q3.x) + (q3.z - q0.z) * (q3.x + q0.x);
+        nrm.z = (q0.x - q1.x) * (q0.y + q1.y) + (q1.x - q2.x) * (q1.y + q2.y) + (q2.x - q3.x) * (q2.y + q3.y) + (q3.x - q0.x) * (q3.y + q0.y);
+        float nlen = length(nrm);
+        if (!(nlen > 1e-12f))
+        {
+            InterlockedAdd(Counters[C_POLY_BAD], 1u);
+            InterlockedOr(RegionFlags[0], RF_POLY_REJECT);
+            continue;
+        }
+        nrm = nrm / nlen;
+        if (dot(nrm, PlaneN[s].xyz) < 0.0f)
+        {
+            int tv = vid1; vid1 = vid3; vid3 = tv;
+            float3 tq = q1; q1 = q3; q3 = tq;
+        }
+        Polys[slot].Key = ek;
+        Polys[slot].Sheet = (uint)s;
+        Polys[slot].Component = (uint)(s + 1);
+        Polys[slot].Level = (uint)(S9Level & 7);
+        Polys[slot].Count = 4u;
+        Polys[slot].SourceEdge = (ek & 0x00FFFFFFu) | ((uint)(k & 7) << 24) | ((uint)(s & 3) << 27);
+        Polys[slot].Oriented = 1u;
+        Polys[slot].Pad = rr.Ordinal;
+        Polys[slot].V[0] = vid0; Polys[slot].V[1] = vid1; Polys[slot].V[2] = vid2; Polys[slot].V[3] = vid3;
+        Polys[slot].V[4] = -1; Polys[slot].V[5] = -1; Polys[slot].V[6] = -1; Polys[slot].V[7] = -1;
+        Polys[slot].P[0] = q0.x; Polys[slot].P[1] = q0.y; Polys[slot].P[2] = q0.z;
+        Polys[slot].P[3] = q1.x; Polys[slot].P[4] = q1.y; Polys[slot].P[5] = q1.z;
+        Polys[slot].P[6] = q2.x; Polys[slot].P[7] = q2.y; Polys[slot].P[8] = q2.z;
+        Polys[slot].P[9] = q3.x; Polys[slot].P[10] = q3.y; Polys[slot].P[11] = q3.z;
+        PolyValid[slot] = 1u;
+        InterlockedAdd(Counters[C_POLYS_TOTAL], 1u);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic prefix-scan phase for compaction (verts / polygons / tests).
+// ---------------------------------------------------------------------------
+[numthreads(64,1,1)]
+void S9_ScanInitVerts(uint3 id : SV_DispatchThreadID)
+{
+    int v = (int)id.x;
+    if (v >= VERT_SLOTS) return;
+    ScanA[v] = (R_SheetVerts[v].Status == 0u) ? 1u : 0u;
+}
+
+[numthreads(64,1,1)]
+void S9_ScanInitPolys(uint3 id : SV_DispatchThreadID)
+{
+    int s = (int)id.x;
+    if (s >= POLY_CAP) return;
+    ScanA[s] = R_PolyValid[s];
+}
+
+[numthreads(64,1,1)]
+void S9_ScanInitTests(uint3 id : SV_DispatchThreadID)
+{
+    int c = (int)id.x;
+    if (c >= TEST_CAP) return;
+    ScanA[c] = (R_TestStatus[c] == 0u) ? 1u : 0u;
+}
+
+[numthreads(64,1,1)]
+void S9_ScanStep(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= S9ScanCount) return;
+    uint v = R_ScanA[i];
+    if (i >= S9ScanOffset) v += R_ScanA[i - S9ScanOffset];
+    ScanB[i] = v;
+}
+
+// ---------------------------------------------------------------------------
+// GPU ear clipping. Mirrors the Stage 8 canonical polygon-cycle reference:
+// explicit cycle validation, deterministic first-ear selection, no repair.
+// Production output is compacted via the prefix-scan rank.
+// ---------------------------------------------------------------------------
+float Cross2(float ax, float ay, float bx, float by, float cx, float cy)
+{
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+bool PointInTri2(float px, float py, float ax, float ay, float bx, float by, float cx, float cy)
+{
+    float d1 = Cross2(ax, ay, bx, by, px, py);
+    float d2 = Cross2(bx, by, cx, cy, px, py);
+    float d3 = Cross2(cx, cy, ax, ay, px, py);
+    bool neg = d1 < -1e-7f || d2 < -1e-7f || d3 < -1e-7f;
+    bool pos = d1 > 1e-7f || d2 > 1e-7f || d3 > 1e-7f;
+    return !(neg && pos);
+}
+
+bool SegIntersect2(float ax, float ay, float bx, float by, float cx, float cy, float dx, float dy)
+{
+    float c1 = Cross2(ax, ay, bx, by, cx, cy);
+    float c2 = Cross2(ax, ay, bx, by, dx, dy);
+    float c3 = Cross2(cx, cy, dx, dy, ax, ay);
+    float c4 = Cross2(cx, cy, dx, dy, bx, by);
+    return ((c1 > 1e-7f && c2 < -1e-7f) || (c1 < -1e-7f && c2 > 1e-7f)) &&
+           ((c3 > 1e-7f && c4 < -1e-7f) || (c3 < -1e-7f && c4 > 1e-7f));
+}
+
+// Ear clip a simple CCW 2D polygon. Returns triangle count or -1 on failure.
+// Triangles are local indices matching the Stage 8 reference order.
+int EarClip2D(int n, float px[8], float py[8], inout int tri[18])
+{
+    if (n < 3 || n > 8) return -1;
+    float area = 0.0;
+    for (int i = 0; i < n; i++)
+    {
+        int j = (i + 1) % n;
+        area += px[i] * py[j] - px[j] * py[i];
+        if (abs(px[i] - px[j]) < 1e-9f && abs(py[i] - py[j]) < 1e-9f) return -1;
+    }
+    if (area <= 1e-9f) return -1;
+    for (int a = 0; a < n; a++)
+    {
+        int b = (a + 1) % n;
+        for (int c = a + 2; c < n; c++)
+        {
+            int dd = (c + 1) % n;
+            if (a == 0 && c == n - 1) continue;
+            if (SegIntersect2(px[a], py[a], px[b], py[b], px[c], py[c], px[dd], py[dd])) return -1;
+        }
+    }
+    int idx[8];
+    for (int i2 = 0; i2 < n; i2++) idx[i2] = i2;
+    int m = n;
+    int triCount = 0;
+    int guard = 0;
+    while (m > 3 && guard++ < 1000)
+    {
+        bool clipped = false;
+        for (int i3 = 0; i3 < m; i3++)
+        {
+            int ia = idx[(i3 + m - 1) % m];
+            int ib = idx[i3];
+            int ic = idx[(i3 + 1) % m];
+            if (Cross2(px[ia], py[ia], px[ib], py[ib], px[ic], py[ic]) <= 1e-9f) continue;
+            bool contains = false;
+            for (int k = 0; k < m; k++)
+            {
+                int v = idx[k];
+                if (v == ia || v == ib || v == ic) continue;
+                if (PointInTri2(px[v], py[v], px[ia], py[ia], px[ib], py[ib], px[ic], py[ic])) { contains = true; break; }
+            }
+            if (contains) continue;
+            tri[triCount * 3 + 0] = ia;
+            tri[triCount * 3 + 1] = ib;
+            tri[triCount * 3 + 2] = ic;
+            triCount++;
+            for (int sft = i3; sft < m - 1; sft++) idx[sft] = idx[sft + 1];
+            m--;
+            clipped = true;
+            break;
+        }
+        if (!clipped) return -1;
+    }
+    if (m == 3)
+    {
+        if (Cross2(px[idx[0]], py[idx[0]], px[idx[1]], py[idx[1]], px[idx[2]], py[idx[2]]) <= 1e-9f) return -1;
+        tri[triCount * 3 + 0] = idx[0];
+        tri[triCount * 3 + 1] = idx[1];
+        tri[triCount * 3 + 2] = idx[2];
+        triCount++;
+    }
+    return triCount;
+}
+
+[numthreads(64,1,1)]
+void S9_TriangulatePolys(uint3 id : SV_DispatchThreadID)
+{
+    int slot = (int)id.x;
+    if (slot >= POLY_CAP) return;
+    if (R_PolyValid[slot] == 0u) return;
+    PolyRec p = R_Polys[slot];
+    if (p.Count != 4u)
+    {
+        InterlockedAdd(Counters[C_POLY_BAD], 1u);
+        InterlockedOr(RegionFlags[0], RF_POLY_REJECT);
+        return;
+    }
+    int rank = (int)(R_ScanB[slot] - 1u); // inclusive prefix scan over 32768 slots
+    if (rank < 0 || rank >= POLY_CAP)
+    {
+        InterlockedAdd(Counters[C_POLY_BAD], 1u);
+        InterlockedOr(RegionFlags[0], RF_POLY_REJECT);
+        return;
+    }
+    float px[8]; float py[8];
+    for (int iz0 = 0; iz0 < 8; iz0++) { px[iz0] = 0.0; py[iz0] = 0.0; }
+    float3 p0 = float3(p.P[0], p.P[1], p.P[2]);
+    float3 p1 = float3(p.P[3], p.P[4], p.P[5]);
+    float3 edge = p1 - p0;
+    float el = length(edge);
+    if (!(el > 1e-12f)) { InterlockedOr(RegionFlags[0], RF_POLY_REJECT); return; }
+    float3 u = edge / el;
+    float3 nrm = float3(0.0, 0.0, 0.0);
+    for (int q = 0; q < 4; q++)
+    {
+        float3 a = float3(p.P[q * 3], p.P[q * 3 + 1], p.P[q * 3 + 2]);
+        float3 b = float3(p.P[((q + 1) % 4) * 3], p.P[((q + 1) % 4) * 3 + 1], p.P[((q + 1) % 4) * 3 + 2]);
+        nrm.x += (a.y - b.y) * (a.z + b.z);
+        nrm.y += (a.z - b.z) * (a.x + b.x);
+        nrm.z += (a.x - b.x) * (a.y + b.y);
+    }
+    float nl = length(nrm);
+    if (!(nl > 1e-12f)) { InterlockedOr(RegionFlags[0], RF_POLY_REJECT); return; }
+    nrm = nrm / nl;
+    float3 v = normalize(cross(nrm, u));
+    for (int i = 0; i < 4; i++)
+    {
+        float3 pp = float3(p.P[i * 3], p.P[i * 3 + 1], p.P[i * 3 + 2]) - p0;
+        px[i] = dot(pp, u);
+        py[i] = dot(pp, v);
+    }
+    int tri[18];
+    for (int it0 = 0; it0 < 18; it0++) tri[it0] = 0;
+    int tc = EarClip2D(4, px, py, tri);
+    if (tc != 2)
+    {
+        InterlockedAdd(Counters[C_POLY_BAD], 1u);
+        InterlockedOr(RegionFlags[0], RF_POLY_REJECT);
+        return;
+    }
+    for (int t = 0; t < 2; t++)
+    {
+        int outTri = rank * 2 + t;
+        for (int c = 0; c < 3; c++)
+        {
+            int local = tri[t * 3 + c];
+            int oldV = p.V[local];
+            MeshIndices[outTri * 3 + c] = (uint)oldV;
+        }
+        TriMetaOut[outTri].Sheet = p.Sheet;
+        TriMetaOut[outTri].Component = p.Component;
+        TriMetaOut[outTri].Level = p.Level;
+        TriMetaOut[outTri].RootKey = p.SourceEdge;
+    }
+}
+
+// Polygon test triangulation (explicit test cycles uploaded by CPU; validation
+// inputs only, never production topology).
+[numthreads(1,1,1)]
+void S9_TriangulateTests(uint3 id : SV_DispatchThreadID)
+{
+    int ci = (int)id.x;
+    if (ci >= TEST_CAP) return;
+    PolyTestIn p = R_PolyTests[ci];
+    if (p.VCount == 0u) return;
+    uint st = 0u;
+    if ((p.Flags & 1u) != 0u) st |= 4u;   // broken cycle
+    if ((p.Flags & 2u) != 0u) st |= 8u;   // missing boundary edge
+    if (p.VCount < 3u || p.VCount > 16u) st |= 4u;
+    if ((p.Flags & 3u) == 0u && p.VCount >= 3u && p.VCount <= 16u)
+    {
+        // 2D projection on XY, preserving input order; non-simple cycle and
+        // reversed/zero-area cycle are both detected independently.
+        int n = (int)p.VCount;
+        float area = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            int j = (i + 1) % n;
+            area += p.X[i] * p.Y[j] - p.X[j] * p.Y[i];
+            if (abs(p.X[i] - p.X[j]) < 1e-7f && abs(p.Y[i] - p.Y[j]) < 1e-7f) st |= 4u;
+        }
+        if (area <= 1e-7f) st |= 2u;
+        for (int a = 0; a < n; a++)
+        {
+            int b = (a + 1) % n;
+            for (int c = a + 2; c < n; c++)
+            {
+                int dd = (c + 1) % n;
+                if (a == 0 && c == n - 1) continue;
+                if (SegIntersect2(p.X[a], p.Y[a], p.X[b], p.Y[b], p.X[c], p.Y[c], p.X[dd], p.Y[dd]))
+                { st |= 1u; break; }
+            }
+        }
+    }
+    int triCount = 0;
+    if (st == 0u)
+    {
+        // Strip to 2D arrays (max 16 -> use explicit validated ear loop).
+        int n = (int)p.VCount;
+        int idx[16];
+        for (int i = 0; i < n; i++) idx[i] = i;
+        int m = n;
+        int guard = 0;
+        bool failed = false;
+        while (m > 3 && guard++ < 1000)
+        {
+            bool clipped = false;
+            for (int i = 0; i < m; i++)
+            {
+                int ia = idx[(i + m - 1) % m];
+                int ib = idx[i];
+                int ic = idx[(i + 1) % m];
+                if (Cross2(p.X[ia], p.Y[ia], p.X[ib], p.Y[ib], p.X[ic], p.Y[ic]) <= 1e-8f) continue;
+                bool contains = false;
+                for (int k = 0; k < m; k++)
+                {
+                    int v = idx[k];
+                    if (v == ia || v == ib || v == ic) continue;
+                    if (PointInTri2(p.X[v], p.Y[v], p.X[ia], p.Y[ia], p.X[ib], p.Y[ib], p.X[ic], p.Y[ic])) { contains = true; break; }
+                }
+                if (contains) continue;
+                TestTriangles[ci * TEST_MAX_TRI * 3 + triCount * 3 + 0] = (uint)ia;
+                TestTriangles[ci * TEST_MAX_TRI * 3 + triCount * 3 + 1] = (uint)ib;
+                TestTriangles[ci * TEST_MAX_TRI * 3 + triCount * 3 + 2] = (uint)ic;
+                triCount++;
+                for (int sft = i; sft < m - 1; sft++) idx[sft] = idx[sft + 1];
+                m--;
+                clipped = true;
+                break;
+            }
+            if (!clipped) { failed = true; break; }
+        }
+        if (failed) st |= 16u;
+        else if (m == 3)
+        {
+            if (Cross2(p.X[idx[0]], p.Y[idx[0]], p.X[idx[1]], p.Y[idx[1]], p.X[idx[2]], p.Y[idx[2]]) <= 1e-8f) st |= 16u;
+            else
+            {
+                TestTriangles[ci * TEST_MAX_TRI * 3 + triCount * 3 + 0] = (uint)idx[0];
+                TestTriangles[ci * TEST_MAX_TRI * 3 + triCount * 3 + 1] = (uint)idx[1];
+                TestTriangles[ci * TEST_MAX_TRI * 3 + triCount * 3 + 2] = (uint)idx[2];
+                triCount++;
+            }
+        }
+    }
+    if (st != 0u) { triCount = 0; InterlockedAdd(Counters[C_POLY_TESTS_FAIL], 1u); }
+    else InterlockedAdd(Counters[C_POLY_TESTS_PASS], 1u);
+    TestStatus[ci] = st;
+    TestTriCount[ci] = (uint)triCount;
+}
+
+// ---------------------------------------------------------------------------
+// GPU manifold / winding validation via edge hash table.
+// ---------------------------------------------------------------------------
+uint HashPair(uint u, uint v)
+{
+    uint h = u * 73856093u ^ v * 19349663u;
+    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+    return h & HASH_MASK;
+}
+
+[numthreads(64,1,1)]
+void S9_BuildMeshHash(uint3 id : SV_DispatchThreadID)
+{
+    int flat = (int)id.x; // triangle corner
+    int triCount = (int)Counters[C_MESH_TRIANGLES];
+    if (flat >= triCount * 3) return;
+    int t = flat / 3;
+    int corner = flat % 3;
+    uint a = R_MeshIndices[t * 3 + corner];
+    uint b = R_MeshIndices[t * 3 + ((corner + 1) % 3)];
+    if (a == b) return;
+    uint lo = min(a, b);
+    uint hi = max(a, b);
+    uint key = (lo << 16) | (hi & 0xFFFFu); // indices < 65536 => unique 32-bit pair key
+    int dir = (a < b) ? 1 : -1;
+    uint slot = HashPair(lo, hi);
+    for (int probe = 0; probe < 96; probe++)
+    {
+        uint cur = MeshHash[slot].U;
+        if (cur == key)
+        {
+            InterlockedAdd(MeshHash[slot].Count, 1u);
+            InterlockedAdd(MeshHash[slot].Orient, (int)dir);
+            return;
+        }
+        if (cur == 0xFFFFFFFFu)
+        {
+            uint orig = 0xFFFFFFFFu;
+            InterlockedCompareExchange(MeshHash[slot].U, 0xFFFFFFFFu, key, orig);
+            if (orig == 0xFFFFFFFFu)
+            {
+                MeshHash[slot].V = hi;
+                InterlockedAdd(MeshHash[slot].Count, 1u);
+                InterlockedAdd(MeshHash[slot].Orient, (int)dir);
+                return;
+            }
+            cur = MeshHash[slot].U;
+            if (cur == key)
+            {
+                InterlockedAdd(MeshHash[slot].Count, 1u);
+                InterlockedAdd(MeshHash[slot].Orient, (int)dir);
+                return;
+            }
+        }
+        slot = (slot + 1u) & HASH_MASK;
+    }
+    InterlockedAdd(Counters[C_HASH_OVERFLOW], 1u);
+    InterlockedOr(RegionFlags[0], RF_MESH_HASH_OVERFLOW);
+}
+
+bool BoundaryEdgeAllowed(uint a, uint b)
+{
+    uint ca = (a < VERT_SLOTS) ? R_SheetVerts[a].CellKey : 0u;
+    uint cb = (b < VERT_SLOTS) ? R_SheetVerts[b].CellKey : 0u;
+    for (int axis = 0; axis < 3; axis++)
+    {
+        uint xa = (ca >> (axis * 4)) & 15u;
+        uint xb = (cb >> (axis * 4)) & 15u;
+        if (xa == xb && (xa == 0u || xa == (uint)(NCELL - 1))) return true;
+    }
+    return false;
+}
+
+[numthreads(64,1,1)]
+void S9_CheckMeshHash(uint3 id : SV_DispatchThreadID)
+{
+    int slot = (int)id.x;
+    if (slot >= HASH_SIZE) return;
+    MeshHashEntry e = R_MeshHash[slot];
+    if (e.U == 0xFFFFFFFFu || e.Count == 0u) return;
+    uint eu = (e.U >> 16) & 0xFFFFu;
+    uint ev = e.U & 0xFFFFu;
+    if (e.Count == 1u)
+    {
+        InterlockedAdd(Counters[C_MESH_BOUNDARY_EDGES], 1u);
+        if (!BoundaryEdgeAllowed(eu, ev))
+        {
+            InterlockedAdd(Counters[C_MESH_UNEXPLAINED], 1u);
+            InterlockedOr(RegionFlags[0], RF_MESH_BOUNDARY);
+        }
+    }
+    else if (e.Count == 2u)
+    {
+        if (e.Orient != 0)
+        {
+            InterlockedAdd(Counters[C_MESH_WINDING], 1u);
+            InterlockedOr(RegionFlags[0], RF_MESH_WINDING);
+        }
+    }
+    else
+    {
+        InterlockedAdd(Counters[C_MESH_NONMANIFOLD], 1u);
+        InterlockedOr(RegionFlags[0], RF_MESH_NONMANIFOLD);
+    }
+}
+
+[numthreads(1,1,1)]
+void S9_SetMeshCount(uint3 id : SV_DispatchThreadID)
+{
+    Counters[C_MESH_TRIANGLES] = Counters[C_POLYS_TOTAL] * 2u;
+}
+
+[numthreads(64,1,1)]
+void S9_ValidateMesh(uint3 id : SV_DispatchThreadID)
+{
+    int t = (int)id.x;
+    int triCount = (int)Counters[C_MESH_TRIANGLES];
+    if (t >= triCount) return;
+    uint ia = R_MeshIndices[t * 3 + 0];
+    uint ib = R_MeshIndices[t * 3 + 1];
+    uint ic = R_MeshIndices[t * 3 + 2];
+    if (ia >= VERT_SLOTS || ib >= VERT_SLOTS || ic >= VERT_SLOTS || ia == ib || ib == ic || ia == ic)
+    {
+        InterlockedAdd(Counters[C_MESH_DEGEN], 1u);
+        InterlockedOr(RegionFlags[0], RF_MESH_TRI_BAD);
+        return;
+    }
+    SheetVert a = R_SheetVerts[ia];
+    SheetVert b = R_SheetVerts[ib];
+    SheetVert c = R_SheetVerts[ic];
+    if (a.Status != 0u || b.Status != 0u || c.Status != 0u)
+    {
+        InterlockedAdd(Counters[C_MESH_DEGEN], 1u);
+        InterlockedOr(RegionFlags[0], RF_MESH_TRI_BAD);
+        return;
+    }
+    float3 pa = float3(a.X, a.Y, a.Z);
+    float3 pb = float3(b.X, b.Y, b.Z);
+    float3 pc = float3(c.X, c.Y, c.Z);
+    bool finite = (pa.x == pa.x) && (pa.y == pa.y) && (pa.z == pa.z) &&
+                  (pb.x == pb.x) && (pb.y == pb.y) && (pb.z == pb.z) &&
+                  (pc.x == pc.x) && (pc.y == pc.y) && (pc.z == pc.z);
+    if (!finite)
+    {
+        InterlockedAdd(Counters[C_MESH_NONFINITE], 1u);
+        InterlockedOr(RegionFlags[0], RF_MESH_TRI_BAD);
+        return;
+    }
+    float3 nrm = cross(pb - pa, pc - pa);
+    float area2 = length(nrm);
+    if (!(area2 > 1e-12f))
+    {
+        InterlockedAdd(Counters[C_MESH_DEGEN], 1u);
+        InterlockedOr(RegionFlags[0], RF_MESH_TRI_BAD);
+        return;
+    }
+    TriMeta tm = R_TriMetaOut[t];
+    int sh = (int)tm.Sheet;
+    if (sh >= 0 && sh < SHEET_CAP)
+    {
+        nrm = nrm / area2;
+        if (dot(nrm, PlaneN[sh].xyz) <= 0.0f)
+        {
+            InterlockedAdd(Counters[C_MESH_ORIENT], 1u);
+            InterlockedOr(RegionFlags[0], RF_MESH_TRI_BAD);
+        }
+    }
+    if (tm.Component != (uint)(sh + 1) || (tm.Level & 7u) != (uint)(S9Level & 7) ||
+        a.Sheet != tm.Sheet || b.Sheet != tm.Sheet || c.Sheet != tm.Sheet)
+    {
+        InterlockedAdd(Counters[C_MESH_ORIENT], 1u);
+        InterlockedOr(RegionFlags[0], RF_MESH_TRI_BAD);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Finalize: deterministic prefix-compacted accepted output; rejected
+// configurations export exactly zero geometry and zero draw arguments.
+// ---------------------------------------------------------------------------
+[numthreads(64,1,1)]
+void S9_Finalize(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    bool anyInvalid = (R_RegionFlags[0] != 0u);
+    uint validV = 0u, totalV = 0u;
+    if (!anyInvalid)
+    {
+        // Vertex scan ends in ScanA for 12 steps (offsets 1..2048).
+        totalV = R_ScanA[VERT_SLOTS - 1];
+        validV = totalV;
+        uint polyCount = Counters[C_POLYS_TOTAL];
+        if (polyCount == 0u || validV == 0u) anyInvalid = true;
+    }
+    if (S9RequireMesh == 0 && !anyInvalid)
+    {
+        // Structural-only runs still require a clean mesh status if geometry exists.
+    }
+    uint outV = anyInvalid ? 0u : validV;
+    uint polyCount2 = anyInvalid ? 0u : Counters[C_POLYS_TOTAL];
+    uint outT = outV == 0u ? 0u : polyCount2 * 2u;
+
+    if (i == 0)
+    {
+        uint rc = RC_VALID;
+        if (anyInvalid)
+        {
+            if (R_RegionFlags[0] != 0u)
+            {
+                if ((R_RegionFlags[0] & RF_MIXED_LOD_UNSUPPORTED) != 0u) rc = RC_MIXED_LOD_UNSUPPORTED;
+                else if ((R_RegionFlags[0] & RF_ROOT_OVERFLOW) != 0u) rc = RC_ROOT_CAP;
+                else if ((R_RegionFlags[0] & RF_ROOT_DUP) != 0u) rc = RC_ROOT_DUP;
+                else if ((R_RegionFlags[0] & RF_ROOT_NODE) != 0u) rc = RC_ROOT_NODE;
+                else if ((R_RegionFlags[0] & RF_ROOT_UNDER) != 0u) rc = RC_ROOT_UNDER;
+                else if ((R_RegionFlags[0] & RF_FACE_OVERFLOW) != 0u) rc = RC_FACE_CAP;
+                else if ((R_RegionFlags[0] & RF_FACE_AMBIG) != 0u) rc = RC_FACE_AMBIG;
+                else if ((R_RegionFlags[0] & RF_CELL_OVERFLOW) != 0u) rc = RC_CELL_CAP;
+                else if ((R_RegionFlags[0] & RF_QEF_REJECT) != 0u) rc = RC_QEF;
+                else if ((R_RegionFlags[0] & RF_POLY_REJECT) != 0u) rc = RC_POLY;
+                else if ((R_RegionFlags[0] & RF_MESH_HASH_OVERFLOW) != 0u) rc = RC_MESH_HASH_OVERFLOW;
+                else if ((R_RegionFlags[0] & (RF_MESH_WINDING | RF_MESH_NONMANIFOLD | RF_MESH_BOUNDARY | RF_MESH_TRI_BAD)) != 0u) rc = RC_MESH;
+                else rc = RC_MESH;
+            }
+            else rc = RC_EMPTY;
+        }
+        AcceptedMeta[0] = outV;
+        AcceptedMeta[1] = outT;
+        AcceptedMeta[2] = anyInvalid ? 0u : 1u;
+        AcceptedMeta[3] = rc;
+        AcceptedMeta[4] = polyCount2;
+        AcceptedMeta[5] = R_RegionFlags[0];
+        DrawArgs[0] = outT * 3u;
+        DrawArgs[1] = (outV > 0u && outT > 0u) ? 1u : 0u;
+        DrawArgs[2] = 0u; DrawArgs[3] = 0u; DrawArgs[4] = 0u;
+        Counters[C_ACCEPTED_V] = outV;
+        Counters[C_ACCEPTED_T] = outT;
+    }
+    if (anyInvalid || i >= VERT_SLOTS) return;
+    // Compact vertices in fixed slot order (exclusive prefix via scan).
+    SheetVert sv = R_SheetVerts[i];
+    if (sv.Status == 0u)
+    {
+        uint rank = R_ScanA[i] - 1u;
+        AcceptedPos[rank * 3 + 0] = sv.X;
+        AcceptedPos[rank * 3 + 1] = sv.Y;
+        AcceptedPos[rank * 3 + 2] = sv.Z;
+        AcceptedProv[rank] = ((uint)(S9Level & 7)) | ((sv.Sheet & 7u) << 3) | (sv.CellKey << 8);
+    }
+    // Compact triangles in polygon-slot order.
+    if (outT > 0u && i < (int)outT)
+    {
+        for (int c = 0; c < 3; c++)
+        {
+            uint oldV = R_MeshIndices[i * 3 + c];
+            // oldV is a fixed sheet slot; map to exclusive prefix rank.
+            // Invalid oldV is flagged during validation, where RegionFlags != 0.
+            uint incl = (oldV < VERT_SLOTS) ? R_ScanA[oldV] : 0u;
+            uint svalid = (oldV < VERT_SLOTS && R_SheetVerts[oldV].Status == 0u) ? 1u : 0u;
+            uint newV = (svalid != 0u) ? (incl - 1u) : 0u;
+            AcceptedIdx[i * 3 + c] = (int)newV;
+        }
+        AcceptedRoot[i] = R_TriMetaOut[i].RootKey;
+    }
+}

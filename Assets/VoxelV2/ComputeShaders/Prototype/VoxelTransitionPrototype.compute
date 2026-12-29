@@ -1,0 +1,1234 @@
+#pragma kernel CSResetPrototype
+#pragma kernel CSBuildPrototypeTransitions
+#pragma kernel CSBuildPrototypePolygons
+
+// Isolated GPU prototype for adaptive coarse/fine transition topology.
+// It reads the production octree and QEF vertex buffers, but writes only
+// to its own buffers. Production mesh buffers and dispatches are untouched.
+
+#include "../V/VoxelDensityTypes.hlsl"
+#include "../V/VoxelDensityMath.hlsl"
+#include "../V/VoxelDensityDensity.hlsl"
+#include "../V/VoxelOctree.hlsl"
+#include "../V/VoxelDensityMeshCommon.hlsl"
+
+RWStructuredBuffer<float3> PrototypeSeamPositions;
+RWStructuredBuffer<float4> PrototypeSeamDebug;
+RWStructuredBuffer<uint> PrototypeSeamKeys;
+
+RWStructuredBuffer<uint> PrototypeIndexBuffer;
+RWStructuredBuffer<uint> PrototypePolygonMeta;
+RWStructuredBuffer<float4> PrototypePolygonVertexData;
+
+StructuredBuffer<float3> ProtoVertexRead;
+StructuredBuffer<uint> ProtoVertexHashKeyRead;
+StructuredBuffer<uint> ProtoVertexHashValueRead;
+
+// Counter layout:
+// [0] seam vertices allocated
+// [1] seam hash overflow
+// [2] polygon overflow
+// [3] index overflow
+// [4] transition edges found
+// [5] transition edges emitted
+// [6] ring3 polygons
+// [7] ring4 polygons
+// [8] seam references in polygons
+// [9] coarse face not found
+// [10] key packing overflow
+// [11] missing production vertex
+// [12] folded quads
+// [13] repeated coarse cells
+// [14] unsupported ring count
+// [15] invalid ring cells
+// [16] index count
+// [17] polygon count
+// [18] edge record count
+RWStructuredBuffer<uint> PrototypeCounters;
+
+RWStructuredBuffer<uint> PrototypeEdgeRecord;
+
+int PrototypeSeamCapacity;
+int PrototypePolygonCapacity;
+int PrototypeIndexCapacity;
+int PrototypeEdgeCapacity;
+
+static const uint PROTO_SEAM_BIT = 0x80000000u;
+static const uint PROTO_INVALID = 0xFFFFFFFFu;
+static const uint PROTO_META_W = 12u;
+static const uint PROTO_HASH_PROBES = 64u;
+
+
+int3 ProtoAxisVector(int axis, int value)
+{
+    if (axis == 0) return int3(value, 0, 0);
+    if (axis == 1) return int3(0, value, 0);
+    return int3(0, 0, value);
+}
+
+
+float ProtoGetComponent(float3 v, uint axis)
+{
+    if (axis == 0u) return v.x;
+    if (axis == 1u) return v.y;
+    return v.z;
+}
+
+
+float3 ProtoSetComponent(float3 v, uint axis, float value)
+{
+    if (axis == 0u) v.x = value;
+    else if (axis == 1u) v.y = value;
+    else v.z = value;
+    return v;
+}
+
+
+int ProtoGetComponent(int3 v, uint axis)
+{
+    if (axis == 0u) return v.x;
+    if (axis == 1u) return v.y;
+    return v.z;
+}
+
+
+int3 ProtoSetComponent(int3 v, uint axis, int value)
+{
+    if (axis == 0u) v.x = value;
+    else if (axis == 1u) v.y = value;
+    else v.z = value;
+    return v;
+}
+
+
+int3 ProtoAdd(int3 v, int axis, int value)
+{
+    if (axis == 0) return int3(v.x + value, v.y, v.z);
+    if (axis == 1) return int3(v.x, v.y + value, v.z);
+    return int3(v.x, v.y, v.z + value);
+}
+
+
+int ProtoFindLeaf(int3 p)
+{
+    VoxelOctreeNode root = OctreeNodeReadBuffer[0];
+    int rootSpan = BalanceGetNodeCanonicalSpan(root);
+    int3 rootMin = root.canonicalOrigin;
+
+    if (p.x < rootMin.x || p.x >= rootMin.x + rootSpan ||
+        p.y < rootMin.y || p.y >= rootMin.y + rootSpan ||
+        p.z < rootMin.z || p.z >= rootMin.z + rootSpan)
+    {
+        return -1;
+    }
+
+    int nodeIndex = 0;
+
+    for (int depth = 0; depth < 32; depth++)
+    {
+        if (nodeIndex < 0 || nodeIndex >= MaxOctreeNodes)
+            return -1;
+
+        VoxelOctreeNode node = OctreeNodeReadBuffer[nodeIndex];
+
+        if (node.state == OCTREE_NODE_LEAF)
+            return nodeIndex;
+
+        if (node.state != OCTREE_NODE_INTERNAL || node.firstChildIndex < 0)
+            return -1;
+
+        int span = BalanceGetNodeCanonicalSpan(node);
+        int half = span >> 1;
+        int3 local = p - node.canonicalOrigin;
+
+        uint child = 0u;
+        if (local.x >= half) child |= 1u;
+        if (local.y >= half) child |= 2u;
+        if (local.z >= half) child |= 4u;
+
+        nodeIndex = node.firstChildIndex + (int) child;
+    }
+
+    return -1;
+}
+
+
+bool ProtoTryGetLeafSlot(uint nodeIndex, out uint leafSlot)
+{
+    leafSlot = 0u;
+
+    if (nodeIndex == PROTO_INVALID || nodeIndex >= (uint) MaxOctreeNodes)
+        return false;
+
+    uint slot = ActiveLeafMeshSlotReadBuffer[nodeIndex];
+
+    if (slot >= (uint) MaxActiveLeaves)
+        return false;
+
+    VoxelLeafMeshInfo info = ActiveLeafMeshInfoReadBuffer[slot];
+
+    if (info.nodeIndex != nodeIndex)
+        return false;
+
+    leafSlot = slot;
+    return true;
+}
+
+
+uint ProtoWorkPerLeaf()
+{
+    uint cellCount = (uint) max(CellCount, 2);
+    return 3u * cellCount * 4u * cellCount;
+}
+
+
+void ProtoDecodeCandidate(
+    uint index,
+    out int axis,
+    out int along,
+    out int perpU,
+    out int perpV,
+    out int coordU,
+    out int coordV)
+{
+    uint cellCount = (uint) max(CellCount, 2);
+    uint perAxis = cellCount * 4u * cellCount;
+
+    uint axisU = index / perAxis;
+    uint rest = index - axisU * perAxis;
+    uint alongU = rest % cellCount;
+    uint perimeter = rest / cellCount;
+
+    uint side = cellCount + 1u;
+    uint u;
+    uint v;
+
+    if (perimeter < side)
+    {
+        u = 0u;
+        v = perimeter;
+    }
+    else if (perimeter < 2u * side)
+    {
+        u = cellCount;
+        v = perimeter - side;
+    }
+    else if (perimeter < 2u * side + (cellCount - 1u))
+    {
+        u = perimeter - 2u * side + 1u;
+        v = 0u;
+    }
+    else
+    {
+        u = perimeter - 2u * side - (cellCount - 1u) + 1u;
+        v = cellCount;
+    }
+
+    axis = (int) axisU;
+    along = (int) alongU;
+    perpU = (axis + 1) % 3;
+    perpV = (axis + 2) % 3;
+    coordU = (int) u;
+    coordV = (int) v;
+}
+
+
+uint ProtoPackFaceKey(
+    uint fineLeafSlot,
+    uint axis,
+    uint side,
+    int localU,
+    int localV,
+    out bool valid)
+{
+    // Shared transition-face identity. Two coarse cells on opposite sides of
+    // the same face rectangle produce the same key.
+    valid =
+        fineLeafSlot < 8192u &&
+        axis < 3u &&
+        side < 2u &&
+        localU >= 0 && localU < 64 &&
+        localV >= 0 && localV < 64;
+
+    uint key =
+        (fineLeafSlot & 0x1FFFu) |
+        ((axis & 3u) << 13u) |
+        ((side & 1u) << 15u) |
+        (((uint) localU & 0x3Fu) << 16u) |
+        (((uint) localV & 0x3Fu) << 22u);
+
+    return key + 1u;
+}
+
+
+int ProtoFindCoarseFace(
+    VoxelActiveLeaf leaf,
+    int3 cell,
+    float3 cellMin,
+    float3 cellMax,
+    float3 edgeMidpoint,
+    uint requiredAxis)
+{
+    int last = CellCount - 1;
+    int bestFace = -1;
+    float bestDistance = 1e30f;
+
+    // The seam face must be parallel to the fine-leaf face that owns the
+    // edge. At a corner, several coarse faces contain the edge, but only the
+    // face with this axis is the shared transition face.
+    for (uint face = 0u; face < 6u; face++)
+    {
+        uint axis = face >> 1u;
+        uint side = face & 1u;
+
+        if (axis != requiredAxis)
+            continue;
+
+        int cellOnAxis = ProtoGetComponent(cell, axis);
+        bool onBoundary =
+            (side == 0u && cellOnAxis == 0) ||
+            (side == 1u && cellOnAxis == last);
+
+        if (!onBoundary)
+            continue;
+
+        float plane = (side == 0u)
+            ? ProtoGetComponent(cellMin, axis)
+            : ProtoGetComponent(cellMax, axis);
+        float distance = abs(ProtoGetComponent(edgeMidpoint, axis) - plane);
+
+        if (distance < bestDistance)
+        {
+            bestDistance = distance;
+            bestFace = (int) face;
+        }
+    }
+
+    // A coarse cell that is not on the edge plane cannot host this seam.
+    if (bestFace < 0 || bestDistance > 0.1f)
+        return -1;
+
+    return bestFace;
+}
+
+
+float3 ProtoSeamPosition(
+    float3 cellMin,
+    float3 cellMax,
+    float3 faceCenter,
+    int face,
+    uint debugSlot,
+    float3 qefPosition)
+{
+    uint dbg = debugSlot * 9u;
+    uint axis = (uint) face >> 1u;
+    uint side = (uint) face & 1u;
+    float plane = (side == 0u)
+        ? ProtoGetComponent(cellMin, axis)
+        : ProtoGetComponent(cellMax, axis);
+
+    PrototypeSeamDebug[dbg + 1u] = float4(faceCenter, plane);
+    PrototypeSeamDebug[dbg + 2u] = float4(qefPosition, 0.0f);
+
+    float3 p = faceCenter;
+
+    for (uint iteration = 0u; iteration < 4u; iteration++)
+    {
+        float d = SampleDensity(p);
+
+        if (!IsFiniteFloat(d))
+            break;
+
+        float3 gradient = EstimateNormal(p);
+        p -= gradient * d;
+
+        p = ProtoSetComponent(p, axis, plane);
+        p = clamp(p, cellMin, cellMax);
+        p = ProtoSetComponent(p, axis, plane);
+
+        float sampled = SampleDensity(p);
+        PrototypeSeamDebug[dbg + 3u + iteration] = float4(p, sampled);
+    }
+
+    float finalDensity = SampleDensity(p);
+    float3 finalNormal = EstimateNormal(p);
+
+    PrototypeSeamDebug[dbg + 0u] = float4(finalNormal, finalDensity);
+    PrototypeSeamDebug[dbg + 7u] = float4(p, finalDensity);
+
+    return p;
+}
+
+
+uint ProtoGetOrCreateSeam(
+    uint leafSlot,
+    int3 cell,
+    int face,
+    float3 cellMin,
+    float3 cellMax,
+    float3 edgeMidpoint,
+    float3 qefPosition,
+    uint seamKey,
+    bool keyValid)
+{
+    uint cellIndex = GetVertexIndex(cell.x, cell.y, cell.z);
+    uint key = seamKey;
+
+    if (!keyValid)
+    {
+        InterlockedAdd(PrototypeCounters[10], 1u);
+        return PROTO_INVALID;
+    }
+
+    uint capacity = (uint) max(PrototypeSeamCapacity, 1);
+    uint hashValue = key;
+    hashValue ^= hashValue >> 16u;
+    hashValue *= 0x7FEB352Du;
+    hashValue ^= hashValue >> 15u;
+    hashValue *= 0x846CA68Bu;
+    hashValue ^= hashValue >> 16u;
+
+    uint start = hashValue % capacity;
+
+    for (uint probe = 0u; probe < PROTO_HASH_PROBES; probe++)
+    {
+        uint slot = (start + probe) % capacity;
+        uint observed;
+
+        InterlockedCompareExchange(
+            PrototypeSeamKeys[slot],
+            0u,
+            key,
+            observed
+        );
+
+        if (observed == 0u || observed == key)
+        {
+            if (observed == 0u)
+                InterlockedAdd(PrototypeCounters[0], 1u);
+
+            uint axis = (uint) face >> 1u;
+            uint side = (uint) face & 1u;
+            float plane = (side == 0u)
+                ? ProtoGetComponent(cellMin, axis)
+                : ProtoGetComponent(cellMax, axis);
+
+            float3 faceCenter = (cellMin + cellMax) * 0.5f;
+            faceCenter = ProtoSetComponent(faceCenter, axis, plane);
+
+            float3 p = ProtoSeamPosition(
+                cellMin,
+                cellMax,
+                faceCenter,
+                face,
+                slot,
+                qefPosition
+            );
+
+            PrototypeSeamPositions[slot] = p;
+
+            return PROTO_SEAM_BIT | slot;
+        }
+    }
+
+    InterlockedAdd(PrototypeCounters[1], 1u);
+    return PROTO_INVALID;
+}
+
+
+float3 ProtoVertexPosition(uint index)
+{
+    if ((index & PROTO_SEAM_BIT) != 0u)
+        return PrototypeSeamPositions[index & 0x7FFFFFFFu];
+
+    return ProtoVertexRead[index];
+}
+
+
+bool ProtoTryGetLeafVertex(
+    uint leafSlot,
+    uint localVertexIndex,
+    out uint globalVertexIndex)
+{
+    globalVertexIndex = PROTO_INVALID;
+
+    uint key = MakeLeafVertexKey(leafSlot, localVertexIndex);
+    uint hashCapacity = (uint) MeshVertexHashCapacity;
+
+    if (hashCapacity == 0u)
+        return false;
+
+    uint hashStart = HashLeafVertexKey(key) % hashCapacity;
+
+    for (uint probe = 0u; probe < LEAF_MESH_HASH_MAX_PROBE; ++probe)
+    {
+        uint hashIndex = (hashStart + probe) % hashCapacity;
+
+        if (ProtoVertexHashKeyRead[hashIndex] == key)
+        {
+            uint value = ProtoVertexHashValueRead[hashIndex];
+            if (value == PROTO_INVALID)
+                return false;
+
+            globalVertexIndex = value;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+
+void ProtoWriteTriangle(
+    uint baseIndex,
+    uint a,
+    uint b,
+    uint c)
+{
+    PrototypeIndexBuffer[baseIndex + 0u] = a;
+    PrototypeIndexBuffer[baseIndex + 1u] = b;
+    PrototypeIndexBuffer[baseIndex + 2u] = c;
+}
+
+
+void ProtoWritePolygon(
+    uint leafSlot,
+    uint indexCount,
+    uint v0,
+    uint v1,
+    uint v2,
+    uint v3,
+    float3 expected,
+    uint distinctCount,
+    uint seamCount,
+    uint flags,
+    int3 start,
+    int axis,
+    int stride,
+    int3 ringCell0,
+    int3 ringCell1,
+    int3 ringCell2,
+    int3 ringCell3)
+{
+    uint polygonIndex;
+    InterlockedAdd(PrototypeCounters[17], 1u, polygonIndex);
+
+    if (polygonIndex >= (uint) max(PrototypePolygonCapacity, 0))
+    {
+        InterlockedAdd(PrototypeCounters[2], 1u);
+        return;
+    }
+
+    uint indexOffset;
+    InterlockedAdd(PrototypeCounters[16], indexCount, indexOffset);
+
+    if (indexOffset > (uint) max(PrototypeIndexCapacity, 0) - indexCount)
+    {
+        InterlockedAdd(PrototypeCounters[3], 1u);
+        return;
+    }
+
+    if (indexCount == 3u)
+    {
+        float3 p0 = ProtoVertexPosition(v0);
+        float3 p1 = ProtoVertexPosition(v1);
+        float3 p2 = ProtoVertexPosition(v2);
+        float3 normal = cross(p1 - p0, p2 - p0);
+
+        if (dot(normal, expected) < 0.0f)
+        {
+            uint swap = v1;
+            v1 = v2;
+            v2 = swap;
+        }
+
+        ProtoWriteTriangle(indexOffset, v0, v1, v2);
+    }
+    else
+    {
+        float3 p0 = ProtoVertexPosition(v0);
+        float3 p1 = ProtoVertexPosition(v1);
+        float3 p2 = ProtoVertexPosition(v2);
+        float3 p3 = ProtoVertexPosition(v3);
+
+        float3 ac1 = cross(p1 - p0, p2 - p0);
+        float3 ac2 = cross(p2 - p0, p3 - p0);
+        float3 bd1 = cross(p1 - p0, p3 - p0);
+        float3 bd2 = cross(p2 - p1, p3 - p1);
+
+        bool acForward =
+            dot(ac1, expected) > 0.0f && dot(ac2, expected) > 0.0f;
+        bool bdForward =
+            dot(bd1, expected) > 0.0f && dot(bd2, expected) > 0.0f;
+
+        float acMin = min(length(ac1), length(ac2));
+        float bdMin = min(length(bd1), length(bd2));
+
+        bool useAc = acForward != bdForward
+            ? acForward
+            : acMin >= bdMin;
+
+        // Orient the whole polygon once. Do not flip one triangle of the
+        // quad independently: that breaks the shared diagonal direction.
+        float3 polygonNormal = useAc
+            ? (ac1 + ac2)
+            : (bd1 + bd2);
+
+        if (dot(polygonNormal, expected) < 0.0f)
+        {
+            uint swap = v1;
+            v1 = v3;
+            v3 = swap;
+
+            useAc = !useAc;
+        }
+
+        if (useAc)
+        {
+            ProtoWriteTriangle(indexOffset, v0, v1, v2);
+            ProtoWriteTriangle(indexOffset + 3u, v0, v2, v3);
+        }
+        else
+        {
+            ProtoWriteTriangle(indexOffset, v0, v1, v3);
+            ProtoWriteTriangle(indexOffset + 3u, v1, v2, v3);
+        }
+
+        if (!acForward && !bdForward)
+            flags |= (1u << 6u);
+    }
+
+    uint b = polygonIndex * PROTO_META_W;
+
+    PrototypePolygonMeta[b + 0u] = leafSlot;
+    PrototypePolygonMeta[b + 1u] = indexOffset;
+    PrototypePolygonMeta[b + 2u] = indexCount;
+    PrototypePolygonMeta[b + 3u] = (uint) start.x;
+    PrototypePolygonMeta[b + 4u] = (uint) start.y;
+    PrototypePolygonMeta[b + 5u] = (uint) start.z;
+    PrototypePolygonMeta[b + 6u] =
+        ((uint) axis) |
+        ((distinctCount & 15u) << 2u) |
+        ((seamCount & 15u) << 6u) |
+        (((uint) stride) << 10u);
+    PrototypePolygonMeta[b + 7u] = flags;
+
+    int3 cells[4] = { ringCell0, ringCell1, ringCell2, ringCell3 };
+
+    for (uint k = 0u; k < 4u; k++)
+    {
+        uint cellIndex = GetVertexIndex(cells[k].x, cells[k].y, cells[k].z);
+        PrototypePolygonMeta[b + 8u + k] = cellIndex;
+    }
+
+    uint vv[4] = { v0, v1, v2, v3 };
+
+    for (uint k = 0u; k < 4u; k++)
+    {
+        if (k < distinctCount)
+        {
+            float3 p = ProtoVertexPosition(vv[k]);
+            float d = SampleDensity(p);
+            float3 g = EstimateNormal(p);
+            PrototypePolygonVertexData[polygonIndex * 4u + k] = float4(d, g);
+        }
+        else
+        {
+            PrototypePolygonVertexData[polygonIndex * 4u + k] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+    }
+
+    if (flags & (1u << 6u))
+        InterlockedAdd(PrototypeCounters[12], 1u);
+
+    InterlockedAdd(PrototypeCounters[5], 1u);
+}
+
+
+[numthreads(128, 1, 1)]
+void CSResetPrototype(uint3 id : SV_DispatchThreadID)
+{
+    uint resetIndex = id.x;
+
+    if (resetIndex < (uint) max(PrototypeSeamCapacity, 0))
+        PrototypeSeamKeys[resetIndex] = 0u;
+
+    if (resetIndex < 24u)
+        PrototypeCounters[resetIndex] = 0u;
+}
+
+
+[numthreads(128, 1, 1)]
+void CSBuildPrototypeTransitions(
+    uint3 groupId : SV_GroupID,
+    uint3 groupThreadId : SV_GroupThreadID)
+{
+    uint leafSlot = GetLeafSlot(groupId);
+
+    if (!IsActiveLeafSlot(leafSlot))
+        return;
+
+    VoxelActiveLeaf leaf = ActiveLeafReadBuffer[leafSlot];
+    int stride = 1 << clamp((int) leaf.lod, 0, 20);
+    int3 origin = leaf.canonicalOrigin;
+    uint totalWork = ProtoWorkPerLeaf();
+    uint threadIndex = groupThreadId.x;
+
+    for (uint index = threadIndex;
+         index < totalWork;
+         index += LEAF_MESH_THREADS_PER_LEAF)
+    {
+        int axis;
+        int along;
+        int perpU;
+        int perpV;
+        int coordU;
+        int coordV;
+
+        ProtoDecodeCandidate(
+            index, axis, along, perpU, perpV, coordU, coordV);
+
+        int3 start = origin;
+        start = ProtoAdd(start, axis, along * stride);
+        start = ProtoAdd(start, perpU, coordU * stride);
+        start = ProtoAdd(start, perpV, coordV * stride);
+
+        float3 world0 = (float3) start * BASE_LATTICE_SIZE;
+        float3 world1 =
+            (float3) (start + ProtoAxisVector(axis, stride)) *
+            BASE_LATTICE_SIZE;
+
+        float d0 = SampleDensity(world0);
+        float d1 = SampleDensity(world1);
+
+        if (!IsFiniteFloat(d0) || !IsFiniteFloat(d1))
+            continue;
+
+        if (!IsSignChange(d0, d1))
+            continue;
+
+        int3 mid2 = ProtoAdd(2 * start, axis, stride);
+
+        int ringStride[4];
+        int3 ringCell[4];
+        int ringNodeIndex[4];
+        bool valid[4];
+        bool finer = false;
+
+        for (uint o = 0u; o < 4u; o++)
+        {
+            uint q = (o == 0u) ? 0u : ((o == 1u) ? 1u : ((o == 2u) ? 3u : 2u));
+            int s1 = ((q & 1u) != 0u) ? 1 : -1;
+            int s2 = ((q & 2u) != 0u) ? 1 : -1;
+
+            int3 p2 = mid2;
+            p2 = ProtoAdd(p2, perpU, s1 * stride);
+            p2 = ProtoAdd(p2, perpV, s2 * stride);
+
+            int3 probePoint = int3(p2.x >> 1, p2.y >> 1, p2.z >> 1);
+
+            valid[o] = false;
+            ringStride[o] = 0;
+            ringCell[o] = int3(0, 0, 0);
+            ringNodeIndex[o] = -1;
+
+            int nodeIndex = ProtoFindLeaf(probePoint);
+
+            if (nodeIndex < 0)
+                continue;
+
+            VoxelOctreeNode node = OctreeNodeReadBuffer[nodeIndex];
+            int leafStride = 1 << clamp((int) node.lod, 0, 20);
+
+            if (leafStride < stride)
+            {
+                finer = true;
+                continue;
+            }
+
+            int3 local = probePoint - node.canonicalOrigin;
+            int3 cell;
+            cell.x = clamp(local.x / leafStride, 0, CellCount - 1);
+            cell.y = clamp(local.y / leafStride, 0, CellCount - 1);
+            cell.z = clamp(local.z / leafStride, 0, CellCount - 1);
+
+            valid[o] = true;
+            ringStride[o] = leafStride;
+            ringCell[o] = cell;
+            ringNodeIndex[o] = nodeIndex;
+        }
+
+        if (finer)
+            continue;
+
+        bool hasCoarse = false;
+        for (uint o = 0u; o < 4u; o++)
+        {
+            if (valid[o] && ringStride[o] > stride)
+                hasCoarse = true;
+        }
+
+        if (!hasCoarse)
+            continue;
+
+        int ownerNode = -1;
+        int3 ownerOrigin = int3(0, 0, 0);
+
+        for (uint o = 0u; o < 4u; o++)
+        {
+            if (!valid[o] || ringStride[o] != stride)
+                continue;
+
+            int nodeIndex = ringNodeIndex[o];
+            int3 candidateOrigin =
+                OctreeNodeReadBuffer[nodeIndex].canonicalOrigin;
+
+            bool better =
+                ownerNode < 0 ||
+                candidateOrigin.x < ownerOrigin.x ||
+                (candidateOrigin.x == ownerOrigin.x &&
+                 (candidateOrigin.y < ownerOrigin.y ||
+                  (candidateOrigin.y == ownerOrigin.y &&
+                   (candidateOrigin.z < ownerOrigin.z ||
+                    (candidateOrigin.z == ownerOrigin.z &&
+                     nodeIndex < ownerNode)))));
+
+            if (better)
+            {
+                ownerNode = nodeIndex;
+                ownerOrigin = candidateOrigin;
+            }
+        }
+
+        if (ownerNode < 0 || ownerNode != (int) leaf.nodeIndex)
+            continue;
+
+        int distinctNodeIndex[4];
+        int3 distinctCell[4];
+        uint distinctCount = 0u;
+        uint flags = 0u;
+
+        for (uint o = 0u; o < 4u; o++)
+        {
+            if (!valid[o])
+            {
+                flags |= 1u;
+                continue;
+            }
+
+            bool seen = false;
+            for (uint k = 0u; k < distinctCount; k++)
+            {
+                if (distinctNodeIndex[k] == ringNodeIndex[o] &&
+                    distinctCell[k].x == ringCell[o].x &&
+                    distinctCell[k].y == ringCell[o].y &&
+                    distinctCell[k].z == ringCell[o].z)
+                {
+                    seen = true;
+                    break;
+                }
+            }
+
+            if (seen)
+            {
+                flags |= 2u;
+                continue;
+            }
+
+            distinctNodeIndex[distinctCount] = ringNodeIndex[o];
+            distinctCell[distinctCount] = ringCell[o];
+            distinctCount++;
+        }
+
+        if (flags & 1u)
+            InterlockedAdd(PrototypeCounters[15], 1u);
+
+        if (distinctCount < 3u || distinctCount > 4u)
+        {
+            InterlockedAdd(PrototypeCounters[14], 1u);
+            continue;
+        }
+
+        uint recordIndex;
+        InterlockedAdd(PrototypeCounters[18], 1u, recordIndex);
+
+        if (recordIndex >= (uint) max(PrototypeEdgeCapacity, 0))
+        {
+            InterlockedAdd(PrototypeCounters[2], 1u);
+            continue;
+        }
+
+        uint base = recordIndex * 16u;
+
+        PrototypeEdgeRecord[base + 0u] = leafSlot;
+        PrototypeEdgeRecord[base + 1u] = (uint) start.x;
+        PrototypeEdgeRecord[base + 2u] = (uint) start.y;
+        PrototypeEdgeRecord[base + 3u] = (uint) start.z;
+        PrototypeEdgeRecord[base + 4u] =
+            ((uint) axis) | ((distinctCount & 15u) << 2u);
+        PrototypeEdgeRecord[base + 5u] = (uint) stride;
+        PrototypeEdgeRecord[base + 6u] = flags;
+        PrototypeEdgeRecord[base + 7u] = 0u;
+
+        for (uint k = 0u; k < 4u; k++)
+        {
+            if (k < distinctCount)
+            {
+                uint slot;
+                ProtoTryGetLeafSlot((uint) distinctNodeIndex[k], slot);
+                uint cellIndex = GetVertexIndex(
+                    distinctCell[k].x,
+                    distinctCell[k].y,
+                    distinctCell[k].z
+                );
+                PrototypeEdgeRecord[base + 8u + k] =
+                    (slot & 0xFFFFu) | ((cellIndex & 0xFFFFu) << 16u);
+            }
+            else
+            {
+                PrototypeEdgeRecord[base + 8u + k] = 0u;
+            }
+        }
+
+        PrototypeEdgeRecord[base + 12u] = 0u;
+        PrototypeEdgeRecord[base + 13u] = 0u;
+        PrototypeEdgeRecord[base + 14u] = 0u;
+        PrototypeEdgeRecord[base + 15u] = 0u;
+
+        InterlockedAdd(PrototypeCounters[4], 1u);
+
+        if (distinctCount == 3u)
+            InterlockedAdd(PrototypeCounters[6], 1u);
+        else
+            InterlockedAdd(PrototypeCounters[7], 1u);
+
+        if (flags & 2u)
+            InterlockedAdd(PrototypeCounters[13], 1u);
+    }
+}
+
+
+[numthreads(128, 1, 1)]
+void CSBuildPrototypePolygons(
+    uint3 groupId : SV_GroupID,
+    uint3 groupThreadId : SV_GroupThreadID)
+{
+    uint recordIndex = groupId.x * 128u + groupThreadId.x;
+
+    if (recordIndex >= PrototypeCounters[18])
+        return;
+
+    if (recordIndex >= (uint) max(PrototypeEdgeCapacity, 0))
+        return;
+
+    uint base = recordIndex * 16u;
+
+    uint leafSlot = PrototypeEdgeRecord[base + 0u];
+    int3 start = int3(
+        (int) PrototypeEdgeRecord[base + 1u],
+        (int) PrototypeEdgeRecord[base + 2u],
+        (int) PrototypeEdgeRecord[base + 3u]
+    );
+    int axis = (int) (PrototypeEdgeRecord[base + 4u] & 3u);
+    uint distinctCount = (PrototypeEdgeRecord[base + 4u] >> 2u) & 15u;
+    int stride = (int) PrototypeEdgeRecord[base + 5u];
+    uint flags = PrototypeEdgeRecord[base + 6u];
+
+    float3 edgeMidpoint =
+        ((float3) start * 2.0f +
+         (float3) ProtoAxisVector(axis, stride)) *
+        (0.5f * BASE_LATTICE_SIZE);
+
+    float3 expected = EstimateNormal(edgeMidpoint);
+
+    uint vertex[4];
+    int3 cells[4];
+    uint seamCount = 0u;
+    bool invalid = false;
+
+    for (uint k = 0u; k < 4u; k++)
+    {
+        cells[k] = int3(0, 0, 0);
+        vertex[k] = 0u;
+    }
+
+    for (uint k = 0u; k < 4u; k++)
+    {
+        if (k >= distinctCount || invalid)
+            continue;
+
+        uint packedCell = PrototypeEdgeRecord[base + 8u + k];
+        uint slot = packedCell & 0xFFFFu;
+        uint cellIndex = packedCell >> 16u;
+
+        if (slot >= (uint) MaxActiveLeaves)
+        {
+            invalid = true;
+            continue;
+        }
+
+        int cx = (int) (cellIndex % (uint) CellCount);
+        int cy = (int) ((cellIndex / (uint) CellCount) % (uint) CellCount);
+        int cz = (int) (cellIndex / (uint) (CellCount * CellCount));
+        cells[k] = int3(cx, cy, cz);
+
+        VoxelActiveLeaf cellLeaf = ActiveLeafReadBuffer[slot];
+        int cellStride = 1 << clamp((int) cellLeaf.lod, 0, 20);
+
+        if (cellStride > stride)
+        {
+            float coarseStep = GetLeafStep(cellLeaf);
+            float3 coarseOrigin = GetLeafOrigin(cellLeaf);
+            float3 cellMin = coarseOrigin + (float3) cells[k] * coarseStep;
+            float3 cellMax = cellMin + coarseStep;
+
+            VoxelActiveLeaf fineLeaf = ActiveLeafReadBuffer[leafSlot];
+            int fineStride = 1 << clamp((int) fineLeaf.lod, 0, 20);
+            int3 fineOrigin = fineLeaf.canonicalOrigin;
+            uint finePerpU = (uint) ((axis + 1) % 3);
+            uint finePerpV = (uint) ((axis + 2) % 3);
+            int fineLimit = CellCount * fineStride;
+            int fineU =
+                ProtoGetComponent(start, finePerpU) -
+                ProtoGetComponent(fineOrigin, finePerpU);
+            int fineV =
+                ProtoGetComponent(start, finePerpV) -
+                ProtoGetComponent(fineOrigin, finePerpV);
+            bool uBoundary = (fineU == 0 || fineU == fineLimit);
+            bool vBoundary = (fineV == 0 || fineV == fineLimit);
+
+            int3 coarseCellOrigin =
+                cellLeaf.canonicalOrigin + cells[k] * cellStride;
+            int3 coarseCenter = coarseCellOrigin + cellStride / 2;
+            int fineMinU = ProtoGetComponent(fineOrigin, finePerpU);
+            int fineMaxU = fineMinU + fineLimit;
+            int fineMinV = ProtoGetComponent(fineOrigin, finePerpV);
+            int fineMaxV = fineMinV + fineLimit;
+            int coarseU = ProtoGetComponent(coarseCenter, finePerpU);
+            int coarseV = ProtoGetComponent(coarseCenter, finePerpV);
+            bool uOutside = coarseU < fineMinU || coarseU > fineMaxU;
+            bool vOutside = coarseV < fineMinV || coarseV > fineMaxV;
+
+            int candidateAxis[2];
+            int candidateCount = 0;
+
+            if (uBoundary && vBoundary)
+            {
+                if (vOutside && !uOutside)
+                {
+                    candidateAxis[candidateCount++] = (int) finePerpV;
+                    candidateAxis[candidateCount++] = (int) finePerpU;
+                }
+                else
+                {
+                    candidateAxis[candidateCount++] = (int) finePerpU;
+                    candidateAxis[candidateCount++] = (int) finePerpV;
+                }
+            }
+            else if (uBoundary)
+            {
+                candidateAxis[candidateCount++] = (int) finePerpU;
+            }
+            else if (vBoundary)
+            {
+                candidateAxis[candidateCount++] = (int) finePerpV;
+            }
+
+            int coarseFace = -1;
+            uint faceAxis = 0u;
+            uint faceKey = 0u;
+            bool faceKeyValid = false;
+
+            for (int candidate = 0; candidate < candidateCount; candidate++)
+            {
+                int axisCandidate = candidateAxis[candidate];
+                int candidateFace = ProtoFindCoarseFace(
+                    cellLeaf,
+                    cells[k],
+                    cellMin,
+                    cellMax,
+                    edgeMidpoint,
+                    (uint) axisCandidate
+                );
+
+                if (candidateFace < 0)
+                    continue;
+
+                uint candidateAxis = (uint) axisCandidate;
+                uint candidateSide = (uint) candidateFace & 1u;
+                int candidatePlane =
+                    ProtoGetComponent(coarseCellOrigin, candidateAxis) +
+                    (candidateSide == 1u ? cellStride : 0);
+                int3 candidateFaceOrigin = ProtoSetComponent(
+                    coarseCellOrigin,
+                    candidateAxis,
+                    candidatePlane
+                );
+
+                int candidateFineMin =
+                    ProtoGetComponent(fineOrigin, candidateAxis);
+                int candidateFineMax =
+                    candidateFineMin + CellCount * fineStride;
+                int candidateFineSide = (candidatePlane == candidateFineMin)
+                    ? 0
+                    : ((candidatePlane == candidateFineMax) ? 1 : 2);
+                uint candidatePerpU = (candidateAxis + 1u) % 3u;
+                uint candidatePerpV = (candidateAxis + 2u) % 3u;
+                int candidateLocalU =
+                    (ProtoGetComponent(candidateFaceOrigin, candidatePerpU) -
+                     ProtoGetComponent(fineOrigin, candidatePerpU)) / fineStride;
+                int candidateLocalV =
+                    (ProtoGetComponent(candidateFaceOrigin, candidatePerpV) -
+                     ProtoGetComponent(fineOrigin, candidatePerpV)) / fineStride;
+
+                bool candidateValid;
+                uint candidateKey = ProtoPackFaceKey(
+                    leafSlot,
+                    candidateAxis,
+                    (uint) candidateFineSide,
+                    candidateLocalU,
+                    candidateLocalV,
+                    candidateValid
+                );
+
+                if (!candidateValid)
+                    continue;
+
+                coarseFace = candidateFace;
+                faceAxis = candidateAxis;
+                faceKey = candidateKey;
+                faceKeyValid = true;
+                break;
+            }
+
+            if (coarseFace < 0 || !faceKeyValid)
+            {
+                flags |= (1u << 1u);
+                InterlockedAdd(PrototypeCounters[9], 1u);
+                invalid = true;
+                continue;
+            }
+
+            uint qefIndex;
+            float3 qefPosition = float3(0.0f, 0.0f, 0.0f);
+            if (ProtoTryGetLeafVertex(slot, cellIndex, qefIndex))
+                qefPosition = ProtoVertexRead[qefIndex];
+
+            uint seam = ProtoGetOrCreateSeam(
+                slot,
+                cells[k],
+                coarseFace,
+                cellMin,
+                cellMax,
+                edgeMidpoint,
+                qefPosition,
+                faceKey,
+                faceKeyValid
+            );
+
+            if (seam == PROTO_INVALID)
+            {
+                invalid = true;
+                continue;
+            }
+
+            uint seamSlot = seam & 0x7FFFFFFFu;
+            PrototypeSeamDebug[seamSlot * 9u + 8u] = float4(
+                (float) slot,
+                (float) cellIndex,
+                (float) coarseFace,
+                (float) leafSlot
+            );
+
+            vertex[k] = seam;
+            seamCount++;
+        }
+        else
+        {
+            uint globalVertex;
+            if (!ProtoTryGetLeafVertex(slot, cellIndex, globalVertex))
+            {
+                flags |= (1u << 5u);
+                InterlockedAdd(PrototypeCounters[11], 1u);
+                invalid = true;
+                continue;
+            }
+
+            vertex[k] = globalVertex;
+        }
+    }
+
+    if (invalid)
+        return;
+
+    // Identity-based ring compaction. Two coarse cells on opposite sides of
+    // the same transition face share one seam vertex. Drop only repeated
+    // vertex identities; do not weld by distance.
+    uint uniqueVertex[4];
+    int3 uniqueCells[4];
+    uint uniqueCount = 0u;
+
+    for (uint k = 0u; k < 4u; k++)
+    {
+        uniqueVertex[k] = 0u;
+        uniqueCells[k] = int3(0, 0, 0);
+    }
+
+    for (uint k = 0u; k < distinctCount; k++)
+    {
+        bool duplicate = false;
+        for (uint u = 0u; u < uniqueCount; u++)
+        {
+            if (uniqueVertex[u] == vertex[k])
+            {
+                duplicate = true;
+                break;
+            }
+        }
+
+        if (!duplicate)
+        {
+            uniqueVertex[uniqueCount] = vertex[k];
+            uniqueCells[uniqueCount] = cells[k];
+            uniqueCount++;
+        }
+    }
+
+    if (uniqueCount < 3u)
+    {
+        InterlockedAdd(PrototypeCounters[14], 1u);
+        return;
+    }
+
+    uint finalSeamCount = 0u;
+    for (uint u = 0u; u < uniqueCount; u++)
+    {
+        if ((uniqueVertex[u] & PROTO_SEAM_BIT) != 0u)
+            finalSeamCount++;
+    }
+
+    if (finalSeamCount > 0u)
+        InterlockedAdd(PrototypeCounters[8], finalSeamCount);
+
+    uint indexCount = (uniqueCount == 3u) ? 3u : 6u;
+
+    ProtoWritePolygon(
+        leafSlot,
+        indexCount,
+        uniqueVertex[0],
+        uniqueVertex[1],
+        uniqueVertex[2],
+        (uniqueCount == 4u) ? uniqueVertex[3] : 0u,
+        expected,
+        uniqueCount,
+        finalSeamCount,
+        flags,
+        start,
+        axis,
+        stride,
+        uniqueCells[0],
+        uniqueCells[1],
+        uniqueCells[2],
+        uniqueCells[3]
+    );
+}

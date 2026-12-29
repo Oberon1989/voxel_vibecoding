@@ -1,0 +1,2295 @@
+// Multi-region GPU-native adaptive surface nets.
+// Isolated from the original VoxelTerrainGpu.compute. All nine regions evaluate
+// the same authoritative world-space Density(p) function. CPU only schedules
+// regions, assigns LOD levels, allocates buffers and dispatches these kernels.
+#pragma kernel CSBuildCells
+#pragma kernel CSClassifyFaces
+#pragma kernel CSFaceBlockReduce
+#pragma kernel CSFaceScanBlocks
+#pragma kernel CSFaceScatter
+#pragma kernel CSWriteFaceVertices
+#pragma kernel CSBuildEdges
+#pragma kernel CSBlockReduce
+#pragma kernel CSScanBlocks
+#pragma kernel CSScatterEdges
+#pragma kernel CSBuildIndirectArgs
+#pragma kernel CSVertexIncClear
+#pragma kernel CSVertexIncCount
+#pragma kernel CSVertexIncReduce
+#pragma kernel CSVertexIncScanBlocks
+#pragma kernel CSVertexIncScatter
+#pragma kernel CSVertexIncFill
+#pragma kernel CSVertexLinkAnalyze
+#pragma kernel CSVertexSplitReduce
+#pragma kernel CSVertexSplitScanBlocks
+#pragma kernel CSVertexSplitScatter
+#pragma kernel CSSplitAssign
+#pragma kernel CSSplitReindex
+#pragma kernel CSClearNormalAccum
+#pragma kernel CSAccumulateNormals
+#pragma kernel CSFinalizeNormals
+#pragma kernel CSCornerNormals
+#pragma kernel CSDiagnoseGeometry
+#pragma kernel CSDiagnoseVertices
+
+static const float3 PMIN = float3(-12.0, 14.0, -12.0);
+static const float REGION_XZ = 8.0;
+static const float REGION_Y = 16.0;
+static const float BASE_H = 0.25;
+
+static const int GRID = 3;
+static const int REGION_COUNT = 9;
+static const int MAX_NX = 32;
+static const int MAX_NY = 64;
+static const int MAX_NZ = 32;
+static const int MAX_CELLS_PER_REGION = MAX_NX * MAX_NY * MAX_NZ; // 65536
+static const int MAX_NODES_X = 33;
+static const int MAX_NODES_Y = 65;
+static const int MAX_NODES_Z = 33;
+static const int NODE_COUNT = MAX_NODES_X * MAX_NODES_Y * MAX_NODES_Z; // 70785
+static const int MAX_EDGE_CANDIDATES_PER_REGION = 3 * NODE_COUNT; // 212355
+static const int NCELLS = REGION_COUNT * MAX_CELLS_PER_REGION; // 589824
+static const int NEDGE = REGION_COUNT * MAX_EDGE_CANDIDATES_PER_REGION; // 1911195
+static const int EDGE_BLOCKS = (NEDGE + 255) / 256; // 7466
+static const int FACE_CANDIDATES_POS = 3 * NCELLS; // 1769472 existing per-cell +axis face candidates
+static const int FACE_CANDIDATES = 6 * NCELLS; // appended per-cell -axis candidates for unequal-step boundary faces
+static const int FACE_BLOCKS = (FACE_CANDIDATES + 255) / 256; // 13824
+static const int FACE_POOL_FACES = 262144; // capacity in checkerboard faces (2 vertices each)
+static const int MAX_POLY_VERTS = 8;
+static const int MAX_INDICES_PER_EDGE = 18; // up to 6 triangles for an 8-vertex polygon
+static const uint FACE_DECISION_P1 = 0x80000000u;
+static const uint FACE_SEAM_PAIR = 0x40000000u;
+static const uint FACE_SEAM_LOWER_ARC = 0x20000000u;
+static const int FACE_SEAM_EDGE_SHIFT = 26;
+static const uint FACE_SLOT_MASK = 0x001FFFFFu;
+static const int GEOM_DIAG_MAX_TRIS = 65536;
+static const int GEOM_DIAG_STRIDE = 10; // float4 records per triangle
+static const int TOTAL_VERTEX_SLOTS = NCELLS + 2 * FACE_POOL_FACES; // 1114112
+static const int VERTEX_BLOCKS = (TOTAL_VERTEX_SLOTS + 255) / 256; // 4352
+static const int VERTEX_INCIDENCE_CAPACITY = 524288;
+static const int MAX_SPLIT_VERTICES = 65536;
+static const int MAX_FAN_ITEMS = 64;
+
+// CPU-set parameters: LOD level per region (0=fine 0.25, 1=medium 0.5, 2=coarse 1.0)
+// and the deterministic density scenario id.
+StructuredBuffer<int> RegionLods;
+int Scenario;
+// Noise detail preset: 0 = Original (unchanged), 1 = Detailed, 2 = High Detail.
+int NoisePreset;
+
+RWStructuredBuffer<float4> VertexPositions;
+RWStructuredBuffer<float4> VertexNormals;
+RWStructuredBuffer<float4> CornerNormals;
+RWStructuredBuffer<uint> CellSignMask;
+RWStructuredBuffer<uint> FaceFlags;
+RWStructuredBuffer<uint> FaceBase;
+RWStructuredBuffer<uint> FaceVertexMeta;
+RWStructuredBuffer<uint> IndexBuffer;
+RWStructuredBuffer<uint> EdgeCounts;
+RWStructuredBuffer<uint> EdgeTriangles;
+RWStructuredBuffer<uint> BlockSums;
+RWStructuredBuffer<uint> BlockOffsets;
+RWStructuredBuffer<uint> Counters;
+RWStructuredBuffer<uint> IndirectArgs;
+RWStructuredBuffer<int4> NormalAccum;
+RWStructuredBuffer<float4> GeometryDiagnostic;
+RWStructuredBuffer<float4> VertexDiagnostic;
+RWStructuredBuffer<uint> VertexIncCount;
+RWStructuredBuffer<uint> VertexIncOffset;
+RWStructuredBuffer<uint> VertexIncCursor;
+RWStructuredBuffer<uint> VertexTriIndex;
+RWStructuredBuffer<uint> VertexScratchA;
+RWStructuredBuffer<uint> VertexScratchB;
+RWStructuredBuffer<uint> VertexFanOrdinal;
+RWStructuredBuffer<uint> VertexSplitCount;
+RWStructuredBuffer<uint> VertexSplitOffset;
+RWStructuredBuffer<uint> SplitVertexMeta;
+RWStructuredBuffer<uint> SplitAux;
+groupshared uint gScan[256];
+
+// ---------------------------------------------------------------------------
+// Authoritative world-space density field (same equations for every region)
+// ---------------------------------------------------------------------------
+static const float PLANET_RADIUS = 25.0;
+static const float3 SEED_BROAD = float3(3.1, 7.2, -1.4);
+static const float3 SEED_DETAIL = float3(-2.0, 4.0, 1.0);
+static const float3 SEED_HIGH = float3(11.7, -5.3, 2.9);
+static const float3 SEED_OCT3 = float3(5.3, 1.7, 8.9);
+static const float3 SEED_CAVE = float3(7.3, 7.3, 7.3);
+
+float Hash31(float3 p)
+{
+    p = frac(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return frac((p.x + p.y) * p.z);
+}
+
+float ValueNoise(float3 p)
+{
+    float3 i = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = Hash31(i + float3(0, 0, 0));
+    float n100 = Hash31(i + float3(1, 0, 0));
+    float n010 = Hash31(i + float3(0, 1, 0));
+    float n110 = Hash31(i + float3(1, 1, 0));
+    float n001 = Hash31(i + float3(0, 0, 1));
+    float n101 = Hash31(i + float3(1, 0, 1));
+    float n011 = Hash31(i + float3(0, 1, 1));
+    float n111 = Hash31(i + float3(1, 1, 1));
+    float x00 = lerp(n000, n100, f.x);
+    float x10 = lerp(n010, n110, f.x);
+    float x01 = lerp(n001, n101, f.x);
+    float x11 = lerp(n011, n111, f.x);
+    return lerp(lerp(x00, x10, f.y), lerp(x01, x11, f.y), f.z);
+}
+
+float Fbm(float3 p)
+{
+    float n = 0.64 * ValueNoise(p);
+    n += 0.36 * ValueNoise(p * 2.0 + float3(17.1, 9.2, 3.7));
+    return n;
+}
+
+
+float SmoothMax(float a, float b, float k)
+{
+    float h = saturate(0.5 + 0.5 * (a - b) / k);
+    return lerp(b, a, h) + k * h * (1.0 - h);
+}
+
+int LodOf(int r);
+float StepOf(int r);
+int NXOf(int r);
+int NYOf(int r);
+int NZOf(int r);
+float3 OriginOf(int r);
+
+// ---------------------------------------------------------------------------
+// Sampling / filtering policy (non-Original presets only).
+// Added high-frequency bands are filtered out where a region's cell step
+// cannot sample them with at least FILTER_MIN_SAMPLES_PER_WAVELENGTH (4.5)
+// samples per lattice wavelength. The threshold is stricter than the bare
+// Nyquist minimum (2.0) because empirical runs still showed sub-cell aliasing,
+// checkerboard faces and folded triangles at 2.0-2.5 samples/wavelength.
+// Original preset (NoisePreset 0) is untouched.
+// Shared region/LOD boundary nodes use the coarsest adjacent LOD so both
+// sides evaluate the exact same density at shared nodes.
+// ---------------------------------------------------------------------------
+static const float FILTER_MIN_SAMPLES_PER_WAVELENGTH = 4.5;
+
+float BandGain(float freq, int filterLod)
+{
+    if (NoisePreset == 0) return 1.0;
+    int fl = clamp(filterLod, 0, 2);
+    float h = BASE_H * float(1 << fl);
+    float samplesPerWave = 1.0 / (h * freq);
+    return samplesPerWave >= FILTER_MIN_SAMPLES_PER_WAVELENGTH - 1e-4 ? 1.0 : 0.0;
+}
+
+float SurfaceRadius(float3 p, int filterLod)
+{
+    if (Scenario == 0) return PLANET_RADIUS;
+
+    float3 n = normalize(p);
+    float rad;
+
+    if (NoisePreset == 0)
+    {
+        // ORIGINAL PRESET: identical equations and operation order to the
+        // pre-existing density function. Filtering is disabled.
+        float broad = Fbm(p * 0.30 + SEED_BROAD);
+        float detail = ValueNoise(n * 3.0 + SEED_DETAIL);
+        rad = PLANET_RADIUS + 1.2 * (broad - 0.5) + 0.45 * (detail - 0.5);
+
+        if (Scenario == 2)
+        {
+            float detail2 = ValueNoise(n * 4.0 + SEED_DETAIL);
+            float high = ValueNoise(p * 1.2 + SEED_HIGH);
+            rad = PLANET_RADIUS + 3.2 * (broad - 0.5) + 1.1 * (detail2 - 0.5) + 0.6 * (high - 0.5);
+        }
+    }
+    else
+    {
+        // DETAILED (1) and HIGH DETAIL (2): same bands as the preset
+        // equations. Bands below the per-LOD sampling policy are attenuated.
+        float3 pArg = p * 0.30 + SEED_BROAD;
+        float b1 = ValueNoise(pArg);
+        float b2 = ValueNoise(pArg * 2.0 + float3(17.1, 9.2, 3.7));
+        float b3 = ValueNoise(pArg * 4.0 + SEED_OCT3);
+        float w1 = (NoisePreset == 1) ? 0.52 : 0.42;
+        float w2 = 0.30;
+        float w3 = (NoisePreset == 1) ? 0.18 : 0.28;
+        float gOct3 = BandGain(1.2, filterLod);
+        float broadDev = w1 * (b1 - 0.5) + w2 * (b2 - 0.5) + w3 * gOct3 * (b3 - 0.5);
+        float detail = ValueNoise(n * 3.0 + SEED_DETAIL);
+        float medFreq = (NoisePreset == 1) ? 6.0 : 8.0;
+        float highFreq = (NoisePreset == 1) ? 1.6 : 1.8;
+        float medium = ValueNoise(n * medFreq + SEED_DETAIL);
+        float high = ValueNoise(p * highFreq + SEED_HIGH);
+        float gHigh = BandGain(highFreq, filterLod);
+        float gHighOrig = BandGain(1.2, filterLod);
+
+        if (Scenario == 2)
+        {
+            float detail2 = ValueNoise(n * 4.0 + SEED_DETAIL);
+            float highOrig = ValueNoise(p * 1.2 + SEED_HIGH);
+            if (NoisePreset == 1)
+                rad = PLANET_RADIUS + 3.4 * broadDev + 1.1 * (detail2 - 0.5) + 0.75 * gHighOrig * (highOrig - 0.5)
+                    + 0.45 * (medium - 0.5) + 0.60 * gHigh * (high - 0.5);
+            else
+                rad = PLANET_RADIUS + 3.8 * broadDev + 1.1 * (detail2 - 0.5) + 0.90 * gHighOrig * (highOrig - 0.5)
+                    + 0.65 * (medium - 0.5) + 0.95 * gHigh * (high - 0.5);
+        }
+        else if (NoisePreset == 1)
+        {
+            rad = PLANET_RADIUS + 1.35 * broadDev + 0.45 * (detail - 0.5)
+                + 0.32 * (medium - 0.5) + 0.45 * gHigh * (high - 0.5);
+        }
+        else
+        {
+            rad = PLANET_RADIUS + 1.55 * broadDev + 0.45 * (detail - 0.5)
+                + 0.60 * (medium - 0.5) + 0.90 * gHigh * (high - 0.5);
+        }
+    }
+
+    if (Scenario == 7)
+    {
+        float dx = p.x + 4.0;
+        float dz = p.z + 4.0;
+        rad += 1.4 * exp(-(dx * dx + dz * dz) / (2.0 * 1.2 * 1.2));
+    }
+    return rad;
+}
+
+float Density(float3 p, int filterLod)
+{
+    float r = length(p);
+    float rad = SurfaceRadius(p, filterLod);
+    float base = r - rad; // negative inside solid, positive in air
+
+    if (Scenario == 0 || Scenario == 1 || Scenario == 2) return base;
+
+    float carve = -1.0e9;
+    if (Scenario == 3 || Scenario == 4 || Scenario == 8)
+    {
+        if (Scenario == 3 || Scenario == 8)
+        {
+            // Cave tube along X crossing the x = -4 region boundary at z = -1.5.
+            float tubeRadius = 1.0 + 0.08 * (ValueNoise(p * 0.8 + SEED_CAVE) - 0.5);
+            float dy = p.y - 23.0;
+            float dz = p.z + 1.5;
+            carve = max(carve, tubeRadius - sqrt(dy * dy + dz * dz));
+        }
+        if (Scenario == 4)
+        {
+            // Tunnel along X crossing x = -4 and x = 4 LOD boundaries at z = 1.5.
+            float tubeRadius = 1.1 + 0.08 * (ValueNoise(p * 0.8 + SEED_CAVE) - 0.5);
+            float dy = p.y - 24.0;
+            float dz = p.z - 1.5;
+            carve = max(carve, tubeRadius - sqrt(dy * dy + dz * dz));
+        }
+    }
+
+    float field = base;
+    if (carve > -1.0e8) field = SmoothMax(base, carve, 0.35);
+
+    if (Scenario == 5 || Scenario == 8)
+    {
+        // Rock brow overhang crossing x = -4. Scenario 8 shifts it to z = 1.5
+        // so it does not overlap the boundary-crossing cave at z = -1.5.
+        float oz = (Scenario == 8) ? 1.5 : 0.0;
+        float3 q = (p - float3(-4.0, 25.2, oz)) / float3(3.0, 1.0, 1.6);
+        float brow = (length(q) - 1.0) * 1.1;
+        field = min(field, brow);
+    }
+
+    if (Scenario == 6)
+    {
+        // Thin supported fin: thickness 0.5, centered x = -4.2 (crosses x = -4),
+        // y 24..27, z -2..2. Resolved at fine h=0.25; below medium/coarse sampling.
+        float sx = abs(p.x + 4.2) - 0.25;
+        float sy = max(24.0 - p.y, p.y - 27.0);
+        float sz = max(-2.0 - p.z, p.z - 2.0);
+        float slab = max(sx, max(sy, sz));
+        field = min(field, slab);
+    }
+    return field;
+}
+
+float3 DensityNormal(float3 p, int filterLod)
+{
+    float e = 0.075;
+    float gx = Density(p + float3(e, 0, 0), filterLod) - Density(p - float3(e, 0, 0), filterLod);
+    float gy = Density(p + float3(0, e, 0), filterLod) - Density(p - float3(0, e, 0), filterLod);
+    float gz = Density(p + float3(0, 0, e), filterLod) - Density(p - float3(0, 0, e), filterLod);
+    float3 g = float3(gx, gy, gz);
+    float len = length(g);
+    return len > 1e-8 ? g / len : float3(0, 1, 0);
+}
+
+// Coarsest LOD among all regions that contain p as a lattice node. Used only
+// for lattice samples (cell corners, primal edge endpoints) so shared nodes
+// between different-LOD regions evaluate one identical filtered density.
+int FilterLodForNode(float3 p, int ownLod)
+{
+    if (NoisePreset == 0) return 0;
+    int outLod = ownLod;
+    for (int r = 0; r < REGION_COUNT; r++)
+    {
+        float h = StepOf(r);
+        float3 q = (p - OriginOf(r)) / h;
+        float3 rq = round(q);
+        if (abs(q.x - rq.x) > 1e-3 || abs(q.y - rq.y) > 1e-3 || abs(q.z - rq.z) > 1e-3) continue;
+        if (rq.x < -1e-3 || rq.y < -1e-3 || rq.z < -1e-3) continue;
+        if (rq.x > float(NXOf(r)) + 1e-3 || rq.y > float(NYOf(r)) + 1e-3 || rq.z > float(NZOf(r)) + 1e-3) continue;
+        outLod = max(outLod, LodOf(r));
+    }
+    return outLod;
+}
+
+// ---------------------------------------------------------------------------
+// Region / cell helpers
+// ---------------------------------------------------------------------------
+int RegionRx(int r) { return r % GRID; }
+int RegionRz(int r) { return r / GRID; }
+int RegionIndex(int rx, int rz) { return rx + GRID * rz; }
+int LodOf(int r) { return RegionLods[r]; }
+float StepOf(int r) { return BASE_H * float(1 << LodOf(r)); }
+int NXOf(int r) { return MAX_NX >> LodOf(r); }
+int NYOf(int r) { return MAX_NY >> LodOf(r); }
+int NZOf(int r) { return MAX_NZ >> LodOf(r); }
+float3 OriginOf(int r)
+{
+    return PMIN + float3(float(RegionRx(r)) * REGION_XZ, 0.0, float(RegionRz(r)) * REGION_XZ);
+}
+uint RegionBase(int r) { return uint(r * MAX_CELLS_PER_REGION); }
+uint CellSlot(int r, int i, int j, int k)
+{
+    return RegionBase(r) + uint(i + NXOf(r) * (j + NYOf(r) * k));
+}
+
+// Count sign changes along one coarse face boundary line sampled at the finer
+// 2:1 neighboring region's LOD (three fine lattice samples). Used only for
+// canonical seam-face classification.
+int CountSeamCrossings(float3 p0, float3 step, int lodN)
+{
+    float d0 = Density(p0, FilterLodForNode(p0, lodN));
+    float3 p1 = p0 + step;
+    float d1 = Density(p1, FilterLodForNode(p1, lodN));
+    float3 p2 = p0 + 2.0 * step;
+    float d2 = Density(p2, FilterLodForNode(p2, lodN));
+    int count = 0;
+    if ((d0 < 0.0) != (d1 < 0.0)) count++;
+    if ((d1 < 0.0) != (d2 < 0.0)) count++;
+    return count;
+}
+
+// A coarse face whose border carries exactly two fine-seam crossings on one
+// boundary line is the canonical owner of a four-crossing coarse/fine cell-pair
+// configuration. Returns the boundary edge index (0..3) or -1.
+int SeamCrossAt(int e, int c0, int c1, int c2, int c3)
+{
+    return (e == 0) ? c0 : ((e == 1) ? c1 : ((e == 2) ? c2 : c3));
+}
+
+int SeamArcForEdge(int e, bool p1)
+{
+    if (!p1) return (e == 0 || e == 1) ? 0 : 1;
+    return (e == 1 || e == 2) ? 0 : 1;
+}
+
+int FindSeamEdge(int r, int i, int j, int k, int axis, out int fineNeighbor)
+{
+    fineNeighbor = -1;
+    int lod = LodOf(r);
+    int rx = RegionRx(r);
+    int rz = RegionRz(r);
+    int nx = NXOf(r);
+    int nz = NZOf(r);
+    float h = StepOf(r);
+    float3 cb = OriginOf(r) + float3(float(i), float(j), float(k)) * h;
+    int found = -1;
+    int edges = 0;
+    int total = 0;
+    if (axis == 0 && i + 1 < nx)
+    {
+        if (k == 0 && rz > 0)
+        {
+            int n = RegionIndex(rx, rz - 1);
+            int ln = LodOf(n);
+            if (ln < lod && lod - ln == 1)
+            {
+                int c = CountSeamCrossings(float3(cb.x + h, cb.y, cb.z), float3(0.0, StepOf(n), 0.0), ln);
+                if (c > 0) { found = 0; edges++; total += c; fineNeighbor = n; }
+            }
+        }
+        if (k == nz - 1 && rz < GRID - 1)
+        {
+            int n = RegionIndex(rx, rz + 1);
+            int ln = LodOf(n);
+            if (ln < lod && lod - ln == 1)
+            {
+                int c = CountSeamCrossings(float3(cb.x + h, cb.y, cb.z + h), float3(0.0, StepOf(n), 0.0), ln);
+                if (c > 0) { if (edges == 0) found = 2; edges++; total += c; if (fineNeighbor < 0) fineNeighbor = n; }
+            }
+        }
+    }
+    if (axis == 2 && k + 1 < nz)
+    {
+        if (i == 0 && rx > 0)
+        {
+            int n = RegionIndex(rx - 1, rz);
+            int ln = LodOf(n);
+            if (ln < lod && lod - ln == 1)
+            {
+                int c = CountSeamCrossings(float3(cb.x, cb.y, cb.z + h), float3(0.0, StepOf(n), 0.0), ln);
+                if (c > 0) { found = 3; edges++; total += c; fineNeighbor = n; }
+            }
+        }
+        if (i == nx - 1 && rx < GRID - 1)
+        {
+            int n = RegionIndex(rx + 1, rz);
+            int ln = LodOf(n);
+            if (ln < lod && lod - ln == 1)
+            {
+                int c = CountSeamCrossings(float3(cb.x + h, cb.y, cb.z + h), float3(0.0, StepOf(n), 0.0), ln);
+                if (c > 0) { if (edges == 0) found = 1; edges++; total += c; if (fineNeighbor < 0) fineNeighbor = n; }
+            }
+        }
+    }
+    if (edges != 1 || total != 2) { fineNeighbor = -1; return -1; }
+    return found;
+}
+
+// ---------------------------------------------------------------------------
+// Cell vertex generation
+// ---------------------------------------------------------------------------
+static const int EDGE_A[12] = { 0, 2, 4, 6, 0, 1, 4, 5, 0, 1, 2, 3 };
+static const int EDGE_B[12] = { 1, 3, 5, 7, 2, 3, 6, 7, 4, 5, 6, 7 };
+
+void AddCrossing(float da, float db, float3 pa, float3 pb, inout float3 sum, inout float count)
+{
+    if ((da < 0.0) != (db < 0.0))
+    {
+        float t = clamp(da / (da - db), 0.0, 1.0);
+        sum += lerp(pa, pb, t);
+        count += 1.0;
+    }
+}
+
+// A coarser cell adjacent to a finer neighbor can be incident to a fine edge
+// on the shared face even when its own 8 corners have the same sign. Such a
+// cell must still own a vertex, otherwise transition polygons reference an
+// inactive cell. Sample the finer neighbor's face edges at the neighbor LOD.
+void CheckXFaceFineFeature(int r, int nx, int ny, int nz, int i, int j, int k, float3 base, float h, int neighbor, inout float3 sum, inout float count)
+{
+    if (neighbor < 0 || neighbor >= REGION_COUNT) return;
+    int lodR = LodOf(r);
+    int lodN = LodOf(neighbor);
+    if (lodN >= lodR) return; // lower LOD number is finer
+    int ratio = 1 << (lodR - lodN);
+    if (ratio > 4) return;
+    float hN = StepOf(neighbor);
+    float xFace = (i == 0) ? base.x : (base.x + h);
+
+    float d[5][5];
+    for (int a = 0; a <= ratio; a++)
+    {
+        for (int b = 0; b <= ratio; b++)
+        {
+            float3 p = float3(xFace, base.y + float(a) * hN, base.z + float(b) * hN);
+            d[a][b] = Density(p, FilterLodForNode(p, lodN));
+        }
+    }
+    for (int a2 = 0; a2 <= ratio; a2++)
+    {
+        for (int b2 = 0; b2 <= ratio; b2++)
+        {
+            float3 p = float3(xFace, base.y + float(a2) * hN, base.z + float(b2) * hN);
+            // Y edge at z node b2: skip region-boundary corner lines; the line owner handles them.
+            if (a2 < ratio && !((k == 0 && b2 == 0) || (k == nz - 1 && b2 == ratio)))
+            {
+                float3 p1 = p + float3(0.0, hN, 0.0);
+                AddCrossing(d[a2][b2], d[a2 + 1][b2], p, p1, sum, count);
+            }
+            // Z edge at y node a2: skip external Y domain boundary edges.
+            if (b2 < ratio && !((j == 0 && a2 == 0) || (j == ny - 1 && a2 == ratio)))
+            {
+                float3 p1 = p + float3(0.0, 0.0, hN);
+                AddCrossing(d[a2][b2], d[a2][b2 + 1], p, p1, sum, count);
+            }
+        }
+    }
+}
+
+void CheckZFaceFineFeature(int r, int nx, int ny, int nz, int i, int j, int k, float3 base, float h, int neighbor, inout float3 sum, inout float count)
+{
+    if (neighbor < 0 || neighbor >= REGION_COUNT) return;
+    int lodR = LodOf(r);
+    int lodN = LodOf(neighbor);
+    if (lodN >= lodR) return; // lower LOD number is finer
+    int ratio = 1 << (lodR - lodN);
+    if (ratio > 4) return;
+    float hN = StepOf(neighbor);
+    float zFace = (k == 0) ? base.z : (base.z + h);
+
+    float d[5][5];
+    for (int a = 0; a <= ratio; a++)
+    {
+        for (int b = 0; b <= ratio; b++)
+        {
+            float3 p = float3(base.x + float(a) * hN, base.y + float(b) * hN, zFace);
+            d[a][b] = Density(p, FilterLodForNode(p, lodN));
+        }
+    }
+    for (int a2 = 0; a2 <= ratio; a2++)
+    {
+        for (int b2 = 0; b2 <= ratio; b2++)
+        {
+            float3 p = float3(base.x + float(a2) * hN, base.y + float(b2) * hN, zFace);
+            // X edge at y node b2: skip region-boundary corner lines.
+            if (a2 < ratio && !((i == 0 && a2 == 0) || (i == nx - 1 && a2 == ratio)))
+            {
+                float3 p1 = p + float3(hN, 0.0, 0.0);
+                AddCrossing(d[a2][b2], d[a2 + 1][b2], p, p1, sum, count);
+            }
+            // Y edge at x node a2: skip external Y domain boundary edges.
+            if (b2 < ratio && !((j == 0 && b2 == 0) || (j == ny - 1 && b2 == ratio)))
+            {
+                float3 p1 = p + float3(0.0, hN, 0.0);
+                AddCrossing(d[a2][b2], d[a2][b2 + 1], p, p1, sum, count);
+            }
+        }
+    }
+}
+
+void CheckLineFineFeature(int r, int nx, int ny, int nz, int i, int j, int k, float3 base, float h, int rx, int rz, inout float3 sum, inout float count)
+{
+    if (!((i == 0 || i == nx - 1) && (k == 0 || k == nz - 1))) return;
+    int leftRx, rightRx, belowRz, aboveRz;
+    if (i == 0) { leftRx = rx - 1; rightRx = rx; }
+    else { leftRx = rx; rightRx = rx + 1; }
+    if (k == 0) { belowRz = rz - 1; aboveRz = rz; }
+    else { belowRz = rz; aboveRz = rz + 1; }
+    if (leftRx < 0 || rightRx >= GRID || belowRz < 0 || aboveRz >= GRID) return;
+
+    int rLB = RegionIndex(leftRx, belowRz);
+    int rRB = RegionIndex(rightRx, belowRz);
+    int rLA = RegionIndex(leftRx, aboveRz);
+    int rRA = RegionIndex(rightRx, aboveRz);
+    int owner = rLB;
+    int bestLod = LodOf(rLB);
+    if (LodOf(rRB) < bestLod) { owner = rRB; bestLod = LodOf(rRB); }
+    if (LodOf(rLA) < bestLod) { owner = rLA; bestLod = LodOf(rLA); }
+    if (LodOf(rRA) < bestLod) { owner = rRA; bestLod = LodOf(rRA); }
+    if (bestLod >= LodOf(r)) return;
+
+    int ratio = 1 << (LodOf(r) - bestLod);
+    if (ratio > 4) return;
+    float hO = StepOf(owner);
+    float xLine = (i == 0) ? base.x : (base.x + h);
+    float zLine = (k == 0) ? base.z : (base.z + h);
+    float3 pStart = float3(xLine, base.y, zLine);
+    float prevD = Density(pStart, FilterLodForNode(pStart, LodOf(owner)));
+    for (int a = 1; a <= ratio; a++)
+    {
+        float3 p1 = float3(xLine, base.y + float(a) * hO, zLine);
+        float d1 = Density(p1, FilterLodForNode(p1, LodOf(owner)));
+        float3 p0 = float3(xLine, base.y + float(a - 1) * hO, zLine);
+        AddCrossing(prevD, d1, p0, p1, sum, count);
+        prevD = d1;
+    }
+}
+
+void BuildOneCell(uint slot, float3 base, float step, int lod, int r, int i, int j, int k)
+{
+    float d[8];
+    [unroll] for (int c = 0; c < 8; c++)
+    {
+        float3 o = float3(c & 1, (c >> 1) & 1, (c >> 2) & 1) * step;
+        float3 pCorner = base + o;
+        d[c] = Density(pCorner, FilterLodForNode(pCorner, lod));
+    }
+
+    bool hasNeg = false;
+    bool hasPos = false;
+    uint signMask = 0u;
+    [unroll] for (int kk = 0; kk < 8; kk++)
+    {
+        if (d[kk] < 0.0) { hasNeg = true; signMask |= (1u << uint(kk)); }
+        else hasPos = true;
+    }
+    CellSignMask[slot] = signMask;
+
+    float3 sum = 0.0;
+    float count = 0.0;
+    if (hasNeg && hasPos)
+    {
+        [unroll] for (int e = 0; e < 12; e++)
+        {
+            int a = EDGE_A[e];
+            int b = EDGE_B[e];
+            float da = d[a];
+            float db = d[b];
+            if ((da < 0.0) != (db < 0.0))
+            {
+                float t = clamp(da / (da - db), 0.0, 1.0);
+                float3 oa = float3(a & 1, (a >> 1) & 1, (a >> 2) & 1) * step;
+                float3 ob = float3(b & 1, (b >> 1) & 1, (b >> 2) & 1) * step;
+                sum += base + lerp(oa, ob, t);
+                count += 1.0;
+            }
+        }
+    }
+
+    bool boundaryActive = false;
+    float3 boundarySum = 0.0;
+    float boundaryCount = 0.0;
+    if (!(hasNeg && hasPos))
+    {
+        int nx = NXOf(r);
+        int ny = NYOf(r);
+        int nz = NZOf(r);
+        int rx = RegionRx(r);
+        int rz = RegionRz(r);
+        if (i == 0 && rx > 0) CheckXFaceFineFeature(r, nx, ny, nz, i, j, k, base, step, RegionIndex(rx - 1, rz), boundarySum, boundaryCount);
+        if (i == nx - 1 && rx < GRID - 1) CheckXFaceFineFeature(r, nx, ny, nz, i, j, k, base, step, RegionIndex(rx + 1, rz), boundarySum, boundaryCount);
+        if (k == 0 && rz > 0) CheckZFaceFineFeature(r, nx, ny, nz, i, j, k, base, step, RegionIndex(rx, rz - 1), boundarySum, boundaryCount);
+        if (k == nz - 1 && rz < GRID - 1) CheckZFaceFineFeature(r, nx, ny, nz, i, j, k, base, step, RegionIndex(rx, rz + 1), boundarySum, boundaryCount);
+        CheckLineFineFeature(r, nx, ny, nz, i, j, k, base, step, rx, rz, boundarySum, boundaryCount);
+        boundaryActive = boundaryCount > 0.0;
+    }
+
+    bool active = (hasNeg && hasPos) || boundaryActive;
+    float3 pos;
+    if (hasNeg && hasPos && count > 0.0) pos = sum / count;
+    else if (boundaryActive) pos = boundarySum / boundaryCount;
+    else pos = base + 0.5 * step;
+    float3 n = DensityNormal(pos, lod);
+    VertexPositions[slot] = float4(pos, active ? 1.0 : 0.0);
+    VertexNormals[slot] = float4(n, float(lod));
+}
+
+[numthreads(64, 1, 1)]
+void CSBuildCells(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(NCELLS)) return;
+    int r = int(id / uint(MAX_CELLS_PER_REGION));
+    uint local = id % uint(MAX_CELLS_PER_REGION);
+    int nx = NXOf(r);
+    int ny = NYOf(r);
+    int nz = NZOf(r);
+    if (local >= uint(nx * ny * nz))
+    {
+        VertexPositions[id] = float4(0.0, 0.0, 0.0, 0.0);
+        VertexNormals[id] = float4(0.0, 1.0, 0.0, float(LodOf(r)));
+        CellSignMask[id] = 0u;
+        return;
+    }
+    int i = int(local) % nx;
+    int j = (int(local) / nx) % ny;
+    int k = int(local) / (nx * ny);
+    float h = StepOf(r);
+    float3 base = OriginOf(r) + float3(float(i), float(j), float(k)) * h;
+    BuildOneCell(id, base, h, LodOf(r), r, i, j, k);
+}
+
+// ---------------------------------------------------------------------------
+// Canonical face ambiguity resolution (GPU, same-LOD physical faces)
+// A checkerboard cell face (4 alternating corner signs) makes four dual
+// quads share one cell-pair edge. Each ambiguous face gets one deterministic
+// decision shared by both adjacent cells and across region boundaries. Two
+// canonical face vertices (one per contour arc) split the four quads into two
+// pairs; polygon edges are rerouted through the appropriate face vertex.
+// ---------------------------------------------------------------------------
+void DecodeCellSlot(uint slot, out int r, out int i, out int j, out int k)
+{
+    r = int(slot / uint(MAX_CELLS_PER_REGION));
+    uint local = slot - uint(r * MAX_CELLS_PER_REGION);
+    int nx = NXOf(r);
+    int ny = NYOf(r);
+    i = int(local) % nx;
+    j = (int(local) / nx) % ny;
+    k = int(local) / (nx * ny);
+}
+
+float3 FaceCrossPoint(float3 a, float3 b, float da, float db)
+{
+    if ((da < 0.0) == (db < 0.0)) return 0.5 * (a + b);
+    float t = clamp(da / (da - db), 0.0, 1.0);
+    return lerp(a, b, t);
+}
+
+[numthreads(64, 1, 1)]
+void CSClassifyFaces(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(FACE_CANDIDATES)) return;
+    bool positiveFace = id < uint(FACE_CANDIDATES_POS);
+    uint baseId = positiveFace ? id : id - uint(FACE_CANDIDATES_POS);
+    uint ownerSlot = baseId / 3u;
+    int axis = int(baseId % 3u);
+    int r = int(ownerSlot / uint(MAX_CELLS_PER_REGION));
+    uint local = ownerSlot % uint(MAX_CELLS_PER_REGION);
+    int nx = NXOf(r);
+    int ny = NYOf(r);
+    int nz = NZOf(r);
+    FaceFlags[id] = 0u;
+    if (local >= uint(nx * ny * nz)) return;
+    int i = int(local) % nx;
+    int j = (int(local) / nx) % ny;
+    int k = int(local) / (nx * ny);
+    int rx = RegionRx(r);
+    int rz = RegionRz(r);
+    int lod = LodOf(r);
+    bool eligible = false;
+    if (positiveFace)
+    {
+        // Existing per-cell +axis faces: same-LOD internal or cross-region
+        // faces, plus the finer side of an unequal-step region boundary. The
+        // coarse side never allocates a second face: its canonical identity is
+        // the fine neighbor's boundary face.
+        if (axis == 0)
+        {
+            if (i + 1 < nx) eligible = true;
+            else if (rx < GRID - 1)
+            {
+                int nr = RegionIndex(rx + 1, rz);
+                int nl = LodOf(nr);
+                if (nl == lod || nl > lod) eligible = true;
+            }
+        }
+        else if (axis == 1)
+        {
+            if (j + 1 < ny) eligible = true;
+        }
+        else
+        {
+            if (k + 1 < nz) eligible = true;
+            else if (rz < GRID - 1)
+            {
+                int nr = RegionIndex(rx, rz + 1);
+                int nl = LodOf(nr);
+                if (nl == lod || nl > lod) eligible = true;
+            }
+        }
+    }
+    else
+    {
+        // Appended -axis candidates apply only to the finer side of an
+        // unequal-step region boundary. Same-LOD -axis faces are duplicates of
+        // the neighboring cell's +axis candidate and stay excluded so existing
+        // same-LOD face ranks are untouched.
+        if (axis == 0 && i == 0 && rx > 0)
+            eligible = LodOf(RegionIndex(rx - 1, rz)) > lod;
+        else if (axis == 2 && k == 0 && rz > 0)
+            eligible = LodOf(RegionIndex(rx, rz - 1)) > lod;
+    }
+    if (!eligible) return;
+
+    uint mask = CellSignMask[ownerSlot];
+    int c00, c10, c11, c01;
+    if (axis == 0) { c00 = 1; c10 = 3; c11 = 7; c01 = 5; }
+    else if (axis == 1) { c00 = 2; c10 = 3; c11 = 7; c01 = 6; }
+    else { c00 = 4; c10 = 5; c11 = 7; c01 = 6; }
+    uint s00 = (mask >> uint(c00)) & 1u;
+    uint s10 = (mask >> uint(c10)) & 1u;
+    uint s11 = (mask >> uint(c11)) & 1u;
+    uint s01 = (mask >> uint(c01)) & 1u;
+    int changes = (s00 != s10 ? 1 : 0) + (s10 != s11 ? 1 : 0)
+                + (s11 != s01 ? 1 : 0) + (s01 != s00 ? 1 : 0);
+    if (changes == 4)
+        FaceFlags[id] = 1u;
+    else if (changes == 2 && positiveFace && (axis == 0 || axis == 2))
+    {
+        int seamNeighbor;
+        int seamEdge = FindSeamEdge(r, i, j, k, axis, seamNeighbor);
+        if (seamEdge >= 0) FaceFlags[id] = 3u;
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSFaceBlockReduce(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(FACE_BLOCKS)) return;
+    uint sum = 0u;
+    uint start = id * 256u;
+    for (uint i = 0u; i < 256u; i++)
+    {
+        uint f = start + i;
+        if (f < uint(FACE_CANDIDATES)) sum += (FaceFlags[f] & 1u);
+    }
+    BlockSums[id] = sum;
+}
+
+[numthreads(1, 1, 1)]
+void CSFaceScanBlocks(uint id : SV_DispatchThreadID)
+{
+    uint total = 0u;
+    for (uint b = 0u; b < uint(FACE_BLOCKS); b++)
+    {
+        BlockOffsets[b] = total;
+        total += BlockSums[b];
+    }
+    Counters[2] = total;
+}
+
+[numthreads(256, 1, 1)]
+void CSFaceScatter(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint faceId = gid.x * 256u + gi;
+    uint flag = faceId < uint(FACE_CANDIDATES) ? (FaceFlags[faceId] & 1u) : 0u;
+    gScan[gi] = flag;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint offset = 1u; offset < 256u; offset <<= 1u)
+    {
+        uint v = (gi >= offset) ? gScan[gi - offset] : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        gScan[gi] = gScan[gi] + v;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint local = (gi == 0u) ? 0u : gScan[gi - 1u];
+    if (faceId < uint(FACE_CANDIDATES))
+    {
+        uint rank = BlockOffsets[gid.x] + local;
+        if (flag != 0u && rank < uint(FACE_POOL_FACES))
+            FaceBase[faceId] = uint(NCELLS) + rank * 2u;
+        else
+            FaceBase[faceId] = 0u;
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSWriteFaceVertices(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(FACE_CANDIDATES)) return;
+    uint fb = FaceBase[id];
+    if (fb == 0u) return;
+    uint slotBase = fb;
+    uint faceIndex = (slotBase - uint(NCELLS)) / 2u;
+    if (faceIndex >= uint(FACE_POOL_FACES)) { FaceBase[id] = 0u; return; }
+
+    bool positiveFace = id < uint(FACE_CANDIDATES_POS);
+    uint baseId = positiveFace ? id : id - uint(FACE_CANDIDATES_POS);
+    uint ownerSlot = baseId / 3u;
+    int fa = int(baseId % 3u);
+    int r, i, j, k;
+    DecodeCellSlot(ownerSlot, r, i, j, k);
+    int lod = LodOf(r);
+    float h = StepOf(r);
+    float3 cellBase = OriginOf(r) + float3(float(i), float(j), float(k)) * h;
+    float3 p00, p10, p11, p01;
+    if (fa == 0)
+    {
+        float x = positiveFace ? (cellBase.x + h) : cellBase.x;
+        p00 = float3(x, cellBase.y, cellBase.z);
+        p10 = float3(x, cellBase.y + h, cellBase.z);
+        p11 = float3(x, cellBase.y + h, cellBase.z + h);
+        p01 = float3(x, cellBase.y, cellBase.z + h);
+    }
+    else if (fa == 1)
+    {
+        float y = positiveFace ? (cellBase.y + h) : cellBase.y;
+        p00 = float3(cellBase.x, y, cellBase.z);
+        p10 = float3(cellBase.x + h, y, cellBase.z);
+        p11 = float3(cellBase.x + h, y, cellBase.z + h);
+        p01 = float3(cellBase.x, y, cellBase.z + h);
+    }
+    else
+    {
+        float z = positiveFace ? (cellBase.z + h) : cellBase.z;
+        p00 = float3(cellBase.x, cellBase.y, z);
+        p10 = float3(cellBase.x + h, cellBase.y, z);
+        p11 = float3(cellBase.x + h, cellBase.y + h, z);
+        p01 = float3(cellBase.x, cellBase.y + h, z);
+    }
+
+    float d00 = Density(p00, FilterLodForNode(p00, lod));
+    float d10 = Density(p10, FilterLodForNode(p10, lod));
+    float d11 = Density(p11, FilterLodForNode(p11, lod));
+    float d01 = Density(p01, FilterLodForNode(p01, lod));
+
+    // Canonical coarse/fine cell-pair edge ownership: if this coarse face
+    // carries a second, fine-scale pair of crossings on one border line, the
+    // coarse face owns two paired face vertices. Each coarse crossing is paired
+    // with one fine seam crossing; the coarse dual edge c-d is not emitted by
+    // any incident polygon.
+    if ((FaceFlags[id] & 2u) != 0u)
+    {
+        // Classification already proved the canonical seam condition; only
+        // recover the fine neighbor and seam edge here (no duplicate sampling).
+        int fineNeighbor = -1;
+        int seamEdge = -1;
+        int rx = RegionRx(r);
+        int rz = RegionRz(r);
+        int nx = NXOf(r);
+        int nz = NZOf(r);
+        if (fa == 2)
+        {
+            if (i == 0 && rx > 0)
+            {
+                int n = RegionIndex(rx - 1, rz);
+                if (LodOf(n) < lod) { seamEdge = 3; fineNeighbor = n; }
+            }
+            else if (i == nx - 1 && rx < GRID - 1)
+            {
+                int n = RegionIndex(rx + 1, rz);
+                if (LodOf(n) < lod) { seamEdge = 1; fineNeighbor = n; }
+            }
+        }
+        else if (fa == 0)
+        {
+            if (k == 0 && rz > 0)
+            {
+                int n = RegionIndex(rx, rz - 1);
+                if (LodOf(n) < lod) { seamEdge = 0; fineNeighbor = n; }
+            }
+            else if (k == nz - 1 && rz < GRID - 1)
+            {
+                int n = RegionIndex(rx, rz + 1);
+                if (LodOf(n) < lod) { seamEdge = 2; fineNeighbor = n; }
+            }
+        }
+        if (seamEdge >= 0 && fineNeighbor >= 0)
+        {
+            int cr0 = (d00 < 0.0) != (d10 < 0.0) ? 1 : 0;
+            int cr1 = (d10 < 0.0) != (d11 < 0.0) ? 1 : 0;
+            int cr2 = (d11 < 0.0) != (d01 < 0.0) ? 1 : 0;
+            int cr3 = (d01 < 0.0) != (d00 < 0.0) ? 1 : 0;
+            int firstEdge = (cr0 != 0) ? 0 : ((cr1 != 0) ? 1 : ((cr2 != 0) ? 2 : 3));
+            int secondEdge = (firstEdge == 0) ? ((cr1 != 0) ? 1 : ((cr2 != 0) ? 2 : 3))
+                           : ((firstEdge == 1) ? ((cr2 != 0) ? 2 : 3) : 3);
+            int arcNeg0 = (firstEdge < 2) ? 0 : 1;
+            int arcNeg1 = (secondEdge < 2) ? 0 : 1;
+            bool mapP1 = (arcNeg0 == arcNeg1);
+            int lodN = LodOf(fineNeighbor);
+            float hN = StepOf(fineNeighbor);
+            float3 seamStart;
+            if (fa == 2) seamStart = float3((seamEdge == 3) ? cellBase.x : (cellBase.x + h), cellBase.y, cellBase.z + h);
+            else seamStart = float3(cellBase.x + h, cellBase.y, (seamEdge == 0) ? cellBase.z : (cellBase.z + h));
+            float3 finePos0 = seamStart;
+            float3 finePos1 = seamStart;
+            int fc = 0;
+            float prevD = Density(seamStart, FilterLodForNode(seamStart, lodN));
+            float3 prevP = seamStart;
+            for (int s = 1; s <= 2; s++)
+            {
+                float3 pp = seamStart + float3(0.0, hN * float(s), 0.0);
+                float dd = Density(pp, FilterLodForNode(pp, lodN));
+                if ((prevD < 0.0) != (dd < 0.0))
+                {
+                    float3 cp = FaceCrossPoint(prevP, pp, prevD, dd);
+                    if (fc == 0) finePos0 = cp; else if (fc == 1) finePos1 = cp;
+                    fc++;
+                }
+                prevD = dd;
+                prevP = pp;
+            }
+            if (fc >= 2)
+            {
+                int adjStart;
+                int adjEnd;
+                int opp;
+                if (seamEdge == 0) { adjStart = 3; adjEnd = 1; opp = 2; }
+                else if (seamEdge == 1) { adjStart = 0; adjEnd = 2; opp = 3; }
+                else if (seamEdge == 2) { adjStart = 3; adjEnd = 1; opp = 0; }
+                else { adjStart = 0; adjEnd = 2; opp = 1; }
+                int lowerEdge = firstEdge;
+                if (SeamCrossAt(adjStart, cr0, cr1, cr2, cr3) != 0) lowerEdge = adjStart;
+                else if (SeamCrossAt(adjEnd, cr0, cr1, cr2, cr3) != 0) lowerEdge = opp;
+                if (lowerEdge != firstEdge && lowerEdge != secondEdge) lowerEdge = firstEdge;
+                int upperEdge = (lowerEdge == firstEdge) ? secondEdge : firstEdge;
+                int lowerArc = SeamArcForEdge(lowerEdge, mapP1);
+                float3 q0 = FaceCrossPoint(p00, p10, d00, d10);
+                float3 q1 = FaceCrossPoint(p10, p11, d10, d11);
+                float3 q2 = FaceCrossPoint(p11, p01, d11, d01);
+                float3 q3 = FaceCrossPoint(p01, p00, d01, d00);
+                float3 qLower = (lowerEdge == 0) ? q0 : ((lowerEdge == 1) ? q1 : ((lowerEdge == 2) ? q2 : q3));
+                float3 qUpper = (upperEdge == 0) ? q0 : ((upperEdge == 1) ? q1 : ((upperEdge == 2) ? q2 : q3));
+                float3 lowerPos = 0.5 * (qLower + finePos0);
+                float3 upperPos = 0.5 * (qUpper + finePos1);
+                float3 posArc0 = (lowerArc == 0) ? lowerPos : upperPos;
+                float3 posArc1 = (lowerArc == 0) ? upperPos : lowerPos;
+                float3 seamNormal = DensityNormal(0.5 * (posArc0 + posArc1), lod);
+                VertexPositions[slotBase] = float4(posArc0, 1.0);
+                VertexNormals[slotBase] = float4(seamNormal, float(lod));
+                VertexPositions[slotBase + 1u] = float4(posArc1, 1.0);
+                VertexNormals[slotBase + 1u] = float4(seamNormal, float(lod));
+                FaceVertexMeta[faceIndex] = uint(r) | (uint(lod) << 8) | (uint(fa) << 16);
+                FaceBase[id] = slotBase | (mapP1 ? FACE_DECISION_P1 : 0u) | FACE_SEAM_PAIR
+                             | (uint(seamEdge) << uint(FACE_SEAM_EDGE_SHIFT))
+                             | ((lowerArc == 1) ? FACE_SEAM_LOWER_ARC : 0u);
+                return;
+            }
+        }
+    }
+
+    float denom = d00 + d11 - d10 - d01;
+    float numer = d00 * d11 - d10 * d01;
+    bool decisionP1;
+    if (abs(denom) > 1e-12 && abs(numer) > 1e-12)
+    {
+        // Asymptotic decider: the contour arcs isolate corners p00/p11 when the
+        // saddle value has the opposite sign to corner p00 (d00). The previous
+        // (numer/denom) < 0 test ignored the sign of d00 and inverted the pairing
+        // for faces whose p00 corner is solid (negative density).
+        float saddle = numer / denom;
+        decisionP1 = (saddle * d00) < 0.0;
+    }
+    else
+    {
+        int nx = NXOf(r);
+        int nz = NZOf(r);
+        int gx = RegionRx(r) * nx + i;
+        int gz = RegionRz(r) * nz + k;
+        decisionP1 = (((gx + j + gz + fa) & 1) != 0);
+    }
+
+    float3 q0 = FaceCrossPoint(p00, p10, d00, d10);
+    float3 q1 = FaceCrossPoint(p10, p11, d10, d11);
+    float3 q2 = FaceCrossPoint(p11, p01, d11, d01);
+    float3 q3 = FaceCrossPoint(p01, p00, d01, d00);
+    float3 arc0Pos = decisionP1 ? 0.5 * (q1 + q2) : 0.5 * (q0 + q1);
+    float3 arc1Pos = decisionP1 ? 0.5 * (q3 + q0) : 0.5 * (q2 + q3);
+
+    VertexPositions[slotBase] = float4(arc0Pos, 1.0);
+    VertexNormals[slotBase] = float4(DensityNormal(arc0Pos, lod), float(lod));
+    VertexPositions[slotBase + 1u] = float4(arc1Pos, 1.0);
+    VertexNormals[slotBase + 1u] = float4(DensityNormal(arc1Pos, lod), float(lod));
+    FaceVertexMeta[faceIndex] = uint(r) | (uint(lod) << 8) | (uint(fa) << 16) | (positiveFace ? 0u : 0x01000000u);
+    FaceBase[id] = slotBase | (decisionP1 ? FACE_DECISION_P1 : 0u);
+}
+
+// True when the dual quad around a face boundary edge is not emitted because
+// the primal edge lies on the outer domain box (open boundary).
+bool FaceBoundaryQuadOmitted(int fa, int edge, int rx, int rz, int nx, int ny, int nz, int i, int j, int k)
+{
+    if (fa == 0)
+    {
+        if (edge == 0) return rz == 0 && k == 0;
+        if (edge == 2) return rz == 2 && k == nz - 1;
+        if (edge == 3) return j == 0;
+        return j == ny - 1;
+    }
+    if (fa == 1)
+    {
+        if (edge == 0) return rz == 0 && k == 0;
+        if (edge == 2) return rz == 2 && k == nz - 1;
+        if (edge == 3) return rx == 0 && i == 0;
+        return rx == 2 && i == nx - 1;
+    }
+    if (edge == 0) return j == 0;
+    if (edge == 2) return j == ny - 1;
+    if (edge == 3) return rx == 0 && i == 0;
+    return rx == 2 && i == nx - 1;
+}
+
+// Unequal-step boundary face identity is the finer cell's face toward the
+// coarser neighbor. Both sides of the boundary look up the same FaceBase
+// entry, so they use one decision/arc pairing and deterministic vertex slots.
+bool TryCrossLodFaceVertex(uint fineSlot, uint coarseSlot, int primalAxis, float3 pMid, out uint faceVertexSlot)
+{
+    faceVertexSlot = 0u;
+    int rF, iF, jF, kF, rC, iC, jC, kC;
+    DecodeCellSlot(fineSlot, rF, iF, jF, kF);
+    DecodeCellSlot(coarseSlot, rC, iC, jC, kC);
+    int lodF = LodOf(rF);
+    int lodC = LodOf(rC);
+    if (lodF >= lodC) return false;
+    int ratio = 1 << (lodC - lodF);
+    if (ratio > 4) return false;
+    int rxF = RegionRx(rF);
+    int rzF = RegionRz(rF);
+    int rxC = RegionRx(rC);
+    int rzC = RegionRz(rC);
+    int faceAxis = -1;
+    bool positiveFace = true;
+    if (rzC == rzF && rxC == rxF + 1 && iF == NXOf(rF) - 1 && iC == 0)
+    {
+        faceAxis = 0; positiveFace = true;
+    }
+    else if (rzC == rzF && rxC == rxF - 1 && iF == 0 && iC == NXOf(rC) - 1)
+    {
+        faceAxis = 0; positiveFace = false;
+    }
+    else if (rxC == rxF && rzC == rzF + 1 && kF == NZOf(rF) - 1 && kC == 0)
+    {
+        faceAxis = 2; positiveFace = true;
+    }
+    else if (rxC == rxF && rzC == rzF - 1 && kF == 0 && kC == NZOf(rC) - 1)
+    {
+        faceAxis = 2; positiveFace = false;
+    }
+    else return false;
+    // The coarse cell must contain the fine boundary face's parallel extent.
+    if (faceAxis == 0)
+    {
+        if (jC != jF / ratio || kC != kF / ratio) return false;
+    }
+    else
+    {
+        if (iC != iF / ratio || jC != jF / ratio) return false;
+    }
+    uint faceId = positiveFace ? (fineSlot * 3u + uint(faceAxis))
+                              : (uint(FACE_CANDIDATES_POS) + fineSlot * 3u + uint(faceAxis));
+    uint fb = FaceBase[faceId];
+    if (fb == 0u) return false;
+    bool decisionP1 = (fb & FACE_DECISION_P1) != 0u;
+    uint slotBase = fb & FACE_SLOT_MASK;
+
+    int uAxis, vAxis;
+    if (faceAxis == 0) { uAxis = 1; vAxis = 2; }
+    else if (faceAxis == 1) { uAxis = 0; vAxis = 2; }
+    else { uAxis = 0; vAxis = 1; }
+    float h = StepOf(rF);
+    float3 origin = OriginOf(rF) + float3(float(iF), float(jF), float(kF)) * h;
+    float coordU = (uAxis == 0) ? (pMid.x - origin.x) : ((uAxis == 1) ? (pMid.y - origin.y) : (pMid.z - origin.z));
+    float coordV = (vAxis == 0) ? (pMid.x - origin.x) : ((vAxis == 1) ? (pMid.y - origin.y) : (pMid.z - origin.z));
+    int boundaryEdge = -1;
+    if (primalAxis == uAxis)
+        boundaryEdge = coordV < 0.5 * h ? 0 : 2;
+    else if (primalAxis == vAxis)
+        boundaryEdge = coordU < 0.5 * h ? 3 : 1;
+    else
+        return false;
+    int arc;
+    int pairedEdge;
+    if (!decisionP1)
+    {
+        arc = (boundaryEdge == 0 || boundaryEdge == 1) ? 0 : 1;
+        pairedEdge = (boundaryEdge == 0) ? 1 : ((boundaryEdge == 1) ? 0 : ((boundaryEdge == 2) ? 3 : 2));
+    }
+    else
+    {
+        arc = (boundaryEdge == 1 || boundaryEdge == 2) ? 0 : 1;
+        pairedEdge = (boundaryEdge == 0) ? 3 : ((boundaryEdge == 1) ? 2 : ((boundaryEdge == 2) ? 1 : 0));
+    }
+    int nxO = NXOf(rF);
+    int nyO = NYOf(rF);
+    int nzO = NZOf(rF);
+    if (FaceBoundaryQuadOmitted(faceAxis, pairedEdge, rxF, rzF, nxO, nyO, nzO, iF, jF, kF))
+        return false;
+    faceVertexSlot = slotBase + uint(arc);
+    return true;
+}
+
+// Returns the canonical face vertex slot for the quad edge between two
+// same-LOD adjacent cells if their shared physical face is checkerboard, or
+// between aligned fine/coarse cells on an unequal-step boundary face.
+bool TryFaceVertex(uint cellA, uint cellB, int primalAxis, float3 pMid, out uint faceVertexSlot)
+{
+    faceVertexSlot = 0u;
+    if (cellA == cellB) return false;
+    int rA, iA, jA, kA, rB, iB, jB, kB;
+    DecodeCellSlot(cellA, rA, iA, jA, kA);
+    DecodeCellSlot(cellB, rB, iB, jB, kB);
+    int lodA = LodOf(rA);
+    int lodB = LodOf(rB);
+    if (lodA != lodB)
+    {
+        if (lodA < lodB) return TryCrossLodFaceVertex(cellA, cellB, primalAxis, pMid, faceVertexSlot);
+        return TryCrossLodFaceVertex(cellB, cellA, primalAxis, pMid, faceVertexSlot);
+    }
+    int nx = NXOf(rA);
+    int ny = NYOf(rA);
+    int nz = NZOf(rA);
+    int gxA = RegionRx(rA) * nx + iA;
+    int gyA = jA;
+    int gzA = RegionRz(rA) * nz + kA;
+    int gxB = RegionRx(rB) * nx + iB;
+    int gyB = jB;
+    int gzB = RegionRz(rB) * nz + kB;
+    int dx = gxB - gxA;
+    int dy = gyB - gyA;
+    int dz = gzB - gzA;
+    int manhattan = abs(dx) + abs(dy) + abs(dz);
+    if (manhattan != 1) return false;
+    int fa = abs(dx) == 1 ? 0 : (abs(dy) == 1 ? 1 : 2);
+    uint ownerSlot;
+    int ownerRegion;
+    int oi, oj, ok;
+    if ((fa == 0 && dx > 0) || (fa == 1 && dy > 0) || (fa == 2 && dz > 0))
+    {
+        ownerSlot = cellA; ownerRegion = rA; oi = iA; oj = jA; ok = kA;
+    }
+    else
+    {
+        ownerSlot = cellB; ownerRegion = rB; oi = iB; oj = jB; ok = kB;
+    }
+    uint fb = FaceBase[ownerSlot * 3u + uint(fa)];
+    if (fb == 0u) return false;
+    bool decisionP1 = (fb & FACE_DECISION_P1) != 0u;
+    bool seamFace = (fb & FACE_SEAM_PAIR) != 0u;
+    uint slotBase = fb & FACE_SLOT_MASK;
+
+    int uAxis, vAxis;
+    if (fa == 0) { uAxis = 1; vAxis = 2; }
+    else if (fa == 1) { uAxis = 0; vAxis = 2; }
+    else { uAxis = 0; vAxis = 1; }
+    float h = StepOf(ownerRegion);
+    float3 origin = OriginOf(ownerRegion) + float3(float(oi), float(oj), float(ok)) * h;
+    float coordU = (uAxis == 0) ? (pMid.x - origin.x) : ((uAxis == 1) ? (pMid.y - origin.y) : (pMid.z - origin.z));
+    float coordV = (vAxis == 0) ? (pMid.x - origin.x) : ((vAxis == 1) ? (pMid.y - origin.y) : (pMid.z - origin.z));
+    int boundaryEdge = -1;
+    if (primalAxis == uAxis)
+        boundaryEdge = coordV < 0.5 * h ? 0 : 2;
+    else if (primalAxis == vAxis)
+        boundaryEdge = coordU < 0.5 * h ? 3 : 1;
+    else
+        return false;
+    int arc;
+    int pairedEdge;
+    bool seamSubedge = false;
+    if (seamFace)
+    {
+        int seamEdge = int((fb >> uint(FACE_SEAM_EDGE_SHIFT)) & 3u);
+        if (boundaryEdge == seamEdge)
+        {
+            float t = (primalAxis == uAxis) ? (coordU / h) : (coordV / h);
+            bool lower = t < 0.5;
+            int lowerArc = (fb & FACE_SEAM_LOWER_ARC) != 0u ? 1 : 0;
+            arc = lower ? lowerArc : (1 - lowerArc);
+            pairedEdge = -1;
+            seamSubedge = true;
+        }
+    }
+    if (!seamSubedge)
+    {
+        if (!decisionP1)
+        {
+            arc = (boundaryEdge == 0 || boundaryEdge == 1) ? 0 : 1;
+            pairedEdge = (boundaryEdge == 0) ? 1 : ((boundaryEdge == 1) ? 0 : ((boundaryEdge == 2) ? 3 : 2));
+        }
+        else
+        {
+            arc = (boundaryEdge == 1 || boundaryEdge == 2) ? 0 : 1;
+            pairedEdge = (boundaryEdge == 0) ? 3 : ((boundaryEdge == 1) ? 2 : ((boundaryEdge == 2) ? 1 : 0));
+        }
+    }
+    // If the paired quad is outside the domain box, this arc has only one
+    // dual polygon. Keep the cell-pair edge intact so it stays a normal
+    // external boundary edge instead of creating an interior dangling edge.
+    int nxO = NXOf(ownerRegion);
+    int nyO = NYOf(ownerRegion);
+    int nzO = NZOf(ownerRegion);
+    if (pairedEdge >= 0 && FaceBoundaryQuadOmitted(fa, pairedEdge, RegionRx(ownerRegion), RegionRz(ownerRegion), nxO, nyO, nzO, oi, oj, ok))
+        return false;
+    faceVertexSlot = slotBase + uint(arc);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Edge -> dual polygon generation with deterministic shared ownership
+// ---------------------------------------------------------------------------
+void EmitPolygon(uint edgeId, uint id0, uint id1, uint id2, uint id3, float d0, float d1, int primalAxis, float3 pMid)
+{
+    EdgeCounts[edgeId] = 0u;
+    if ((d0 < 0.0) == (d1 < 0.0)) return;
+
+    uint u[4];
+    int nBase = 0;
+    u[nBase++] = id0;
+    if (id1 != u[nBase - 1]) u[nBase++] = id1;
+    if (id2 != u[nBase - 1]) u[nBase++] = id2;
+    if (id3 != u[nBase - 1]) u[nBase++] = id3;
+    if (nBase > 1 && u[0] == u[nBase - 1]) nBase--;
+    if (nBase < 3) return;
+
+    uint outV[MAX_POLY_VERTS];
+    int n = 0;
+    for (int e = 0; e < nBase; e++)
+    {
+        uint a = u[e];
+        uint b = u[(e + 1) % nBase];
+        outV[n++] = a;
+        uint fv = 0u;
+        if (TryFaceVertex(a, b, primalAxis, pMid, fv) && n < MAX_POLY_VERTS)
+            outV[n++] = fv;
+    }
+    if (n < 3) return;
+
+    bool forward = d0 < 0.0;
+    uint base = edgeId * uint(MAX_INDICES_PER_EDGE);
+    uint idxCount = 0u;
+    // Fan from a canonical face vertex when present so the replaced cell-cell
+    // edge is never re-created as a triangulation diagonal. Polygons without
+    // face vertices keep the exact legacy fan from outV[0].
+    int fanStart = 0;
+    bool hasFaceVertex = false;
+    for (int s = 0; s < n; s++)
+    {
+        if (outV[s] >= uint(NCELLS)) { hasFaceVertex = true; break; }
+    }
+    if (hasFaceVertex)
+    {
+        // Prefer a cell-vertex apex that is not adjacent to a face vertex.
+        // This avoids creating the long sliver triangle between two cells on
+        // the opposite side of the polygon, which folded under the curved
+        // contour-arc face vertex. If every cell vertex is adjacent to a face
+        // vertex, keep the canonical face-vertex apex.
+        int cellApex = -1;
+        for (int s = 0; s < n; s++)
+        {
+            if (outV[s] >= uint(NCELLS)) continue;
+            if (outV[(s + n - 1) % n] < uint(NCELLS) && outV[(s + 1) % n] < uint(NCELLS)) { cellApex = s; break; }
+        }
+        if (cellApex >= 0) fanStart = cellApex;
+        else
+        {
+            for (int s = 0; s < n; s++)
+            {
+                if (outV[s] >= uint(NCELLS)) { fanStart = s; break; }
+            }
+        }
+    }
+    for (int k = 1; k < n - 1; k++)
+    {
+        uint ta = outV[fanStart];
+        uint tb = outV[(fanStart + k) % n];
+        uint tc = outV[(fanStart + k + 1) % n];
+        if (forward)
+        {
+            EdgeTriangles[base + idxCount] = ta; idxCount++;
+            EdgeTriangles[base + idxCount] = tb; idxCount++;
+            EdgeTriangles[base + idxCount] = tc; idxCount++;
+        }
+        else
+        {
+            EdgeTriangles[base + idxCount] = ta; idxCount++;
+            EdgeTriangles[base + idxCount] = tc; idxCount++;
+            EdgeTriangles[base + idxCount] = tb; idxCount++;
+        }
+    }
+    EdgeCounts[edgeId] = idxCount;
+}
+
+// Emit a face edge owned by region R against neighbor N across an X boundary.
+void EmitXFaceEdge(uint edgeId, int R, int N, int axis, int nx, int ny, int nz, float3 p0, float3 p1)
+{
+    int lr = LodOf(R);
+    int ln = LodOf(N);
+    int ratio = 1 << (ln - lr);
+    int nxR = NXOf(R);
+    int nxN = NXOf(N);
+    bool rIsLeft = (nx == nxR); // R's right boundary, neighbor is to the right
+    int iR = rIsLeft ? (nxR - 1) : 0;
+    int iN = rIsLeft ? 0 : (nxN - 1);
+
+    uint a, b, c, d;
+    if (axis == 1)
+    {
+        // Y edge on x-face; nz is interior.
+        int jR = ny;
+        int jN = ny / ratio;
+        int kR1 = nz - 1;
+        int kR2 = nz;
+        int kA, kB;
+        if (nz % ratio == 0) { kA = nz / ratio - 1; kB = nz / ratio; }
+        else { kA = nz / ratio; kB = kA; }
+        if (rIsLeft)
+        {
+            a = CellSlot(R, iR, jR, kR1);
+            b = CellSlot(R, iR, jR, kR2);
+            c = CellSlot(N, iN, jN, kB);
+            d = CellSlot(N, iN, jN, kA);
+        }
+        else
+        {
+            a = CellSlot(N, iN, jN, kA);
+            b = CellSlot(N, iN, jN, kB);
+            c = CellSlot(R, iR, jR, kR2);
+            d = CellSlot(R, iR, jR, kR1);
+        }
+    }
+    else
+    {
+        // Z edge on x-face; ny is interior.
+        int kR = nz;
+        int kN = nz / ratio;
+        int jR1 = ny - 1;
+        int jR2 = ny;
+        int jA, jB;
+        if (ny % ratio == 0) { jA = ny / ratio - 1; jB = ny / ratio; }
+        else { jA = ny / ratio; jB = jA; }
+        if (rIsLeft)
+        {
+            a = CellSlot(R, iR, jR1, kR);
+            b = CellSlot(N, iN, jA, kN);
+            c = CellSlot(N, iN, jB, kN);
+            d = CellSlot(R, iR, jR2, kR);
+        }
+        else
+        {
+            a = CellSlot(N, iN, jA, kN);
+            b = CellSlot(R, iR, jR1, kR);
+            c = CellSlot(R, iR, jR2, kR);
+            d = CellSlot(N, iN, jB, kN);
+        }
+    }
+    int f0 = FilterLodForNode(p0, LodOf(R));
+    int f1 = FilterLodForNode(p1, LodOf(R));
+    float d0 = Density(p0, f0);
+    float d1 = Density(p1, f1);
+    EmitPolygon(edgeId, a, b, c, d, d0, d1, axis, 0.5 * (p0 + p1));
+}
+
+// Emit a face edge owned by region R against neighbor N across a Z boundary.
+void EmitZFaceEdge(uint edgeId, int R, int N, int axis, int nx, int ny, int nz, float3 p0, float3 p1)
+{
+    int lr = LodOf(R);
+    int ln = LodOf(N);
+    int ratio = 1 << (ln - lr);
+    int nzR = NZOf(R);
+    int nzN = NZOf(N);
+    bool rIsBelow = (nz == nzR); // R's top boundary, neighbor is above
+    int kR = rIsBelow ? (nzR - 1) : 0;
+    int kN = rIsBelow ? 0 : (nzN - 1);
+
+    uint a, b, c, d;
+    if (axis == 0)
+    {
+        // X edge on z-face; ny is interior.
+        int iR = nx;
+        int iN = nx / ratio;
+        int jR1 = ny - 1;
+        int jR2 = ny;
+        int jA, jB;
+        if (ny % ratio == 0) { jA = ny / ratio - 1; jB = ny / ratio; }
+        else { jA = ny / ratio; jB = jA; }
+        if (rIsBelow)
+        {
+            a = CellSlot(R, iR, jR1, kR);
+            b = CellSlot(R, iR, jR2, kR);
+            c = CellSlot(N, iN, jB, kN);
+            d = CellSlot(N, iN, jA, kN);
+        }
+        else
+        {
+            a = CellSlot(N, iN, jA, kN);
+            b = CellSlot(N, iN, jB, kN);
+            c = CellSlot(R, iR, jR2, kR);
+            d = CellSlot(R, iR, jR1, kR);
+        }
+    }
+    else
+    {
+        // Y edge on z-face; nx is interior.
+        int jR = ny;
+        int jN = ny / ratio;
+        int iR1 = nx - 1;
+        int iR2 = nx;
+        int iA, iB;
+        if (nx % ratio == 0) { iA = nx / ratio - 1; iB = nx / ratio; }
+        else { iA = nx / ratio; iB = iA; }
+        if (rIsBelow)
+        {
+            a = CellSlot(R, iR1, jR, kR);
+            b = CellSlot(N, iA, jN, kN);
+            c = CellSlot(N, iB, jN, kN);
+            d = CellSlot(R, iR2, jR, kR);
+        }
+        else
+        {
+            a = CellSlot(N, iA, jN, kN);
+            b = CellSlot(R, iR1, jR, kR);
+            c = CellSlot(R, iR2, jR, kR);
+            d = CellSlot(N, iB, jN, kN);
+        }
+    }
+    int f0 = FilterLodForNode(p0, LodOf(R));
+    int f1 = FilterLodForNode(p1, LodOf(R));
+    float d0 = Density(p0, f0);
+    float d1 = Density(p1, f1);
+    EmitPolygon(edgeId, a, b, c, d, d0, d1, axis, 0.5 * (p0 + p1));
+}
+
+[numthreads(64, 1, 1)]
+void CSBuildEdges(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(NEDGE)) return;
+    EdgeCounts[id] = 0u;
+
+    int r = int(id / uint(MAX_EDGE_CANDIDATES_PER_REGION));
+    uint local = id - uint(r * MAX_EDGE_CANDIDATES_PER_REGION);
+    int axis = int(local / uint(NODE_COUNT));
+    uint node = local % uint(NODE_COUNT);
+    int nx = int(node % uint(MAX_NODES_X));
+    int ny = int((node / uint(MAX_NODES_X)) % uint(MAX_NODES_Y));
+    int nz = int(node / uint(MAX_NODES_X * MAX_NODES_Y));
+
+    int NX = NXOf(r);
+    int NY = NYOf(r);
+    int NZ = NZOf(r);
+    if (nx > NX || ny > NY || nz > NZ) return;
+    if (axis == 0 && nx >= NX) return;
+    if (axis == 1 && ny >= NY) return;
+    if (axis == 2 && nz >= NZ) return;
+
+    int rx = RegionRx(r);
+    int rz = RegionRz(r);
+    float h = StepOf(r);
+    float3 p0 = OriginOf(r) + float3(float(nx), float(ny), float(nz)) * h;
+    float3 p1 = p0;
+    if (axis == 0) p1.x += h;
+    else if (axis == 1) p1.y += h;
+    else p1.z += h;
+
+    int f0 = FilterLodForNode(p0, LodOf(r));
+    int f1 = FilterLodForNode(p1, LodOf(r));
+    float edgeD0 = Density(p0, f0);
+    float edgeD1 = Density(p1, f1);
+
+    bool onX = (nx == 0 || nx == NX);
+    bool onZ = (nz == 0 || nz == NZ);
+    bool onY = (ny == 0 || ny == NY);
+
+    // External Y domain boundary: open boundary, no dual polygon.
+    if (axis == 0 || axis == 2)
+    {
+        if (onY) return;
+    }
+    // An X edge is tangent to a Z boundary, not to an X boundary.
+    // A Z edge is tangent to an X boundary, not to a Z boundary.
+    if (axis == 0) onX = false;
+    if (axis == 2) onZ = false;
+
+    // Interior edges of this region.
+    if (axis == 0 && !onZ)
+    {
+        uint a = CellSlot(r, nx, ny - 1, nz - 1);
+        uint b = CellSlot(r, nx, ny, nz - 1);
+        uint c = CellSlot(r, nx, ny, nz);
+        uint d = CellSlot(r, nx, ny - 1, nz);
+        EmitPolygon(id, a, b, c, d, edgeD0, edgeD1, 0, 0.5 * (p0 + p1));
+        return;
+    }
+    if (axis == 1 && !onX && !onZ)
+    {
+        uint a = CellSlot(r, nx - 1, ny, nz - 1);
+        uint b = CellSlot(r, nx - 1, ny, nz);
+        uint c = CellSlot(r, nx, ny, nz);
+        uint d = CellSlot(r, nx, ny, nz - 1);
+        EmitPolygon(id, a, b, c, d, edgeD0, edgeD1, 1, 0.5 * (p0 + p1));
+        return;
+    }
+    if (axis == 2 && !onX)
+    {
+        uint a = CellSlot(r, nx - 1, ny - 1, nz);
+        uint b = CellSlot(r, nx, ny - 1, nz);
+        uint c = CellSlot(r, nx, ny, nz);
+        uint d = CellSlot(r, nx - 1, ny, nz);
+        EmitPolygon(id, a, b, c, d, edgeD0, edgeD1, 2, 0.5 * (p0 + p1));
+        return;
+    }
+
+    // Line edge: Y edge on the intersection of an X and a Z region boundary.
+    if (axis == 1 && onX && onZ)
+    {
+        int leftRx, rightRx, belowRz, aboveRz;
+        if (nx == 0) { leftRx = rx - 1; rightRx = rx; }
+        else { leftRx = rx; rightRx = rx + 1; }
+        if (nz == 0) { belowRz = rz - 1; aboveRz = rz; }
+        else { belowRz = rz; aboveRz = rz + 1; }
+        if (leftRx < 0 || rightRx >= GRID || belowRz < 0 || aboveRz >= GRID) return;
+
+        int rLB = RegionIndex(leftRx, belowRz);
+        int rRB = RegionIndex(rightRx, belowRz);
+        int rLA = RegionIndex(leftRx, aboveRz);
+        int rRA = RegionIndex(rightRx, aboveRz);
+
+        // Finest region owns the line; ties go to the lowest region index.
+        int owner = rLB;
+        int bestLod = LodOf(rLB);
+        if (LodOf(rRB) < bestLod) { owner = rRB; bestLod = LodOf(rRB); }
+        if (LodOf(rLA) < bestLod) { owner = rLA; bestLod = LodOf(rLA); }
+        if (LodOf(rRA) < bestLod) { owner = rRA; bestLod = LodOf(rRA); }
+        if (r != owner) return;
+
+        int lr = LodOf(r);
+        int jLB = ny >> (LodOf(rLB) - lr);
+        int jRB = ny >> (LodOf(rRB) - lr);
+        int jLA = ny >> (LodOf(rLA) - lr);
+        int jRA = ny >> (LodOf(rRA) - lr);
+
+        uint a = CellSlot(rLB, NXOf(rLB) - 1, jLB, NZOf(rLB) - 1);
+        uint b = CellSlot(rLA, NXOf(rLA) - 1, jLA, 0);
+        uint c = CellSlot(rRA, 0, jRA, 0);
+        uint d = CellSlot(rRB, 0, jRB, NZOf(rRB) - 1);
+        EmitPolygon(id, a, b, c, d, edgeD0, edgeD1, 1, 0.5 * (p0 + p1));
+        return;
+    }
+
+    // Face edge on an X boundary (Y or Z edge with nx on boundary).
+    if (onX && !onZ)
+    {
+        int nrx = (nx == 0) ? (rx - 1) : (rx + 1);
+        if (nrx < 0 || nrx >= GRID) return;
+        int n = RegionIndex(nrx, rz);
+        int lr = LodOf(r);
+        int ln = LodOf(n);
+        bool owner = (lr < ln) || (lr == ln && r < n);
+        if (!owner) return;
+        EmitXFaceEdge(id, r, n, axis, nx, ny, nz, p0, p1);
+        return;
+    }
+
+    // Face edge on a Z boundary (X or Y edge with nz on boundary).
+    if (onZ && !onX)
+    {
+        int nrz = (nz == 0) ? (rz - 1) : (rz + 1);
+        if (nrz < 0 || nrz >= GRID) return;
+        int n = RegionIndex(rx, nrz);
+        int lr = LodOf(r);
+        int ln = LodOf(n);
+        bool owner = (lr < ln) || (lr == ln && r < n);
+        if (!owner) return;
+        EmitZFaceEdge(id, r, n, axis, nx, ny, nz, p0, p1);
+        return;
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSBlockReduce(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(EDGE_BLOCKS)) return;
+    uint sum = 0u;
+    uint start = id * 256u;
+    for (uint i = 0u; i < 256u; i++)
+    {
+        uint e = start + i;
+        if (e < uint(NEDGE)) sum += EdgeCounts[e];
+    }
+    BlockSums[id] = sum;
+}
+
+[numthreads(1, 1, 1)]
+void CSScanBlocks(uint id : SV_DispatchThreadID)
+{
+    uint total = 0u;
+    for (uint b = 0u; b < uint(EDGE_BLOCKS); b++)
+    {
+        BlockOffsets[b] = total;
+        total += BlockSums[b];
+    }
+    Counters[0] = total;
+    Counters[1] = 0u;
+}
+
+[numthreads(256, 1, 1)]
+void CSScatterEdges(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint edgeId = gid.x * 256u + gi;
+    uint count = edgeId < uint(NEDGE) ? EdgeCounts[edgeId] : 0u;
+    gScan[gi] = count;
+    GroupMemoryBarrierWithGroupSync();
+
+    for (uint offset = 1u; offset < 256u; offset <<= 1u)
+    {
+        uint v = (gi >= offset) ? gScan[gi - offset] : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        gScan[gi] = gScan[gi] + v;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint local = (gi == 0u) ? 0u : gScan[gi - 1u];
+    uint write = BlockOffsets[gid.x] + local;
+    if (edgeId < uint(NEDGE))
+    {
+        uint src = edgeId * uint(MAX_INDICES_PER_EDGE);
+        for (uint j = 0u; j < count; j++)
+        {
+            IndexBuffer[write + j] = EdgeTriangles[src + j];
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase B GPU-native bowtie vertex-link repair.
+// Builds the triangle incidence list per active vertex, finds connected
+// components of each vertex link (triangles adjacent through a shared other
+// vertex), orders fans by minimum triangle index, then deterministically
+// appends one new vertex slot per disconnected fan and rewrites the index
+// buffer. Component 0 keeps the original slot. No triangles are deleted or
+// moved, positions are copied unchanged, and normals are later accumulated
+// independently from the rewritten index buffer.
+// ---------------------------------------------------------------------------
+[numthreads(64, 1, 1)]
+void CSVertexIncClear(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(TOTAL_VERTEX_SLOTS)) return;
+    VertexIncCount[id] = 0u;
+    VertexSplitCount[id] = 0u;
+    if (id < uint(MAX_SPLIT_VERTICES)) SplitVertexMeta[id] = 0u;
+    if (id == 0u)
+    {
+        SplitAux[0] = 0u;
+        SplitAux[1] = 0u;
+        SplitAux[2] = 0u;
+        Counters[3] = 0u;
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSVertexIncCount(uint id : SV_DispatchThreadID)
+{
+    uint triCount = Counters[0] / 3u;
+    if (id >= triCount) return;
+    uint ia = IndexBuffer[id * 3u];
+    uint ib = IndexBuffer[id * 3u + 1u];
+    uint ic = IndexBuffer[id * 3u + 2u];
+    if (ia >= uint(TOTAL_VERTEX_SLOTS) || ib >= uint(TOTAL_VERTEX_SLOTS) || ic >= uint(TOTAL_VERTEX_SLOTS)) return;
+    InterlockedAdd(VertexIncCount[ia], 1u);
+    InterlockedAdd(VertexIncCount[ib], 1u);
+    InterlockedAdd(VertexIncCount[ic], 1u);
+}
+
+[numthreads(64, 1, 1)]
+void CSVertexIncReduce(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(VERTEX_BLOCKS)) return;
+    uint start = id * 256u;
+    uint sum = 0u;
+    for (uint i = 0u; i < 256u; i++)
+    {
+        uint v = start + i;
+        if (v < uint(TOTAL_VERTEX_SLOTS)) sum += VertexIncCount[v];
+    }
+    BlockSums[id] = sum;
+}
+
+[numthreads(1, 1, 1)]
+void CSVertexIncScanBlocks(uint id : SV_DispatchThreadID)
+{
+    uint total = 0u;
+    for (uint b = 0u; b < uint(VERTEX_BLOCKS); b++)
+    {
+        BlockOffsets[b] = total;
+        total += BlockSums[b];
+    }
+    SplitAux[0] = total;
+}
+
+[numthreads(256, 1, 1)]
+void CSVertexIncScatter(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint block = gid.x;
+    uint v = block * 256u + gi;
+    uint count = v < uint(TOTAL_VERTEX_SLOTS) ? VertexIncCount[v] : 0u;
+    gScan[gi] = count;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint offset = 1u; offset < 256u; offset <<= 1u)
+    {
+        uint vv = (gi >= offset) ? gScan[gi - offset] : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        gScan[gi] = gScan[gi] + vv;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint local = (gi == 0u) ? 0u : gScan[gi - 1u];
+    uint write = BlockOffsets[block] + local;
+    if (v < uint(TOTAL_VERTEX_SLOTS))
+    {
+        VertexIncOffset[v] = write;
+        VertexIncCursor[v] = write < uint(VERTEX_INCIDENCE_CAPACITY) ? write : uint(VERTEX_INCIDENCE_CAPACITY);
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSVertexIncFill(uint id : SV_DispatchThreadID)
+{
+    uint triCount = Counters[0] / 3u;
+    if (id >= triCount) return;
+    uint ia = IndexBuffer[id * 3u];
+    uint ib = IndexBuffer[id * 3u + 1u];
+    uint ic = IndexBuffer[id * 3u + 2u];
+    if (ia >= uint(TOTAL_VERTEX_SLOTS) || ib >= uint(TOTAL_VERTEX_SLOTS) || ic >= uint(TOTAL_VERTEX_SLOTS)) return;
+    uint p;
+    InterlockedAdd(VertexIncCursor[ia], 1u, p);
+    if (p < uint(VERTEX_INCIDENCE_CAPACITY)) VertexTriIndex[p] = id; else SplitAux[2] = 1u;
+    InterlockedAdd(VertexIncCursor[ib], 1u, p);
+    if (p < uint(VERTEX_INCIDENCE_CAPACITY)) VertexTriIndex[p] = id; else SplitAux[2] = 1u;
+    InterlockedAdd(VertexIncCursor[ic], 1u, p);
+    if (p < uint(VERTEX_INCIDENCE_CAPACITY)) VertexTriIndex[p] = id; else SplitAux[2] = 1u;
+}
+
+void FanUnion(uint a, uint b)
+{
+    uint ra = a;
+    while (VertexScratchA[ra] != ra) ra = VertexScratchA[ra];
+    uint rb = b;
+    while (VertexScratchA[rb] != rb) rb = VertexScratchA[rb];
+    if (ra != rb)
+    {
+        if (ra < rb) VertexScratchA[rb] = ra; else VertexScratchA[ra] = rb;
+    }
+}
+
+uint FanFind(uint x)
+{
+    uint r = x;
+    while (VertexScratchA[r] != r) r = VertexScratchA[r];
+    uint cur = x;
+    while (VertexScratchA[cur] != r)
+    {
+        uint nxt = VertexScratchA[cur];
+        VertexScratchA[cur] = r;
+        cur = nxt;
+    }
+    return r;
+}
+
+[numthreads(64, 1, 1)]
+void CSVertexLinkAnalyze(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(TOTAL_VERTEX_SLOTS)) return;
+    uint activeFaceCount = min(Counters[2], uint(FACE_POOL_FACES));
+    uint splitBase = uint(NCELLS) + activeFaceCount * 2u;
+    if (id >= splitBase) return;
+    uint d = VertexIncCount[id];
+    if (d == 0u) return;
+    if (VertexIncCursor[id] < d) return;
+    uint off = VertexIncCursor[id] - d;
+    if (off + d > uint(VERTEX_INCIDENCE_CAPACITY)) return;
+    if (d == 1u)
+    {
+        VertexFanOrdinal[off] = 0u;
+        return;
+    }
+    if (d > uint(MAX_FAN_ITEMS))
+    {
+        for (uint z = 0u; z < d; z++) VertexFanOrdinal[off + z] = 0u;
+        return;
+    }
+    for (uint i = 0u; i < d; i++)
+    {
+        VertexScratchA[off + i] = off + i;
+    }
+    for (uint i = 0u; i < d; i++)
+    {
+        uint ti = VertexTriIndex[off + i];
+        uint i0 = IndexBuffer[ti * 3u];
+        uint i1 = IndexBuffer[ti * 3u + 1u];
+        uint i2 = IndexBuffer[ti * 3u + 2u];
+        uint ia = 0u;
+        uint ib = 0u;
+        if (i0 == id) { ia = i1; ib = i2; }
+        else if (i1 == id) { ia = i0; ib = i2; }
+        else if (i2 == id) { ia = i0; ib = i1; }
+        else continue;
+        for (uint j = i + 1u; j < d; j++)
+        {
+            uint tj = VertexTriIndex[off + j];
+            uint j0 = IndexBuffer[tj * 3u];
+            uint j1 = IndexBuffer[tj * 3u + 1u];
+            uint j2 = IndexBuffer[tj * 3u + 2u];
+            uint ja = 0u;
+            uint jb = 0u;
+            if (j0 == id) { ja = j1; jb = j2; }
+            else if (j1 == id) { ja = j0; jb = j2; }
+            else if (j2 == id) { ja = j0; jb = j1; }
+            else continue;
+            bool share = (ia == ja) || (ia == jb) || (ib == ja) || (ib == jb);
+            if (share) FanUnion(off + i, off + j);
+        }
+    }
+    for (uint i = 0u; i < d; i++)
+    {
+        uint root = FanFind(off + i);
+        VertexScratchA[off + i] = root;
+    }
+    // Component identity is the minimum triangle index, independent of the
+    // atomic incident-list order. Fan 0 is the component with the smallest
+    // triangle index and keeps the original vertex slot.
+    for (uint i = 0u; i < d; i++)
+    {
+        uint rooti = VertexScratchA[off + i];
+        uint minTri = 0xFFFFFFFFu;
+        for (uint j = 0u; j < d; j++)
+        {
+            if (VertexScratchA[off + j] == rooti)
+            {
+                uint tj = VertexTriIndex[off + j];
+                if (tj < minTri) minTri = tj;
+            }
+        }
+        VertexFanOrdinal[off + i] = minTri;
+    }
+    uint maxOrd = 0u;
+    for (uint i = 0u; i < d; i++)
+    {
+        uint cm = VertexFanOrdinal[off + i];
+        uint ord = 0u;
+        for (uint j = 0u; j < d; j++)
+        {
+            uint mj = VertexFanOrdinal[off + j];
+            if (mj < cm)
+            {
+                bool first = true;
+                for (uint k = 0u; k < d; k++)
+                {
+                    if (k < j && VertexFanOrdinal[off + k] == mj) { first = false; break; }
+                }
+                if (first) ord++;
+            }
+        }
+        VertexScratchA[off + i] = ord;
+        if (ord > maxOrd) maxOrd = ord;
+    }
+    for (uint i = 0u; i < d; i++)
+    {
+        VertexFanOrdinal[off + i] = VertexScratchA[off + i];
+    }
+    VertexSplitCount[id] = maxOrd;
+}
+
+[numthreads(64, 1, 1)]
+void CSVertexSplitReduce(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(VERTEX_BLOCKS)) return;
+    uint start = id * 256u;
+    uint sum = 0u;
+    for (uint i = 0u; i < 256u; i++)
+    {
+        uint v = start + i;
+        if (v < uint(TOTAL_VERTEX_SLOTS)) sum += VertexSplitCount[v];
+    }
+    BlockSums[id] = sum;
+}
+
+[numthreads(1, 1, 1)]
+void CSVertexSplitScanBlocks(uint id : SV_DispatchThreadID)
+{
+    uint total = 0u;
+    for (uint b = 0u; b < uint(VERTEX_BLOCKS); b++)
+    {
+        BlockOffsets[b] = total;
+        total += BlockSums[b];
+    }
+    SplitAux[1] = total;
+    Counters[3] = total;
+    if (total > uint(MAX_SPLIT_VERTICES)) SplitAux[2] = 1u;
+}
+
+[numthreads(256, 1, 1)]
+void CSVertexSplitScatter(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint block = gid.x;
+    uint v = block * 256u + gi;
+    uint count = v < uint(TOTAL_VERTEX_SLOTS) ? VertexSplitCount[v] : 0u;
+    gScan[gi] = count;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint offset = 1u; offset < 256u; offset <<= 1u)
+    {
+        uint vv = (gi >= offset) ? gScan[gi - offset] : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        gScan[gi] = gScan[gi] + vv;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint local = (gi == 0u) ? 0u : gScan[gi - 1u];
+    uint write = BlockOffsets[block] + local;
+    if (v < uint(TOTAL_VERTEX_SLOTS)) VertexSplitOffset[v] = write;
+}
+
+[numthreads(64, 1, 1)]
+void CSSplitAssign(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(TOTAL_VERTEX_SLOTS)) return;
+    uint activeFaceCount = min(Counters[2], uint(FACE_POOL_FACES));
+    uint splitBase = uint(NCELLS) + activeFaceCount * 2u;
+    if (id >= splitBase) return;
+    uint d = VertexIncCount[id];
+    if (d == 0u) return;
+    if (VertexIncCursor[id] < d) return;
+    uint off = VertexIncCursor[id] - d;
+    if (off + d > uint(VERTEX_INCIDENCE_CAPACITY)) return;
+    for (uint i = 0u; i < d; i++)
+    {
+        uint ord = VertexFanOrdinal[off + i];
+        if (ord == 0u) continue;
+        uint si = VertexSplitOffset[id] + ord - 1u;
+        if (si >= uint(MAX_SPLIT_VERTICES)) continue;
+        uint newSlot = splitBase + si;
+        if (newSlot >= uint(TOTAL_VERTEX_SLOTS)) continue;
+        VertexPositions[newSlot] = VertexPositions[id];
+        VertexNormals[newSlot] = float4(0.0, 0.0, 0.0, VertexNormals[id].w);
+        SplitVertexMeta[si] = id | (ord << 24u);
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSSplitReindex(uint id : SV_DispatchThreadID)
+{
+    uint triCount = Counters[0] / 3u;
+    if (id >= triCount) return;
+    if (Counters[3] == 0u) return;
+    uint activeFaceCount = min(Counters[2], uint(FACE_POOL_FACES));
+    uint splitBase = uint(NCELLS) + activeFaceCount * 2u;
+    for (uint c = 0u; c < 3u; c++)
+    {
+        uint v = IndexBuffer[id * 3u + c];
+        if (v >= uint(TOTAL_VERTEX_SLOTS)) continue;
+        if (VertexSplitCount[v] == 0u) continue;
+        uint off = VertexIncOffset[v];
+        uint d = VertexIncCount[v];
+        for (uint i = 0u; i < d; i++)
+        {
+            if (VertexTriIndex[off + i] == id)
+            {
+                uint ord = VertexFanOrdinal[off + i];
+                if (ord > 0u)
+                {
+                    uint si = VertexSplitOffset[v] + ord - 1u;
+                    if (si < uint(MAX_SPLIT_VERTICES))
+                    {
+                        uint newSlot = splitBase + si;
+                        if (newSlot < uint(TOTAL_VERTEX_SLOTS)) IndexBuffer[id * 3u + c] = newSlot;
+                    }
+                }
+                break;
+            }
+        }
+    }
+}
+
+[numthreads(1, 1, 1)]
+void CSBuildIndirectArgs(uint id : SV_DispatchThreadID)
+{
+    uint count = Counters[0];
+    IndirectArgs[0] = count;
+    IndirectArgs[1] = count > 0u ? 1u : 0u;
+    IndirectArgs[2] = 0u;
+    IndirectArgs[3] = 0u;
+}
+
+// ---------------------------------------------------------------------------
+// Production shading normals from the final GPU index buffer.
+// Area-weighted incident face normals are accumulated with order-independent
+// integer atomics (deterministic), then normalized. This keeps shading normals
+// consistent with the actual emitted geometry at non-smooth field seams
+// (cave SmoothMax, brow min, LOD transitions) where the analytic gradient can
+// point across a crease. Geometry generation itself is unchanged.
+// ---------------------------------------------------------------------------
+static const float NORMAL_ACCUM_SCALE = 1048576.0;
+
+[numthreads(64, 1, 1)]
+void CSClearNormalAccum(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(NCELLS) + 2u * uint(FACE_POOL_FACES)) return;
+    NormalAccum[id] = int4(0, 0, 0, 0);
+}
+
+[numthreads(64, 1, 1)]
+void CSAccumulateNormals(uint id : SV_DispatchThreadID)
+{
+    uint triCount = Counters[0] / 3u;
+    if (id >= triCount) return;
+    uint ia = IndexBuffer[id * 3u];
+    uint ib = IndexBuffer[id * 3u + 1u];
+    uint ic = IndexBuffer[id * 3u + 2u];
+    if (ia >= uint(NCELLS) + 2u * uint(FACE_POOL_FACES) || ib >= uint(NCELLS) + 2u * uint(FACE_POOL_FACES) || ic >= uint(NCELLS) + 2u * uint(FACE_POOL_FACES)) return;
+    if (VertexPositions[ia].w <= 0.5 || VertexPositions[ib].w <= 0.5 || VertexPositions[ic].w <= 0.5) return;
+    float3 pa = VertexPositions[ia].xyz;
+    float3 pb = VertexPositions[ib].xyz;
+    float3 pc = VertexPositions[ic].xyz;
+    float3 c = cross(pb - pa, pc - pa);
+    int3 q = int3(round(c * NORMAL_ACCUM_SCALE));
+    InterlockedAdd(NormalAccum[ia].x, q.x); InterlockedAdd(NormalAccum[ia].y, q.y); InterlockedAdd(NormalAccum[ia].z, q.z);
+    InterlockedAdd(NormalAccum[ib].x, q.x); InterlockedAdd(NormalAccum[ib].y, q.y); InterlockedAdd(NormalAccum[ib].z, q.z);
+    InterlockedAdd(NormalAccum[ic].x, q.x); InterlockedAdd(NormalAccum[ic].y, q.y); InterlockedAdd(NormalAccum[ic].z, q.z);
+}
+
+[numthreads(64, 1, 1)]
+void CSFinalizeNormals(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(NCELLS) + 2u * uint(FACE_POOL_FACES)) return;
+    if (VertexPositions[id].w <= 0.5) return;
+    int3 s = NormalAccum[id].xyz;
+    float3 n = float3(float(s.x), float(s.y), float(s.z));
+    float len = length(n);
+    n = len > 1e-8 ? n / len : float3(0.0, 1.0, 0.0);
+    float lod = VertexNormals[id].w;
+    VertexNormals[id] = float4(n, lod);
+}
+
+// ---------------------------------------------------------------------------
+// Phase C: deterministic per-corner (crease-aware) shading normals.
+// A single vertex normal cannot represent a connected but sharply folded
+// link (thin cave rims, brows, overhangs). For each triangle corner this
+// accumulates area-weighted incident face normals whose direction is within
+// the crease limit of the corner's own triangle face, then normalizes. This
+// changes only the normal representation; positions, indices and topology
+// stay unchanged. Geometry diagnostics still report geometric orientation
+// separately, so an inverted triangle cannot be hidden by corner normals.
+// ---------------------------------------------------------------------------
+static const uint CORNER_NORMAL_MAX_TRIANGLES = 262144u;
+static const float CORNER_CREASE_COS = 0.75;
+// Integer accumulation makes the corner sum independent of GPU incident-list order.
+static const float CORNER_ACCUM_SCALE = 65536.0;
+
+[numthreads(64, 1, 1)]
+void CSCornerNormals(uint id : SV_DispatchThreadID)
+{
+    if (id >= CORNER_NORMAL_MAX_TRIANGLES) return;
+    uint indexCount = Counters[0];
+    if (id * 3u + 2u >= indexCount) return;
+    uint activeFaceCount = min(Counters[2], uint(FACE_POOL_FACES));
+    uint splitBase = uint(NCELLS) + activeFaceCount * 2u;
+    uint cornerIndex = id * 3u;
+    uint idx[3] = { IndexBuffer[cornerIndex], IndexBuffer[cornerIndex + 1u], IndexBuffer[cornerIndex + 2u] };
+    float3 p0 = VertexPositions[idx[0]].xyz;
+    float3 p1 = VertexPositions[idx[1]].xyz;
+    float3 p2 = VertexPositions[idx[2]].xyz;
+    float3 fn = cross(p1 - p0, p2 - p0);
+    float fnLen = length(fn);
+    float3 fnN = fnLen > 1e-12 ? fn / fnLen : float3(0.0, 1.0, 0.0);
+    for (uint c = 0u; c < 3u; c++)
+    {
+        uint slot = idx[c];
+        uint src = slot;
+        if (slot >= splitBase)
+        {
+            uint si = slot - splitBase;
+            if (si < uint(MAX_SPLIT_VERTICES)) src = SplitVertexMeta[si] & 0x00FFFFFFu;
+        }
+        int3 iacc = int3(0, 0, 0);
+        if (src < uint(TOTAL_VERTEX_SLOTS))
+        {
+            uint off = VertexIncOffset[src];
+            uint cnt = VertexIncCount[src];
+            if (off + cnt > uint(VERTEX_INCIDENCE_CAPACITY)) cnt = 0u;
+            for (uint j = 0u; j < cnt; j++)
+            {
+                uint nt = VertexTriIndex[off + j];
+                if (nt * 3u + 2u >= indexCount) continue;
+                uint q0 = IndexBuffer[nt * 3u];
+                uint q1 = IndexBuffer[nt * 3u + 1u];
+                uint q2 = IndexBuffer[nt * 3u + 2u];
+                float3 a = VertexPositions[q0].xyz;
+                float3 b = VertexPositions[q1].xyz;
+                float3 d = VertexPositions[q2].xyz;
+                float3 nn = cross(b - a, d - a);
+                float nl = length(nn);
+                if (nl > 1e-12 && dot(nn / nl, fnN) >= CORNER_CREASE_COS)
+                    iacc += int3(round(nn * CORNER_ACCUM_SCALE));
+            }
+        }
+        float3 acc = float3(float(iacc.x), float(iacc.y), float(iacc.z));
+        float al = length(acc);
+        float3 n = al > 1e-12 ? acc / al : fnN;
+        CornerNormals[cornerIndex + c] = float4(n, 0.0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPU-side geometry diagnosis (called only by tests/diagnostics after build;
+// never part of the production draw path). Distinguishes geometric triangle
+// orientation from interpolated vertex (shading) normals and from the expected
+// outward density gradient.
+// ---------------------------------------------------------------------------
+void DiagSlotOwner(uint slot, out float region, out float lod, out float isFace)
+{
+    uint activeFaceCount = min(Counters[2], uint(FACE_POOL_FACES));
+    uint splitBase = uint(NCELLS) + activeFaceCount * 2u;
+    uint ownerSlot = slot;
+    if (slot >= splitBase)
+    {
+        uint si = slot - splitBase;
+        uint m = SplitVertexMeta[si];
+        ownerSlot = m & 0x00FFFFFFu;
+    }
+    if (ownerSlot >= uint(NCELLS))
+    {
+        uint fi = (ownerSlot - uint(NCELLS)) / 2u;
+        uint m = FaceVertexMeta[fi];
+        region = float(m & 0xFFu);
+        lod = float((m >> 8u) & 0xFFu);
+        isFace = 1.0;
+    }
+    else
+    {
+        uint r = ownerSlot / uint(MAX_CELLS_PER_REGION);
+        region = float(r);
+        lod = float(RegionLods[r]);
+        isFace = 0.0;
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSDiagnoseGeometry(uint id : SV_DispatchThreadID)
+{
+    if (id >= uint(GEOM_DIAG_MAX_TRIS)) return;
+    uint triCount = Counters[0] / 3u;
+    if (id >= triCount) return;
+    uint ia = IndexBuffer[id * 3u];
+    uint ib = IndexBuffer[id * 3u + 1u];
+    uint ic = IndexBuffer[id * 3u + 2u];
+    float3 pa = VertexPositions[ia].xyz;
+    float3 pb = VertexPositions[ib].xyz;
+    float3 pc = VertexPositions[ic].xyz;
+    float3 crossv = cross(pb - pa, pc - pa);
+    float area2 = length(crossv);
+    float3 geo = area2 > 1e-12 ? crossv / area2 : float3(0.0, 1.0, 0.0);
+    float3 na = VertexNormals[ia].xyz;
+    float3 nb = VertexNormals[ib].xyz;
+    float3 nc = VertexNormals[ic].xyz;
+    float3 nsum = na + nb + nc;
+    float3 shading = length(nsum) > 1e-6 ? normalize(nsum) : geo;
+    float3 triCenter = (pa + pb + pc) / 3.0;
+    float ra, la, fa, rb, lb, fb, rc, lc, fc;
+    DiagSlotOwner(ia, ra, la, fa);
+    DiagSlotOwner(ib, rb, lb, fb);
+    DiagSlotOwner(ic, rc, lc, fc);
+    int expectedLod = max(int(la), max(int(lb), int(lc)));
+    float3 expected = DensityNormal(triCenter, expectedLod);
+    float dotGeoExpected = dot(geo, expected);
+    float dotShadingExpected = dot(shading, expected);
+    float dotGeoShading = dot(geo, shading);
+    float dotA = length(na) > 1e-6 ? dot(normalize(na), DensityNormal(pa, int(la))) : 0.0;
+    float dotB = length(nb) > 1e-6 ? dot(normalize(nb), DensityNormal(pb, int(lb))) : 0.0;
+    float dotC = length(nc) > 1e-6 ? dot(normalize(nc), DensityNormal(pc, int(lc))) : 0.0;
+    uint o = id * uint(GEOM_DIAG_STRIDE);
+    GeometryDiagnostic[o + 0u] = float4(float(id), float(ia), float(ib), float(ic));
+    GeometryDiagnostic[o + 1u] = float4(pa, area2);
+    GeometryDiagnostic[o + 2u] = float4(pb, dotGeoExpected);
+    GeometryDiagnostic[o + 3u] = float4(pc, dotShadingExpected);
+    GeometryDiagnostic[o + 4u] = float4(geo, dotGeoShading);
+    GeometryDiagnostic[o + 5u] = float4(shading, 0.0);
+    GeometryDiagnostic[o + 6u] = float4(expected, 0.0);
+    GeometryDiagnostic[o + 7u] = float4(ra, la, rb, lb);
+    GeometryDiagnostic[o + 8u] = float4(rc, lc, fa, fb);
+    GeometryDiagnostic[o + 9u] = float4(dotA, dotB, dotC, fc);
+}
+
+[numthreads(64, 1, 1)]
+void CSDiagnoseVertices(uint id : SV_DispatchThreadID)
+{
+    uint totalSlots = uint(NCELLS) + 2u * uint(FACE_POOL_FACES);
+    if (id >= totalSlots) return;
+    uint activeFaceCount = min(Counters[2], uint(FACE_POOL_FACES));
+    uint activeFaceVerts = activeFaceCount * 2u;
+    uint splitBase = uint(NCELLS) + activeFaceVerts;
+    uint splitCount = Counters[3];
+    uint ownerSlot = id;
+    if (id >= splitBase)
+    {
+        uint si = id - splitBase;
+        if (si >= splitCount || si >= uint(MAX_SPLIT_VERTICES)) return;
+        ownerSlot = SplitVertexMeta[si] & 0x00FFFFFFu;
+    }
+    else if (id >= uint(NCELLS) && (id - uint(NCELLS)) >= activeFaceVerts) return;
+    if (VertexPositions[id].w <= 0.5) return;
+    float3 p = VertexPositions[id].xyz;
+    float3 stored = VertexNormals[id].xyz;
+    int vertexLod;
+    if (ownerSlot >= uint(NCELLS))
+    {
+        uint fi = (ownerSlot - uint(NCELLS)) / 2u;
+        vertexLod = int((FaceVertexMeta[fi] >> 8u) & 0xFFu);
+    }
+    else
+    {
+        uint r = ownerSlot / uint(MAX_CELLS_PER_REGION);
+        vertexLod = LodOf(int(r));
+    }
+    float3 analytic = DensityNormal(p, vertexLod);
+    float d = (length(stored) > 1e-6 && length(analytic) > 1e-6) ? dot(normalize(stored), analytic) : 0.0;
+    VertexDiagnostic[id] = float4(analytic, d);
+}

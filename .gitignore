@@ -1,0 +1,51 @@
+# Unity
+Library/
+Temp/
+Obj/
+Logs/
+UserSettings/
+Build/
+Builds/
+MemoryCaptures/
+Recordings/
+
+# Unity generated / temp
+*.pidb
+*.booproj
+*.svclog
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+*.apk
+*.aab
+*.unitypackage
+
+# IDE / OS
+.vs/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.user
+*.csproj
+*.sln
+
+# Generated test / audit artifacts
+TestResults*.xml
+Snapshots/
+V3Audit/*.log
+V3Audit/__pycache__/
+screenshots/
+buffer
+out
+rationale
+*.log
+
+# Local tooling / caches
+.freebuff/
+.cloud-attachments/
+__pycache__/
+
+# Large generated diagnostic binaries
+*.bin

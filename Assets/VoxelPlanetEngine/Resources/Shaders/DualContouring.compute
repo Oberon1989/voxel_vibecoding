@@ -1,0 +1,730 @@
+#pragma kernel ResetMeshCounters
+#pragma kernel BuildLeafMesh
+#pragma kernel BuildMeshArgs
+
+#include "Common/PlanetCommon.hlsl"
+
+// ===========================================================================
+//  Stage 3/4: Dual Contouring + QEF over the visible octree leaves.
+//
+//  One thread group per visible leaf. The group samples a corner grid of the
+//  density field into groupshared memory (Hermite data: value plus a gradient
+//  derived from the same samples, so neighbouring cells agree on shared
+//  corners), then every thread solves the QEF of one cell and places a vertex
+//  inside that cell.
+//
+//  Watertightness: a quad is owned by the leaf that contains the cell on the
+//  positive side of the sign-changing edge, so every interior edge is emitted
+//  exactly once. The sampled grid carries a one-cell halo on the negative
+//  sides and a one-cell margin on the positive sides, so equal-depth
+//  neighbours sample the same corners and compute bit-identical vertices
+//  where their patches meet.
+//
+//  LOD seams (Stage 4, 2:1): vertices are never moved, so both leaves keep
+//  their exact QEF surface. A face shared with a leaf one level coarser is
+//  closed by the *fine* side with a transition band: the quad uniform DC would
+//  build across the seam collapses into one or two triangles that weld the two
+//  fine boundary vertices to the coarse cell's vertex (a coarse cell spans 2x2
+//  of ours in the face plane). The coarse side skips the quads that would reach
+//  into the seam, so every seam polygon is emitted exactly once.
+// ===========================================================================
+
+#define CELLS 4                                  // owned cells per leaf edge
+#define GRID_CELLS (CELLS + 1)                   // cells -1 .. CELLS-1
+#define GRID_CORNERS (CELLS + 3)                 // corners -1 .. CELLS+1
+#define CELL_COUNT (GRID_CELLS * GRID_CELLS * GRID_CELLS)
+#define CORNER_COUNT (GRID_CORNERS * GRID_CORNERS * GRID_CORNERS)
+#define OWNED_CELL_COUNT (CELLS * CELLS * CELLS)
+#define VERTEX_SLOT_COUNT CELL_COUNT
+
+struct OctreeNodeDC
+{
+    float4 centerSize; // xyz: centre (planet space m), w: size (m)
+    int4   meta;       // x parent, y firstChild, z depth, w reserved
+    int4   state;      // x isLeaf, y subtreeMaxDepth, z lodDesiredDepth, w balanceRequirement
+    int4   requests;   // x flags
+};
+
+StructuredBuffer<PlanetDesc>        _Planet;
+StructuredBuffer<OctreeNodeDC>      _Nodes;
+StructuredBuffer<uint>              _Children;
+StructuredBuffer<uint>              _VisibleLeaves;
+StructuredBuffer<uint>              _LeafCounters;    // octree counters: x free, y nodeCount, z visibleLeaves
+RWStructuredBuffer<float4>          _VertexPositions; // xyz planet-space position
+RWStructuredBuffer<float4>          _VertexNormals;   // xyz normal
+RWStructuredBuffer<uint>            _Indices;
+RWStructuredBuffer<uint>            _MeshCounters;    // 0 quads, 1 indices, 2 leaves meshed, 3 overflow
+RWStructuredBuffer<uint>            _MeshArgs;
+
+int _MaxLeaves;
+int _LeafSlotStride; // leaf slots per dispatch row (a dispatch is limited to 65535 groups)
+int _VertexCapacity;
+int _IndexCapacity;
+
+groupshared float sDensity[CORNER_COUNT];
+groupshared float3 sGradient[CORNER_COUNT];
+groupshared float3 sVertex[CELL_COUNT];
+
+// Stage 4 seam closing: for each of the 6 faces, the neighbouring leaf (if any).
+#define SEAM_WORK_ITEMS (6 * 2 * CELLS * (CELLS - 1))
+
+groupshared int sNeighborDepth[6];
+groupshared int sNeighborNode[6];
+groupshared float4 sNeighborOriginSize[6];
+groupshared float sCrossings[CELL_COUNT];
+
+// Cell corner order: bit0 = x, bit1 = y, bit2 = z.
+static const int EDGE_A[12] = { 0, 2, 4, 6, 0, 1, 4, 5, 0, 1, 2, 3 };
+static const int EDGE_B[12] = { 1, 3, 5, 7, 2, 3, 6, 7, 4, 5, 6, 7 };
+
+int CornerIndex(int3 c)
+{
+    return (c.x + 1) + GRID_CORNERS * ((c.y + 1) + GRID_CORNERS * (c.z + 1));
+}
+
+int CellIndex(int3 c)
+{
+    return (c.x + 1) + GRID_CELLS * ((c.y + 1) + GRID_CELLS * (c.z + 1));
+}
+
+int3 DecodeCorner(int index)
+{
+    uint i = (uint)index;
+    uint n = (uint)GRID_CORNERS;
+    return int3(i % n, (i / n) % n, i / (n * n)) + int3(-1, -1, -1);
+}
+
+int3 DecodeCell(int index)
+{
+    uint i = (uint)index;
+    uint n = (uint)GRID_CELLS;
+    return int3(i % n, (i / n) % n, i / (n * n)) + int3(-1, -1, -1);
+}
+
+int3 DecodeOwnedCell(int index)
+{
+    uint i = (uint)index;
+    uint n = (uint)CELLS;
+    return int3(i % n, (i / n) % n, i / (n * n));
+}
+
+int3 FaceDir(int f)
+{
+    return int3(f == 0 ? 1 : (f == 1 ? -1 : 0),
+                f == 2 ? 1 : (f == 3 ? -1 : 0),
+                f == 4 ? 1 : (f == 5 ? -1 : 0));
+}
+
+int FindLeafAt(float3 p)
+{
+    OctreeNodeDC root = _Nodes[0];
+    float3 half = 0.5 * root.centerSize.w;
+    if (any(abs(p - root.centerSize.xyz) > half * 1.001))
+    {
+        return -1;
+    }
+
+    int index = 0;
+    OctreeNodeDC node = root;
+    int guard = 0;
+    while (node.state.x == 0 && guard < 32)
+    {
+        int ox = p.x > node.centerSize.x ? 1 : 0;
+        int oy = p.y > node.centerSize.y ? 1 : 0;
+        int oz = p.z > node.centerSize.z ? 1 : 0;
+        int octant = ox | (oy << 1) | (oz << 2);
+        int slot = node.meta.y + octant;
+        if (slot < 0)
+        {
+            return -1;
+        }
+        index = (int)_Children[slot];
+        node = _Nodes[index];
+        guard++;
+    }
+
+    return node.state.x == 1 ? index : -1;
+}
+
+// Inverse of a symmetric 3x3 (the QEF normal matrix is always symmetric, so the
+// cofactor matrix equals its own transpose). Returns false for a singular system.
+float3x3 InvertSymmetric3x3(float3x3 m, out bool ok)
+{
+    float det = determinant(m);
+    ok = abs(det) > 1e-12;
+
+    float3x3 c;
+    c[0][0] =  (m[1][1] * m[2][2] - m[1][2] * m[2][1]);
+    c[0][1] = -(m[0][1] * m[2][2] - m[0][2] * m[2][1]);
+    c[0][2] =  (m[0][1] * m[1][2] - m[0][2] * m[1][1]);
+    c[1][0] = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]);
+    c[1][1] =  (m[0][0] * m[2][2] - m[0][2] * m[2][0]);
+    c[1][2] = -(m[0][0] * m[1][2] - m[0][2] * m[1][0]);
+    c[2][0] =  (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    c[2][1] = -(m[0][0] * m[2][1] - m[0][1] * m[2][0]);
+    c[2][2] =  (m[0][0] * m[1][1] - m[0][1] * m[1][0]);
+
+    return ok ? c / det : float3x3(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+}
+
+// Tikhonov-regularised QEF: minimise ||ATA * x - ATb|| with a small ridge term so a
+// flat cell (rank-deficient system) still yields a stable point near the mass point.
+// A leaf found by the probe is only a real seam neighbour if it actually contains the probe
+// point and is one LOD step away. A stale/free slot in the node buffer otherwise becomes a
+// "neighbour" far away and the seam snaps the vertex across the planet.
+bool BoxIsNeighborOf(float4 box, float3 probe, float mySize)
+{
+    float3 lo = box.xyz - box.w * 0.5;
+    float3 hi = box.xyz + box.w * 0.5;
+    float eps = max(box.w * 0.01, 0.001);
+    bool inside = all(probe >= lo - eps) && all(probe <= hi + eps);
+    float ratio = box.w / max(mySize, 1e-3);
+    bool oneStep = abs(ratio - 2.0) < 0.05 || abs(ratio - 0.5) < 0.05;
+    return inside && oneStep;
+}
+
+float Component(float3 v, int axis)
+{
+    return axis == 0 ? v.x : (axis == 1 ? v.y : v.z);
+}
+
+float3 WithComponent(float3 v, int axis, float x)
+{
+    if (axis == 0)
+    {
+        v.x = x;
+    }
+    else if (axis == 1)
+    {
+        v.y = x;
+    }
+    else
+    {
+        v.z = x;
+    }
+    return v;
+}
+
+
+int ComponentI(int3 v, int axis)
+{
+    return axis == 0 ? v.x : (axis == 1 ? v.y : v.z);
+}
+
+int3 SetComponent(int3 v, int axis, int x)
+{
+    if (axis == 0)
+    {
+        v.x = x;
+    }
+    else if (axis == 1)
+    {
+        v.y = x;
+    }
+    else
+    {
+        v.z = x;
+    }
+    return v;
+}
+
+// Writes a triangle with the winding that faces -gradient (density grows into the solid).
+void WriteTriangle(uint at, uint a, uint b, uint c, float3 pa, float3 pb, float3 pc, float3 outward)
+{
+    float3 normal = cross(pb - pa, pc - pa);
+    if (dot(normal, outward) < 0.0)
+    {
+        uint swap = b;
+        b = c;
+        c = swap;
+    }
+
+    _Indices[at + 0u] = a;
+    _Indices[at + 1u] = b;
+    _Indices[at + 2u] = c;
+}
+
+float3 SolveQEF(float3x3 ata, float3 atb, float3 massPoint, float3 cellMin, float3 cellMax)
+{
+    float trace = ata[0][0] + ata[1][1] + ata[2][2];
+    float ridge = max(trace, 1e-6) * 0.02;
+
+    float3x3 m = ata;
+    m[0][0] += ridge;
+    m[1][1] += ridge;
+    m[2][2] += ridge;
+
+    bool ok;
+    float3x3 inverse = InvertSymmetric3x3(m, ok);
+    float3 solved = ok ? mul(inverse, atb) : massPoint;
+
+    float cellSize = max(cellMax.x - cellMin.x, 1e-4);
+    if (!ok || any(isnan(solved)) || any(isinf(solved)) || distance(solved, massPoint) > 2.0 * cellSize)
+    {
+        solved = massPoint;
+    }
+
+    // A DC vertex must live inside its own cell.
+    float3 inset = (cellMax - cellMin) * 0.01;
+    return clamp(solved, cellMin + inset, cellMax - inset);
+}
+
+[numthreads(1, 1, 1)]
+void ResetMeshCounters(uint3 id : SV_DispatchThreadID)
+{
+    _MeshCounters[0] = 0u;
+    _MeshCounters[1] = 0u;
+    _MeshCounters[2] = 0u;
+    _MeshCounters[3] = 0u;
+    _MeshCounters[4] = 0u; // transition-band polygons
+    _MeshCounters[5] = 0u; // seam faces found
+    _MeshCounters[6] = 0u; // seam edges with a sign change
+    _MeshCounters[7] = 0u; // seam polygons welded to a meshed coarse cell
+    _MeshCounters[8] = 0u; // quads dropped by the seam rule
+    _MeshCounters[9] = 0u; // seam work items whose first cell has a surface
+}
+
+// ---------------------------------------------------------------------------
+//  One group per visible leaf: sample Hermite data over the leaf plus its halo,
+//  place one vertex per cell, then connect every sign-changing edge the leaf
+//  owns (interior edges and edges on its negative faces).
+// ---------------------------------------------------------------------------
+[numthreads(CELL_COUNT, 1, 1)]
+void BuildLeafMesh(uint3 groupId : SV_GroupID, uint threadIndex : SV_GroupIndex)
+{
+    uint slot = groupId.x + groupId.y * (uint)_LeafSlotStride;
+    // Slots past the compacted leaf count still hold the previous frame's indices; meshing them
+    // would draw stale leaves on top of the real surface.
+    if (slot >= (uint)_MaxLeaves || slot >= _LeafCounters[2])
+    {
+        return;
+    }
+
+    uint nodeIndex = _VisibleLeaves[slot];
+    OctreeNodeDC node = _Nodes[nodeIndex];
+    if (node.state.x != 1)
+    {
+        return; // only leaves carry a surface patch
+    }
+
+    float size = node.centerSize.w;
+    float3 origin = node.centerSize.xyz - 0.5 * size;
+    float cellSize = size / (float)CELLS;
+    int myDepth = node.meta.z;
+
+    // 1) Density on the corner grid: one cell of halo below/left/front and one cell of
+    //    margin above/right/back (so shared face corners get central differences).
+    for (uint s = threadIndex; s < (uint)CORNER_COUNT; s += (uint)CELL_COUNT)
+    {
+        int3 c = DecodeCorner((int)s);
+        float3 p = origin + float3(c) * cellSize;
+        sDensity[s] = SampleDensityLod(_Planet[0], p, cellSize);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // 2) Gradients from those samples (central differences inside, one-sided on the
+    //    border): cells that share a corner therefore share identical Hermite data.
+    for (uint g = threadIndex; g < (uint)CORNER_COUNT; g += (uint)CELL_COUNT)
+    {
+        int3 c = DecodeCorner((int)g);
+        int xm = max(c.x - 1, -1);
+        int xp = min(c.x + 1, CELLS + 1);
+        int ym = max(c.y - 1, -1);
+        int yp = min(c.y + 1, CELLS + 1);
+        int zm = max(c.z - 1, -1);
+        int zp = min(c.z + 1, CELLS + 1);
+
+        float gx = (sDensity[CornerIndex(int3(xp, c.y, c.z))] - sDensity[CornerIndex(int3(xm, c.y, c.z))])
+                   / (float)(xp - xm);
+        float gy = (sDensity[CornerIndex(int3(c.x, yp, c.z))] - sDensity[CornerIndex(int3(c.x, ym, c.z))])
+                   / (float)(yp - ym);
+        float gz = (sDensity[CornerIndex(int3(c.x, c.y, zp))] - sDensity[CornerIndex(int3(c.x, c.y, zm))])
+                   / (float)(zp - zm);
+
+        sGradient[g] = float3(gx, gy, gz) / cellSize;
+    }
+
+    // 3) Neighbour lookup for the seam rule (one thread per face).
+    if (threadIndex < 6u)
+    {
+        int3 dir = FaceDir((int)threadIndex);
+        float3 probe = node.centerSize.xyz + float3(dir) * (size * 0.5 + max(size * 0.01, 0.001));
+        int neighborIndex = FindLeafAt(probe);
+
+        int depth = -1;
+        float4 originSize = float4(0.0, 0.0, 0.0, 0.0);
+        if (neighborIndex >= 0)
+        {
+            OctreeNodeDC neighbor = _Nodes[neighborIndex];
+            if (neighbor.state.x == 1 && BoxIsNeighborOf(neighbor.centerSize, probe, size))
+            {
+                depth = neighbor.meta.z;
+                originSize = float4(neighbor.centerSize.xyz - 0.5 * neighbor.centerSize.w,
+                                    neighbor.centerSize.w);
+            }
+        }
+        sNeighborDepth[threadIndex] = depth;
+        sNeighborOriginSize[threadIndex] = originSize;
+        sNeighborNode[threadIndex] = depth >= 0 ? neighborIndex : -1;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    int3 cell = DecodeCell((int)threadIndex);
+    float3 cellMin = origin + float3(cell) * cellSize;
+    float3 cellMax = cellMin + cellSize;
+
+    float3 cornerPos[8];
+    float cornerDensity[8];
+    float3 cornerGradient[8];
+
+    [unroll]
+    for (int cc = 0; cc < 8; cc++)
+    {
+        int3 offset = int3(cc & 1, (cc >> 1) & 1, (cc >> 2) & 1);
+        int3 gc = cell + offset;
+        int gi = CornerIndex(gc);
+        cornerPos[cc] = origin + float3(gc) * cellSize;
+        cornerDensity[cc] = sDensity[gi];
+        cornerGradient[cc] = sGradient[gi];
+    }
+
+    float3x3 ata = float3x3(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    float3 atb = float3(0.0, 0.0, 0.0);
+    float3 massPoint = float3(0.0, 0.0, 0.0);
+    float3 normalSum = float3(0.0, 0.0, 0.0);
+    int crossings = 0;
+
+    [unroll]
+    for (int e = 0; e < 12; e++)
+    {
+        int a = EDGE_A[e];
+        int b = EDGE_B[e];
+        float d0 = cornerDensity[a];
+        float d1 = cornerDensity[b];
+        if ((d0 < 0.0) == (d1 < 0.0))
+        {
+            continue; // both solid or both air
+        }
+
+        float denominator = d0 - d1;
+        float t = abs(denominator) > 1e-9 ? d0 / denominator : 0.5;
+        float3 p = lerp(cornerPos[a], cornerPos[b], t);
+
+        float3 gradient = lerp(cornerGradient[a], cornerGradient[b], t);
+        float lengthGradient = length(gradient);
+        if (lengthGradient < 1e-6)
+        {
+            continue;
+        }
+
+        // Density grows into the solid, so the outward normal is -gradient.
+        float3 n = -gradient / lengthGradient;
+        ata += float3x3(n.x * n, n.y * n, n.z * n);
+        atb += n * dot(n, p);
+        massPoint += p;
+        normalSum += n;
+        crossings++;
+    }
+
+    float3 vertex = 0.5 * (cellMin + cellMax);
+    if (crossings > 0)
+    {
+        vertex = SolveQEF(ata, atb, massPoint / (float)crossings, cellMin, cellMax);
+    }
+
+    // A coarse cell that touches a finer leaf is the coarse half of a 2:1 transition. Its single
+    // QEF point cannot follow the fine surface inside the cell, so it would rise out of the seam
+    // as a tent when the transition band fans to it. Keeping it on the shared plane turns that
+    // tent into a flat bevel; the fine side keeps its own (unmoved) vertices.
+    [unroll]
+    for (int sf = 0; sf < 6; sf++)
+    {
+        if (sNeighborDepth[sf] != myDepth + 1)
+        {
+            continue;
+        }
+
+        int3 seamDir = FaceDir(sf);
+        int seamAxis = seamDir.x != 0 ? 0 : (seamDir.y != 0 ? 1 : 2);
+        bool positiveSeam = ComponentI(seamDir, seamAxis) > 0;
+        bool onSeamFace = positiveSeam
+            ? ComponentI(cell, seamAxis) == CELLS - 1
+            : ComponentI(cell, seamAxis) == 0;
+        if (!onSeamFace)
+        {
+            continue;
+        }
+
+        float seamPlane = Component(origin, seamAxis) +
+            (positiveSeam ? (float)CELLS * cellSize : 0.0);
+        vertex = WithComponent(vertex, seamAxis, seamPlane);
+    }
+
+    sVertex[threadIndex] = vertex;
+    sCrossings[threadIndex] = crossings > 0 ? 1.0 : 0.0;
+
+    float3 n = length(normalSum) > 1e-6 ? normalize(normalSum) : float3(0.0, 1.0, 0.0);
+    uint vertexIndex = slot * (uint)VERTEX_SLOT_COUNT + threadIndex;
+    if (vertexIndex < (uint)_VertexCapacity)
+    {
+        _VertexPositions[vertexIndex] = float4(vertex, 1.0);
+        _VertexNormals[vertexIndex] = float4(n, 0.0);
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    // 6) Quads: one per sign-changing edge along +x/+y/+z, owned by the cell whose minimum
+    //    corner starts that edge. Border edges now reach into the halo cell, so the patch
+    //    meets the neighbour's patch instead of leaving a one-cell gap.
+    if (threadIndex < (uint)OWNED_CELL_COUNT)
+    {
+        int3 owned = DecodeOwnedCell((int)threadIndex);
+        uint baseVertex = slot * (uint)VERTEX_SLOT_COUNT;
+
+        [unroll]
+        for (int axis = 0; axis < 3; axis++)
+        {
+            int3 b = int3(axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0);
+
+            // Both ends are grid corners, so the Hermite samples already hold them.
+            float d0 = sDensity[CornerIndex(owned)];
+            float d1 = sDensity[CornerIndex(owned + b)];
+            if ((d0 < 0.0) == (d1 < 0.0))
+            {
+                continue;
+            }
+
+            int3 c0;
+            int3 c1;
+            int3 c2;
+            int3 c3;
+
+            if (axis == 0)
+            {
+                c0 = owned;
+                c1 = owned + int3(0, -1, 0);
+                c2 = owned + int3(0, -1, -1);
+                c3 = owned + int3(0, 0, -1);
+            }
+            else if (axis == 1)
+            {
+                c0 = owned;
+                c1 = owned + int3(-1, 0, 0);
+                c2 = owned + int3(-1, 0, -1);
+                c3 = owned + int3(0, 0, -1);
+            }
+            else
+            {
+                c0 = owned;
+                c1 = owned + int3(-1, 0, 0);
+                c2 = owned + int3(-1, -1, 0);
+                c3 = owned + int3(0, -1, 0);
+            }
+
+            // A quad whose cells reach into the halo crosses the leaf face. Across an LOD seam
+            // the transition band owns that polygon (this leaf's band when the neighbour is
+            // coarser, the neighbour's band when it is finer), so it is never emitted twice and
+            // never welded to a halo vertex that ignores the LOD change.
+            bool crossesSeam =
+                ((c0.x < 0 || c1.x < 0 || c2.x < 0 || c3.x < 0) &&
+                    sNeighborDepth[1] >= 0 && sNeighborDepth[1] != myDepth) ||
+                ((c0.y < 0 || c1.y < 0 || c2.y < 0 || c3.y < 0) &&
+                    sNeighborDepth[3] >= 0 && sNeighborDepth[3] != myDepth) ||
+                ((c0.z < 0 || c1.z < 0 || c2.z < 0 || c3.z < 0) &&
+                    sNeighborDepth[5] >= 0 && sNeighborDepth[5] != myDepth);
+            if (crossesSeam)
+            {
+                uint skipCount;
+                InterlockedAdd(_MeshCounters[8], 1u, skipCount);
+                continue;
+            }
+
+            uint first;
+            InterlockedAdd(_MeshCounters[1], 6u, first);
+            if (first + 6u > (uint)_IndexCapacity)
+            {
+                InterlockedAdd(_MeshCounters[3], 1u, first);
+                continue;
+            }
+
+            uint v0 = baseVertex + (uint)CellIndex(c0);
+            uint v1 = baseVertex + (uint)CellIndex(c1);
+            uint v2 = baseVertex + (uint)CellIndex(c2);
+            uint v3 = baseVertex + (uint)CellIndex(c3);
+
+            // Reverse the loop when the starting corner is air, so the surface faces out.
+            if (d0 < 0.0)
+            {
+                uint swap = v1;
+                v1 = v3;
+                v3 = swap;
+            }
+
+            _Indices[first + 0u] = v0;
+            _Indices[first + 1u] = v1;
+            _Indices[first + 2u] = v2;
+            _Indices[first + 3u] = v0;
+            _Indices[first + 4u] = v2;
+            _Indices[first + 5u] = v3;
+
+            uint quad;
+            InterlockedAdd(_MeshCounters[0], 1u, quad);
+        }
+    }
+
+    // 7) Transition band (LOD seam, 2:1): the fine side of a seam closes it. A coarse cell
+    //    spans 2x2 of our face cells, so the quad uniform DC would build across the seam
+    //    collapses into one or two triangles welding our boundary vertices to that cell's
+    //    vertex. Every vertex keeps its QEF position, so neither side is distorted.
+    for (uint w = threadIndex; w < (uint)SEAM_WORK_ITEMS; w += (uint)CELL_COUNT)
+    {
+        uint rem = w;
+        int f = (int)(rem / (uint)(2 * CELLS * (CELLS - 1)));
+        rem %= (uint)(2 * CELLS * (CELLS - 1));
+        int tangentPick = (int)(rem / (uint)(CELLS * (CELLS - 1)));
+        rem %= (uint)(CELLS * (CELLS - 1));
+        int u = (int)(rem / (uint)(CELLS - 1));
+        int v = (int)(rem % (uint)(CELLS - 1)) + 1;
+
+        // Only a face shared with a leaf one level coarser needs a band: equal depth already
+        // matches vertex for vertex and the octree never allows a bigger jump.
+        if (sNeighborNode[f] < 0 || sNeighborDepth[f] != myDepth - 1)
+        {
+            continue;
+        }
+        uint seamStage;
+        InterlockedAdd(_MeshCounters[5], 1u, seamStage);
+
+        int3 dir = FaceDir(f);
+        int axisA = dir.x != 0 ? 0 : (dir.y != 0 ? 1 : 2);
+        int axisT = tangentPick == 0 ? (axisA + 1) % 3 : (axisA + 2) % 3;
+        int axisO = 3 - axisA - axisT;
+        bool positive = ComponentI(dir, axisA) > 0;
+
+        int3 edgeStart = int3(0, 0, 0);
+        edgeStart = SetComponent(edgeStart, axisA, positive ? CELLS : 0);
+        edgeStart = SetComponent(edgeStart, axisT, u);
+        edgeStart = SetComponent(edgeStart, axisO, v);
+        int3 edgeEnd = SetComponent(edgeStart, axisT, u + 1);
+
+        float d0 = sDensity[CornerIndex(edgeStart)];
+        float d1 = sDensity[CornerIndex(edgeEnd)];
+        if ((d0 < 0.0) == (d1 < 0.0))
+        {
+            continue;
+        }
+        InterlockedAdd(_MeshCounters[6], 1u, seamStage);
+
+        // The two of our cells that sit against the seam, and their mirror one cell beyond it.
+        int ourAxisCell = positive ? CELLS - 1 : 0;
+        int beyondAxisCell = positive ? CELLS : -1;
+
+        int3 ourLow = int3(0, 0, 0);
+        ourLow = SetComponent(ourLow, axisA, ourAxisCell);
+        ourLow = SetComponent(ourLow, axisT, u);
+        ourLow = SetComponent(ourLow, axisO, v - 1);
+        int3 ourHigh = SetComponent(ourLow, axisO, v);
+
+        if (sCrossings[CellIndex(ourLow)] > 0.5)
+        {
+            uint activeCount;
+            InterlockedAdd(_MeshCounters[9], 1u, activeCount);
+        }
+        if (sCrossings[CellIndex(ourLow)] < 0.5 || sCrossings[CellIndex(ourHigh)] < 0.5)
+        {
+            continue; // a cell the surface misses has no dual vertex to weld to
+        }
+
+        float4 coarseBox = sNeighborOriginSize[f];
+        float coarseCellSize = max(coarseBox.w / (float)CELLS, 1e-3);
+        float3 coarseOrigin = coarseBox.xyz - 0.5 * coarseBox.w;
+
+        int3 mirrorLow = SetComponent(ourLow, axisA, beyondAxisCell);
+        int3 mirrorHigh = SetComponent(ourHigh, axisA, beyondAxisCell);
+        int3 coarseLow = (int3)floor((origin + (float3(mirrorLow) + 0.5) * cellSize - coarseOrigin) /
+            coarseCellSize);
+        int3 coarseHigh = (int3)floor((origin + (float3(mirrorHigh) + 0.5) * cellSize - coarseOrigin) /
+            coarseCellSize);
+        coarseLow = clamp(coarseLow, int3(0, 0, 0), int3(CELLS - 1, CELLS - 1, CELLS - 1));
+        coarseHigh = clamp(coarseHigh, int3(0, 0, 0), int3(CELLS - 1, CELLS - 1, CELLS - 1));
+
+        int coarseNode = sNeighborNode[f];
+        int coarseSlot = _Nodes[coarseNode].requests.y - 1;
+        if (coarseSlot < 0 || coarseSlot >= _MaxLeaves || coarseSlot >= (int)_LeafCounters[2] ||
+            _VisibleLeaves[coarseSlot] != (uint)coarseNode)
+        {
+            continue; // the coarse side is not meshed this frame, so there is nothing to weld to
+        }
+
+        InterlockedAdd(_MeshCounters[7], 1u, seamStage);
+
+        uint fineBase = slot * (uint)VERTEX_SLOT_COUNT;
+        uint vLow = fineBase + (uint)CellIndex(ourLow);
+        uint vHigh = fineBase + (uint)CellIndex(ourHigh);
+        uint coarseBase = (uint)coarseSlot * (uint)VERTEX_SLOT_COUNT;
+        uint cLow = coarseBase + (uint)CellIndex(coarseLow);
+        uint cHigh = coarseBase + (uint)CellIndex(coarseHigh);
+
+        if (max(max(vLow, vHigh), max(cLow, cHigh)) >= (uint)_VertexCapacity)
+        {
+            uint over;
+            InterlockedAdd(_MeshCounters[3], 1u, over);
+            continue;
+        }
+
+        // Winding from the field: the surface faces -gradient. The coarse side only needs its
+        // cell centre here, because its own vertex may be written by another group of this
+        // very dispatch and a read would race.
+        float3 gradient = 0.5 * (sGradient[CornerIndex(edgeStart)] + sGradient[CornerIndex(edgeEnd)]);
+        float3 outward = length(gradient) > 1e-9 ? -normalize(gradient) : float3(0.0, 1.0, 0.0);
+
+        float3 pLow = sVertex[CellIndex(ourLow)];
+        float3 pHigh = sVertex[CellIndex(ourHigh)];
+        float3 pcLow = coarseOrigin + (float3(coarseLow) + 0.5) * coarseCellSize;
+        float3 pcHigh = coarseOrigin + (float3(coarseHigh) + 0.5) * coarseCellSize;
+
+        bool singleCoarseCell = coarseLow.x == coarseHigh.x && coarseLow.y == coarseHigh.y &&
+                                coarseLow.z == coarseHigh.z;
+        uint indexCount = singleCoarseCell ? 3u : 6u;
+
+        uint first;
+        InterlockedAdd(_MeshCounters[1], indexCount, first);
+        if (first + indexCount > (uint)_IndexCapacity)
+        {
+            uint over;
+            InterlockedAdd(_MeshCounters[3], 1u, over);
+            continue;
+        }
+
+        if (singleCoarseCell)
+        {
+            WriteTriangle(first, vLow, vHigh, cLow, pLow, pHigh, pcLow, outward);
+        }
+        else
+        {
+            WriteTriangle(first, vLow, vHigh, cHigh, pLow, pHigh, pcHigh, outward);
+            WriteTriangle(first + 3u, vLow, cHigh, cLow, pLow, pcHigh, pcLow, outward);
+        }
+
+        uint polygon;
+        InterlockedAdd(_MeshCounters[0], 1u, polygon);
+        InterlockedAdd(_MeshCounters[4], 1u, polygon);
+    }
+
+    if (threadIndex == 0u)
+    {
+        uint meshed;
+        InterlockedAdd(_MeshCounters[2], 1u, meshed);
+    }
+}
+
+[numthreads(1, 1, 1)]
+void BuildMeshArgs(uint3 id : SV_DispatchThreadID)
+{
+    // The mesh shader fetches its own index through SV_VertexID, so the indirect
+    // vertex count is the number of indices.
+    _MeshArgs[0] = _MeshCounters[1];
+    _MeshArgs[1] = 1u;
+    _MeshArgs[2] = 0u;
+    _MeshArgs[3] = 0u;
+}

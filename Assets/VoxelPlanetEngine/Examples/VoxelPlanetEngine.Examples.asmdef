@@ -1,0 +1,16 @@
+{
+    "name": "VoxelPlanetEngine.Examples",
+    "rootNamespace": "VoxelPlanetEngine.Examples",
+    "references": [
+        "VoxelPlanetEngine"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

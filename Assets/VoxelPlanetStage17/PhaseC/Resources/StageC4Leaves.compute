@@ -1,0 +1,64 @@
+#pragma kernel CountLeaves
+#pragma kernel ScanLeafGroups
+#pragma kernel ScatterLeaves
+
+struct StageCNode { uint4 box; uint4 link; };
+StructuredBuffer<StageCNode> _Nodes;
+RWStructuredBuffer<uint> _TreeState, _LeafGroups, _LeafState, _Leaves;
+int _Capacity, _GroupCount, _LeafCapacity;
+static const uint NONE=0xffffffffu;
+groupshared uint Scan[256];
+
+void Inclusive(uint lane,uint value)
+{
+    Scan[lane]=value;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint step=1;step<256;step*=2) {
+        uint source=lane>=step?lane-step:0;
+        uint add=lane>=step?Scan[source]:0;
+        GroupMemoryBarrierWithGroupSync();
+        Scan[lane]+=add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+uint IsLeaf(uint i)
+{
+    if(_TreeState[1]!=0 || i>=(uint)_Capacity || i>=_TreeState[0])return 0;
+    return _Nodes[i].link.x==NONE?1u:0u;
+}
+[numthreads(256,1,1)]
+void CountLeaves(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    Inclusive(lane,IsLeaf(id.x));
+    if(lane==255)_LeafGroups[group.x]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanLeafGroups(uint lane:SV_GroupIndex)
+{
+    uint chunk=((uint)_GroupCount+255)/256,first=lane*chunk;
+    uint end=min(first+chunk,(uint)_GroupCount),sum=0;
+    for(uint i=first;i<end;i++)sum+=_LeafGroups[i];
+    Inclusive(lane,sum);
+    uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){uint v=_LeafGroups[j];_LeafGroups[j]=prefix;prefix+=v;}
+    if(lane==255) {
+        uint total=Scan[255];
+        _LeafState[0]=0;_LeafState[1]=0;
+        if(_TreeState[1]!=0)return;
+        if(total>(uint)_LeafCapacity) {
+            _LeafState[1]=1;_TreeState[1]=1;return;
+        }
+        _LeafState[0]=total;
+    }
+}
+[numthreads(256,1,1)]
+void ScatterLeaves(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    uint leaf=IsLeaf(id.x);
+    Inclusive(lane,leaf);
+    if(leaf!=0 && _LeafState[1]==0 && _TreeState[1]==0) {
+        uint dst=_LeafGroups[group.x]+Scan[lane]-1;
+        if(dst<(uint)_LeafCapacity && dst<_LeafState[0])_Leaves[dst]=id.x;
+        else { uint ignored;InterlockedOr(_LeafState[1],1,ignored);InterlockedOr(_TreeState[1],4,ignored); }
+    }
+}

@@ -1,0 +1,14 @@
+{
+    "name": "VoxelPlanetStage16.Runtime",
+    "rootNamespace": "VoxelPlanetStage16",
+    "references": [],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

@@ -1,0 +1,3155 @@
+// V3 GPU-native arc-dual adaptive dual contouring prototype.
+// Isolated. Not integrated with production.
+//
+// Domain: fixed lattice cube [0,8)^3 (level-0 units).
+// Base grid: 4x4x4 blocks of size 2 (level 1). A config bit per block splits it
+// into 8 unit cells (level 0). Only two levels exist, so 2:1 face balance is
+// automatic.
+//
+// All buffers are dense and indexed by canonical integer slots, so every
+// identity and every output order is deterministic without sorting.
+
+#pragma kernel CSResetA
+#pragma kernel CSResetB
+#pragma kernel CSResetC
+#pragma kernel CSBuildCells
+#pragma kernel CSBuildSigns
+#pragma kernel CSBuildEdges
+#pragma kernel CSBuildCellLists
+#pragma kernel CSBuildFaces
+#pragma kernel CSCertify
+#pragma kernel CSCrossGeom
+#pragma kernel CSBuildAdjacency
+#pragma kernel CSBuildCycles
+#pragma kernel CSBuildCompVerts
+#pragma kernel CSBuildArcVerts
+#pragma kernel CSBuildPolyRing
+#pragma kernel CSBuildPolyArc
+#pragma kernel CSBuildPolyTris
+#pragma kernel CSHashA
+#pragma kernel CSHashB
+#pragma kernel CSValPolys
+#pragma kernel CSValFaces
+#pragma kernel CSValHalfEdges
+#pragma kernel CSValClassifyEdges
+#pragma kernel CSValTriList
+#pragma kernel CSValDupTris
+#pragma kernel CSValLinkNext
+#pragma kernel CSValLinkCycles
+#pragma kernel CSValLinkDegree
+#pragma kernel CSValLinkWalk
+#pragma kernel CSValUsedCount
+
+#include "V3ProtoField.hlsl"
+
+#define MAXC 512
+#define NEC 2160
+#define SFACES 262144
+#define VARC_BASE 16384
+#define VTX_CAP 1064960
+#define HE_CAP 38448
+#define COMPACT_HALF_CAP 40000
+#define COMPACT_TRI_CAP 20000
+#define TRI_CAP 12816
+
+// Counter indices
+#define CNT_CELLS 0
+#define CNT_EDGES 1
+#define CNT_FACES 2
+#define CNT_CROSS_EDGES 3
+#define CNT_CROSSINGS 4
+#define CNT_K2 5
+#define CNT_K4 6
+#define CNT_K6 7
+#define CNT_K8 8
+#define CNT_FACE_UNSUP 9
+#define CNT_FACE_UNCERT 10
+#define CNT_FACE_LOOPS 11
+#define CNT_COMP_VERTS 12
+#define CNT_ARC_VERTS 13
+#define CNT_POLYS 14
+#define CNT_TRIS 15
+#define CNT_RING3 16
+#define CNT_RING4 17
+#define CNT_BAD_RING 18
+#define CNT_CYC2 19
+#define CNT_CYC3P 20
+#define CNT_BAD_DEGREE 21
+#define CNT_BOUNDARY_EDGES 22
+#define CNT_NONMANIFOLD_EDGES 23
+#define CNT_SAME_DIR_EDGES 24
+#define CNT_MESH_EDGES 25
+#define CNT_DUP_POLYS 26
+#define CNT_DUP_TRIS 27
+#define CNT_REPEAT_POLY_VERTS 28
+#define CNT_INVALID_IDX 29
+#define CNT_INVALID_REFS 30
+#define CNT_DEGEN_TRIS 31
+#define CNT_FOLDED_POLYS 32
+#define CNT_COINCIDENT_ARCS 33
+#define CNT_OVERFLOW 34
+#define CNT_MISSING_RECORDS 35
+#define CNT_CELL_DUP_KEYS 36
+#define CNT_LINK_CYCLES 37
+#define CNT_LINK_TRIS 38
+#define CNT_HALFEDGES 39
+#define CNT_DISTINCT_VERTS 40
+#define CNT_LINK_BAD_NEXT 41
+#define CNT_ARC_BAD_ENDPOINT 42
+#define CNT_HALF_COUNT 43
+#define CNT_UNUSED_EDGES 44
+#define CNT_BAD_GROUPS 45
+#define CNT_LINK_BAD_DEG 46
+#define CNT_LINK_DISCONN 47
+#define CNT_REJECTED 48
+#define CNT_BOUNDGAP 49
+#define CNT_GEOM_MAXD 50
+#define CNT_GEOM_SUMD 51
+#define CNT_GEOM_SUMD2 52
+#define CNT_GEOM_DEGAREA 53
+#define CNT_GEOM_TINYTRIS 54
+#define CNT_GEOM_SELFINT 55
+#define CNT_GEOM_NORMOUT 56
+#define CNT_GEOM_NORMIN 57
+#define CNT_REFINE_REQ 58
+#define CNT_CERT_UNRES 59
+#define CNT_CERT_HEUR 60
+#define CNT_RAWD_MAXD 61
+#define CNT_RAWD_SUMD 62
+#define CNT_RAWD_SUMD2 63
+#define CNT_GEOM_MINAREA 64
+#define CNT_GEOM_MAXEDGE 65
+#define CNT_QEF_RES_MAX 66
+#define CNT_QEF_RES_SUM 67
+#define CNT_QEF_RES_SUM2 68
+#define CNT_QEF_RES_CNT 69
+#define CNT_QEF_RANKDEF 70
+#define CNT_QEF_ILLCOND 71
+#define CNT_QEF_BADNORMAL 72
+#define CNT_QEF_CLAMPED 73
+#define CNT_QEF_FALLBACK 74
+#define CNT_GEOM_NORMINVALID 75
+#define CNT_QEF_PROJ 76
+#define CNT_QEF_PROJ_FAIL 77
+#define CNT_ARC_PROJ 78
+#define CNT_ARC_PROJ_FAIL 79
+#define CNT_GEOM_TRI_MAXD 80
+#define CNT_GEOM_TRI_SUMD 81
+#define CNT_GEOM_TRI_SUMD2 82
+#define CNT_GEOM_TRI_SAMPLES 83
+#define CNT_RAWTRI_MAXD 84
+#define CNT_RAWTRI_SUMD 85
+#define CNT_RAWTRI_SUMD2 86
+#define CNT_RAWTRI_SAMPLES 87
+#define CNT_QEF_CENTROID 88
+#define CNT_COUNT 128
+
+StructuredBuffer<uint> V3Cfg;
+RWStructuredBuffer<uint> V3Cells;
+StructuredBuffer<uint> V3CellsRead;
+RWStructuredBuffer<uint> V3Signs;
+RWStructuredBuffer<uint> V3Edge;
+StructuredBuffer<uint> V3EdgeRead;
+RWStructuredBuffer<uint> V3FaceStatus;
+RWStructuredBuffer<uint> V3FaceCross;
+RWStructuredBuffer<uint> V3FaceArc;
+RWStructuredBuffer<uint> V3CellEdges;
+RWStructuredBuffer<uint> V3CellFaces;
+RWStructuredBuffer<uint> V3CellComp;
+RWStructuredBuffer<float4> V3Verts;
+RWStructuredBuffer<uint> V3PolyVerts;
+RWStructuredBuffer<uint> V3PolyLen;
+RWStructuredBuffer<uint> V3PolyFaces;
+RWStructuredBuffer<uint> V3Tris;
+RWStructuredBuffer<uint> V3TriCnt;
+RWStructuredBuffer<uint> V3Counters;
+RWStructuredBuffer<uint> V3Hashes;
+RWStructuredBuffer<uint> V3Cert;
+RWStructuredBuffer<float> V3Geom;
+RWStructuredBuffer<uint> V3HalfU;
+RWStructuredBuffer<uint> V3HalfV;
+RWStructuredBuffer<uint> V3HalfValid;
+RWStructuredBuffer<uint> V3HalfList;
+RWStructuredBuffer<uint> V3TriList;
+RWStructuredBuffer<uint> V3Next;
+RWStructuredBuffer<uint> V3Visited;
+RWStructuredBuffer<uint> V3Used;
+RWStructuredBuffer<uint> V3Adj;
+RWStructuredBuffer<uint> V3CrossK;
+RWStructuredBuffer<uint> V3Rank;
+RWStructuredBuffer<uint> V3Cyc;
+RWStructuredBuffer<float4> V3CrossP;
+RWStructuredBuffer<float4> V3CrossN;
+RWStructuredBuffer<float> V3Qef;
+
+int V3FieldMode;
+float4 V3P0;
+float4 V3P1;
+
+static const uint INVALID = 0xFFFFFFFFu;
+
+// Effective scalar field: raw analytic field clipped by the closed-domain inset box.
+// Negative solid = { rawField < 0 } intersect { distanceToBoundary > DOMAIN_INSET }.
+// The boundary wall is the explicit zero set of DomainBarrier, not a sign override.
+static const float DOMAIN_MAX = 8.0;
+static const float DOMAIN_INSET = 0.25;
+
+float FldRaw(float3 p)
+{
+    return V3Field(p, V3FieldMode, V3P0, V3P1);
+}
+
+float DomainBarrier(float3 p)
+{
+    float dx = min(p.x, DOMAIN_MAX - p.x);
+    float dy = min(p.y, DOMAIN_MAX - p.y);
+    float dz = min(p.z, DOMAIN_MAX - p.z);
+    return DOMAIN_INSET - min(dx, min(dy, dz));
+}
+
+float Fld(float3 p)
+{
+    return max(FldRaw(p), DomainBarrier(p));
+}
+
+uint SignAt(int x, int y, int z)
+{
+    return V3Signs[uint(x + y * 9 + z * 81)];
+}
+
+uint SignAtIdx(uint idx)
+{
+    return V3Signs[idx];
+}
+
+void LoadCell(int id, out int x, out int y, out int z, out int L)
+{
+    uint t = V3CellsRead[uint(id * 4 + 3)];
+    if (t == INVALID)
+    {
+        x = 0; y = 0; z = 0; L = -1;
+        return;
+    }
+    x = int(V3CellsRead[uint(id * 4 + 0)]);
+    y = int(V3CellsRead[uint(id * 4 + 1)]);
+    z = int(V3CellsRead[uint(id * 4 + 2)]);
+    L = int(t);
+}
+
+bool CellContainsSeg(int cx, int cy, int cz, int L, int axis, int sx, int sy, int sz, int len)
+{
+    int c[3];
+    c[0] = cx; c[1] = cy; c[2] = sz; // overwritten below
+    c[0] = cx; c[1] = cy; c[2] = cz;
+    int s[3];
+    s[0] = sx; s[1] = sy; s[2] = sz;
+    int size = 1 << L;
+    for (int k_66 = 0; k_66 < 3; k_66++)
+    {
+        int lo = c[k_66];
+        int hi = c[k_66] + size;
+        if (k_66 == axis)
+        {
+            if (s[k_66] < lo) return false;
+            if (s[k_66] + len > hi) return false;
+        }
+        else
+        {
+            if (s[k_66] < lo || s[k_66] > hi) return false;
+        }
+    }
+    return true;
+}
+
+// True when a cell is adjacent to any positive-length part of a lattice segment.
+// Non-axis coordinates use closed bounds because a segment lies on cell faces.
+bool CellTouchesSegSpan(int cx, int cy, int cz, int L, int axis, int sx, int sy, int sz, int len)
+{
+    int c[3]; c[0] = cx; c[1] = cy; c[2] = cz;
+    int s[3]; s[0] = sx; s[1] = sy; s[2] = sz;
+    int size = 1 << L;
+    for (int k = 0; k < 3; k++)
+    {
+        if (k == axis) continue;
+        if (s[k] < c[k] || s[k] > c[k] + size) return false;
+    }
+    int lo = max(c[axis], s[axis]);
+    int hi = min(c[axis] + size, s[axis] + len);
+    return hi > lo;
+}
+
+int EdgeSlot(int axis, int sx, int sy, int sz, int len)
+{
+    int u = (axis + 1) % 3;
+    int v = (axis + 2) % 3;
+    int c[3];
+    c[0] = sx; c[1] = sy; c[2] = sz;
+    if (len == 2)
+    {
+        if ((c[axis] & 1) != 0 || (c[u] & 1) != 0 || (c[v] & 1) != 0) return -1;
+        int ia = c[axis] / 2;
+        int iu = c[u] / 2;
+        int iv = c[v] / 2;
+        if (ia < 0 || ia > 3 || iu < 0 || iu > 3 || iv < 0 || iv > 3) return -1;
+        return axis * 64 + (iu * 4 + iv) * 4 + ia;
+    }
+    if (len == 4)
+    {
+        if ((c[axis] & 3) != 0 || (c[u] & 3) != 0 || (c[v] & 3) != 0) return -1;
+        int ia = c[axis] / 4;
+        int iu = c[u] / 4;
+        int iv = c[v] / 4;
+        if (ia < 0 || ia > 1 || iu < 0 || iu > 1 || iv < 0 || iv > 1) return -1;
+        return 2136 + axis * 8 + (iu * 4 + iv * 2) + ia;
+    }
+    int ia = c[axis];
+    int iu = c[u];
+    int iv = c[v];
+    if (ia < 0 || ia > 7 || iu < 0 || iu > 8 || iv < 0 || iv > 8) return -1;
+    return 192 + axis * 648 + (iu * 9 + iv) * 8 + ia;
+}
+
+void EdgeGeom(uint cand, out int axis, out int sx, out int sy, out int sz, out int len)
+{
+    axis = int(V3EdgeRead[cand * 12u + 2u]);
+    sx = int(V3EdgeRead[cand * 12u + 3u]);
+    sy = int(V3EdgeRead[cand * 12u + 4u]);
+    sz = int(V3EdgeRead[cand * 12u + 5u]);
+    len = int(V3EdgeRead[cand * 12u + 6u]);
+}
+
+int LatticeIdx(int x, int y, int z)
+{
+    return x + y * 9 + z * 81;
+}
+
+bool EdgeIsCrossing(uint cand)
+{
+    return (V3EdgeRead[cand * 12u + 1u] & 2u) != 0u;
+}
+
+float3 FieldGrad(float3 p, float h);
+
+float3 EdgeCrossPoint(uint cand)
+{
+    int axis, sx, sy, sz, len;
+    EdgeGeom(cand, axis, sx, sy, sz, len);
+    int ex = sx, ey = sy, ez = sz;
+    if (axis == 0) ex += len;
+    if (axis == 1) ey += len;
+    if (axis == 2) ez += len;
+    float3 pa = float3(sx, sy, sz);
+    float3 pb = float3(ex, ey, ez);
+    float fa = Fld(pa);
+    float fb = Fld(pb);
+    float t = 0.5;
+    if (abs(fa - fb) > 1e-12) t = fa / (fa - fb);
+    t = clamp(t, 0.0, 1.0);
+    // Safeguarded root refinement on Feff, bracketed to this canonical edge.
+    // Bracket updates avoid branch-jumping across the max(raw, barrier) kink.
+    float3 dir = pb - pa;
+    if (abs(fa) < 1e-7) return pa;
+    if (abs(fb) < 1e-7) return pb;
+    if (fa * fb > 0.0) return pa + t * dir;
+    float a = 0.0, b = 1.0;
+    float lo = 0.0, hi = 1.0;
+    float flo = fa, fhi = fb;
+    t = clamp(t, 0.001, 0.999);
+    for (int eit = 0; eit < 16; eit++)
+    {
+        float3 pe = pa + t * dir;
+        float fe = Fld(pe);
+        if (abs(fe) < 1e-6) break;
+        if ((fe > 0.0) == (flo > 0.0)) { lo = t; flo = fe; }
+        else { hi = t; fhi = fe; }
+        if (hi - lo < 1e-7) { t = 0.5 * (lo + hi); break; }
+        float3 ge = FieldGrad(pe, 1e-3) / 2.0e-3;
+        float de = dot(ge, dir);
+        float tn = (abs(de) > 1e-9) ? (t - fe / de) : 0.5 * (lo + hi);
+        if (!(tn == tn) || !(tn > lo && tn < hi)) tn = 0.5 * (lo + hi);
+        if (abs(tn - t) < 1e-7) { t = tn; break; }
+        t = tn;
+    }
+    return pa + t * (pb - pa);
+}
+
+float3 FieldGrad(float3 p, float h)
+{
+    float gx = Fld(p + float3(h, 0, 0)) - Fld(p - float3(h, 0, 0));
+    float gy = Fld(p + float3(0, h, 0)) - Fld(p - float3(0, h, 0));
+    float gz = Fld(p + float3(0, 0, h)) - Fld(p - float3(0, 0, h));
+    return float3(gx, gy, gz);
+}
+
+float3 RawGrad(float3 p, float h)
+{
+    float gx = FldRaw(p + float3(h, 0, 0)) - FldRaw(p - float3(h, 0, 0));
+    float gy = FldRaw(p + float3(0, h, 0)) - FldRaw(p - float3(0, h, 0));
+    float gz = FldRaw(p + float3(0, 0, h)) - FldRaw(p - float3(0, 0, h));
+    return float3(gx, gy, gz);
+}
+
+// Explicit normal result. A zero length or non-finite gradient is reported by len < 0.
+// Callers must record and handle it; no arbitrary fallback normal is substituted.
+float3 FieldNormalInfo(float3 p, out float len)
+{
+    float3 g = FieldGrad(p, 0.05);
+    len = length(g);
+    if (!(len == len) || len < 1e-7) { len = 0.0; return float3(0, 0, 0); }
+    return g / len;
+}
+
+// ============================== Interval field bounds ==============================
+struct FI { float lo; float hi; };
+
+FI FIMk(float a, float b) { FI r; r.lo = a; r.hi = b; return r; }
+FI FIAdd(FI a, FI b) { return FIMk(a.lo + b.lo, a.hi + b.hi); }
+FI FISub(FI a, FI b) { return FIMk(a.lo - b.hi, a.hi - b.lo); }
+FI FIMul(FI a, FI b)
+{
+    float p0 = a.lo * b.lo, p1 = a.lo * b.hi, p2 = a.hi * b.lo, p3 = a.hi * b.hi;
+    return FIMk(min(min(p0, p1), min(p2, p3)), max(max(p0, p1), max(p2, p3)));
+}
+FI FISquare(FI a)
+{
+    float l2 = a.lo * a.lo, h2 = a.hi * a.hi;
+    if (a.lo <= 0.0 && a.hi >= 0.0) return FIMk(0.0, max(l2, h2));
+    return FIMk(min(l2, h2), max(l2, h2));
+}
+FI FIAbs(FI a)
+{
+    if (a.lo >= 0.0) return a;
+    if (a.hi <= 0.0) return FIMk(-a.hi, -a.lo);
+    return FIMk(0.0, max(-a.lo, a.hi));
+}
+FI FIMin(FI a, FI b) { return FIMk(min(a.lo, b.lo), min(a.hi, b.hi)); }
+FI FIMax(FI a, FI b) { return FIMk(max(a.lo, b.lo), max(a.hi, b.hi)); }
+FI FISqrt(FI a)
+{
+    float l = max(a.lo, 0.0), h = max(a.hi, 0.0);
+    return FIMk(sqrt(l), sqrt(h));
+}
+FI FIDot(FI ax, FI ay, FI az, float bx, float by, float bz)
+{
+    return FIAdd(FIAdd(FIMul(ax, FIMk(bx, bx)), FIMul(ay, FIMk(by, by))), FIMul(az, FIMk(bz, bz)));
+}
+FI FICos(FI x)
+{
+    const float PI = 3.14159265;
+    if (x.hi - x.lo >= 6.2831853) return FIMk(-1.0, 1.0);
+    float cl = cos(x.lo), ch = cos(x.hi);
+    float mn = min(cl, ch), mx = max(cl, ch);
+    int ka = int(ceil(x.lo / PI - 1e-5));
+    int kb = int(floor(x.hi / PI + 1e-5));
+    for (int cert_k = ka; cert_k <= kb; cert_k++)
+    {
+        if (abs(cert_k) > 100000) continue;
+        bool odd = (cert_k % 2) != 0;
+        if (odd) mn = -1.0; else mx = 1.0;
+    }
+    return FIMk(mn, mx);
+}
+FI FISin(FI x)
+{
+    const float PI = 3.14159265;
+    return FICos(FISub(x, FIMk(PI * 0.5, PI * 0.5)));
+}
+
+FI FldIntervalRaw(float3 blo, float3 bhi)
+{
+    const float PI = 3.14159265;
+    FI px = FIMk(blo.x, bhi.x), py = FIMk(blo.y, bhi.y), pz = FIMk(blo.z, bhi.z);
+    int md = V3FieldMode;
+    if (md == 0)
+    {
+        return FIDot(FISub(px, FIMk(V3P0.x, V3P0.x)), FISub(py, FIMk(V3P0.y, V3P0.y)), FISub(pz, FIMk(V3P0.z, V3P0.z)), V3P1.x, V3P1.y, V3P1.z);
+    }
+    if (md == 1)
+    {
+        FI dx = FISub(px, FIMk(V3P0.x, V3P0.x));
+        FI dy = FISub(py, FIMk(V3P0.y, V3P0.y));
+        FI dz = FISub(pz, FIMk(V3P0.z, V3P0.z));
+        FI d2 = FIAdd(FIAdd(FISquare(dx), FISquare(dy)), FISquare(dz));
+        float r2 = V3P0.w * V3P0.w;
+        return FISub(d2, FIMk(r2, r2));
+    }
+    if (md == 2)
+    {
+        FI dx = FISub(px, FIMk(V3P0.x, V3P0.x));
+        FI dy = FISub(py, FIMk(V3P0.y, V3P0.y));
+        FI dz = FISub(pz, FIMk(V3P0.z, V3P0.z));
+        FI rho = FISub(FISqrt(FIAdd(FISquare(dx), FISquare(dy))), FIMk(V3P0.w, V3P0.w));
+        FI rr = FISquare(rho);
+        float m2 = V3P1.x * V3P1.x;
+        return FISub(FIAdd(rr, FISquare(dz)), FIMk(m2, m2));
+    }
+    if (md == 3)
+    {
+        FI ax = FISub(px, FIMk(V3P0.x, V3P0.x)), ay = FISub(py, FIMk(V3P0.y, V3P0.y)), az = FISub(pz, FIMk(V3P0.z, V3P0.z));
+        FI bx = FISub(px, FIMk(V3P1.x, V3P1.x)), by = FISub(py, FIMk(V3P1.y, V3P1.y)), bz = FISub(pz, FIMk(V3P1.z, V3P1.z));
+        FI fa = FISub(FIAdd(FIAdd(FISquare(ax), FISquare(ay)), FISquare(az)), FIMk(V3P0.w * V3P0.w, V3P0.w * V3P0.w));
+        FI fb = FISub(FIAdd(FIAdd(FISquare(bx), FISquare(by)), FISquare(bz)), FIMk(V3P1.w * V3P1.w, V3P1.w * V3P1.w));
+        return FIMin(fa, fb);
+    }
+    if (md == 4)
+    {
+        float f = V3P1.x;
+        FI cx = FIMul(FIMk(PI * f, PI * f), FISub(px, FIMk(V3P0.x, V3P0.x)));
+        FI cy = FIMul(FIMk(PI * f, PI * f), FISub(py, FIMk(V3P0.y, V3P0.y)));
+        return FIAdd(FIMul(FICos(cx), FICos(cy)), FIMk(V3P0.w, V3P0.w));
+    }
+    if (md == 5)
+    {
+        FI a = FISin(FIAdd(FIMul(FIMk(V3P0.x, V3P0.x), px), FIMk(V3P0.y, V3P0.y)));
+        FI b = FISin(FIAdd(FIMul(FIMk(V3P0.z, V3P0.z), py), FIMk(V3P0.w, V3P0.w)));
+        FI c = FISin(FIAdd(FIMul(FIMk(V3P1.x, V3P1.x), pz), FIMk(V3P1.y, V3P1.y)));
+        return FIAdd(FIAdd(FIAdd(a, b), c), FIMk(V3P1.z, V3P1.z));
+    }
+    if (md == 6)
+    {
+        FI dx = FISub(px, FIMk(V3P0.x, V3P0.x)), dy = FISub(py, FIMk(V3P0.y, V3P0.y)), dz = FISub(pz, FIMk(V3P0.z, V3P0.z));
+        return FISub(FISub(FIAdd(FISquare(dx), FISquare(dy)), FISquare(dz)), FIMk(V3P0.w, V3P0.w));
+    }
+    if (md == 7)
+    {
+        FI dx = FISub(px, FIMk(V3P0.x, V3P0.x)), dy = FISub(py, FIMk(V3P0.y, V3P0.y));
+        return FISub(FIAdd(FISquare(dx), FISquare(dy)), FIMk(V3P0.w * V3P0.w, V3P0.w * V3P0.w));
+    }
+    if (md == 8)
+    {
+        FI ax = FISub(px, FIMk(V3P0.x, V3P0.x)), ay = FISub(py, FIMk(V3P0.y, V3P0.y)), az = FISub(pz, FIMk(V3P0.z, V3P0.z));
+        FI bx = FISub(px, FIMk(V3P1.x, V3P1.x)), by = FISub(py, FIMk(V3P1.y, V3P1.y)), bz = FISub(pz, FIMk(V3P1.z, V3P1.z));
+        FI fa = FISub(FIAdd(FIAdd(FISquare(ax), FISquare(ay)), FISquare(az)), FIMk(V3P0.w * V3P0.w, V3P0.w * V3P0.w));
+        FI fb = FISub(FIAdd(FIAdd(FISquare(bx), FISquare(by)), FISquare(bz)), FIMk(V3P1.w * V3P1.w, V3P1.w * V3P1.w));
+        return FIMax(fa, FISub(FIMk(0.0, 0.0), fb));
+    }
+    if (md == 9)
+    {
+        FI dx = FISub(px, FIMk(V3P0.x, V3P0.x)), dy = FISub(py, FIMk(V3P0.y, V3P0.y)), dz = FISub(pz, FIMk(V3P0.z, V3P0.z));
+        FI pl = FIDot(dx, dy, dz, V3P1.x, V3P1.y, V3P1.z);
+        FI sp = FISub(FIAdd(FIAdd(FISquare(dx), FISquare(dy)), FISquare(dz)), FIMk(V3P0.w * V3P0.w, V3P0.w * V3P0.w));
+        return FIMax(pl, sp);
+    }
+    if (md == 10)
+    {
+        FI dz = FISub(pz, FIMk(V3P0.z, V3P0.z));
+        return FISub(FIMk(V3P0.w, V3P0.w), FIAbs(dz));
+    }
+    if (md == 11)
+    {
+        FI c = FIMul(FIMul(FICos(FIMul(FIMk(PI, PI), px)), FICos(FIMul(FIMk(PI, PI), py))), FICos(FIMul(FIMk(PI, PI), pz)));
+        return FIAdd(c, FIMk(V3P0.x, V3P0.x));
+    }
+    if (md == 12)
+    {
+        FI u = FISub(py, FIMk(3.0, 3.0));
+        FI v = FISub(pz, FIMk(3.0, 3.0));
+        FI q = FIMul(FIMk(V3P0.x, V3P0.x), FISquare(u));
+        q = FIAdd(q, FIMul(FIMk(V3P0.y, V3P0.y), FISquare(v)));
+        q = FIAdd(q, FIMul(FIMk(V3P0.z, V3P0.z), FIMul(u, v)));
+        q = FIAdd(q, FIMul(FIMk(V3P1.x, V3P1.x), u));
+        q = FIAdd(q, FIMul(FIMk(V3P1.y, V3P1.y), v));
+        q = FIAdd(q, FIMk(V3P1.z, V3P1.z));
+        return FIMul(FICos(FIMul(FIMk(PI, PI), px)), q);
+    }
+    return FIMk(1.0, 1.0);
+}
+
+FI FldInterval(float3 blo, float3 bhi)
+{
+    FI raw = FldIntervalRaw(blo, bhi);
+    FI px = FIMk(blo.x, bhi.x), py = FIMk(blo.y, bhi.y), pz = FIMk(blo.z, bhi.z);
+    FI eight = FIMk(DOMAIN_MAX, DOMAIN_MAX);
+    FI dx = FIMin(px, FISub(eight, px));
+    FI dy = FIMin(py, FISub(eight, py));
+    FI dz = FIMin(pz, FISub(eight, pz));
+    FI d = FIMin(FIMin(dx, dy), dz);
+    FI bar = FISub(FIMk(DOMAIN_INSET, DOMAIN_INSET), d);
+    return FIMax(raw, bar);
+}
+
+void AddCnt(uint idx, uint v)
+{
+    InterlockedAdd(V3Counters[idx], v);
+}
+
+// ============================== CSReset ==============================
+[numthreads(64, 1, 1)]
+void CSResetA(uint id : SV_DispatchThreadID)
+{
+    for (uint c0 = id; c0 < (uint)CNT_COUNT; c0 += 64u) V3Counters[c0] = 0u;
+    if (id == 0u) V3Counters[CNT_GEOM_MINAREA] = 0xFFFFFFFFu;
+    if (id < 8u) V3Hashes[id] = 0u;
+    for (uint f1 = id; f1 < (uint)SFACES; f1 += 64u)
+    {
+        V3FaceStatus[f1] = 0u;
+    }
+    if (id < 8u) V3Geom[id] = 0.0;
+}
+
+[numthreads(64, 1, 1)]
+void CSResetB(uint id : SV_DispatchThreadID)
+{
+    for (uint c1 = id; c1 < (uint)MAXC; c1 += 64u)
+    {
+        V3CellEdges[c1 * 49u + 48u] = 0u;
+        V3CellFaces[c1 * 25u + 24u] = 0u;
+        V3CellComp[c1 * 81u + 80u] = 0u;
+        V3Cert[c1 * 4u + 0u] = 0u;
+        V3Cert[c1 * 4u + 1u] = 0u;
+        V3Cert[c1 * 4u + 2u] = 0u;
+        V3Cert[c1 * 4u + 3u] = 0u;
+    }
+    for (uint e1 = id; e1 < (uint)NEC; e1 += 64u)
+    {
+        V3PolyLen[e1] = 0u;
+        V3TriCnt[e1] = 0u;
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSResetC(uint id : SV_DispatchThreadID)
+{
+    for (uint h1 = id; h1 < (uint)HE_CAP; h1 += 64u)
+    {
+        V3HalfValid[h1] = 0u;
+        V3Visited[h1] = 0u;
+        V3Next[h1] = INVALID;
+    }
+    for (uint v1 = id; v1 < (uint)VTX_CAP; v1 += 64u)
+    {
+        V3Used[v1] = 0u;
+    }
+}
+
+// ============================== CSBuildCells ==============================
+[numthreads(64, 1, 1)]
+void CSBuildCells(uint id : SV_DispatchThreadID)
+{
+    if ((V3Cfg[0] & 0x80000000u) != 0u)
+    {
+        // Three-level hierarchy mode: 8 canonical root blocks of size 4 (level 2).
+        // V3Cfg[bi]&3 is the split depth: 0=size 4, 1=size 2, 2=size 1.
+        // Slot index is stable and canonical: root*64 + child path in base 8.
+        if (id >= 8u) return;
+        int bi = int(id);
+        int rx = (bi >> 2) * 4;
+        int ry = ((bi >> 1) & 1) * 4;
+        int rz = (bi & 1) * 4;
+        int depth = int(V3Cfg[bi] & 3u);
+        if (depth > 2) depth = 2;
+        for (uint j0 = 0u; j0 < 64u; j0++)
+        {
+            uint slot = id * 64u + j0;
+            V3Cells[slot * 4u + 0u] = 0u;
+            V3Cells[slot * 4u + 1u] = 0u;
+            V3Cells[slot * 4u + 2u] = 0u;
+            V3Cells[slot * 4u + 3u] = INVALID;
+        }
+        uint made = 0u;
+        if (depth == 0)
+        {
+            uint slot = id * 64u;
+            V3Cells[slot * 4u + 0u] = uint(rx);
+            V3Cells[slot * 4u + 1u] = uint(ry);
+            V3Cells[slot * 4u + 2u] = uint(rz);
+            V3Cells[slot * 4u + 3u] = 2u;
+            made = 1u;
+        }
+        else if (depth == 1)
+        {
+            for (uint a1 = 0u; a1 < 8u; a1++)
+            {
+                int dx = int((a1 >> 2u) & 1u);
+                int dy = int((a1 >> 1u) & 1u);
+                int dz = int(a1 & 1u);
+                uint slot = id * 64u + a1;
+                V3Cells[slot * 4u + 0u] = uint(rx + dx * 2);
+                V3Cells[slot * 4u + 1u] = uint(ry + dy * 2);
+                V3Cells[slot * 4u + 2u] = uint(rz + dz * 2);
+                V3Cells[slot * 4u + 3u] = 1u;
+            }
+            made = 8u;
+        }
+        else
+        {
+            for (uint a2 = 0u; a2 < 8u; a2++)
+            {
+                int dx1 = int((a2 >> 2u) & 1u);
+                int dy1 = int((a2 >> 1u) & 1u);
+                int dz1 = int(a2 & 1u);
+                for (uint b2 = 0u; b2 < 8u; b2++)
+                {
+                    int dx0 = int((b2 >> 2u) & 1u);
+                    int dy0 = int((b2 >> 1u) & 1u);
+                    int dz0 = int(b2 & 1u);
+                    uint slot = id * 64u + a2 * 8u + b2;
+                    V3Cells[slot * 4u + 0u] = uint(rx + dx1 * 2 + dx0);
+                    V3Cells[slot * 4u + 1u] = uint(ry + dy1 * 2 + dy0);
+                    V3Cells[slot * 4u + 2u] = uint(rz + dz1 * 2 + dz0);
+                    V3Cells[slot * 4u + 3u] = 0u;
+                }
+            }
+            made = 64u;
+        }
+        AddCnt(CNT_CELLS, made);
+        return;
+    }
+    if (id >= 64u) return;
+    int bx = int(id / 16u);
+    int by = int((id / 4u) % 4u);
+    int bz = int(id % 4u);
+    int x = bx * 2, y = by * 2, z = bz * 2;
+    bool split = (V3Cfg[id] & 1u) != 0u;
+    if (split)
+    {
+        for (uint c_57 = 0u; c_57 < 8u; c_57++)
+        {
+            uint slot = id * 8u + c_57;
+            int dx = int((c_57 >> 2u) & 1u);
+            int dy = int((c_57 >> 1u) & 1u);
+            int dz = int(c_57 & 1u);
+            V3Cells[slot * 4u + 0u] = uint(x + dx);
+            V3Cells[slot * 4u + 1u] = uint(y + dy);
+            V3Cells[slot * 4u + 2u] = uint(z + dz);
+            V3Cells[slot * 4u + 3u] = 0u;
+        }
+        AddCnt(CNT_CELLS, 8u);
+    }
+    else
+    {
+        for (uint c_78 = 0u; c_78 < 8u; c_78++)
+        {
+            uint slot = id * 8u + c_78;
+            if (c_78 == 0u)
+            {
+                V3Cells[slot * 4u + 0u] = uint(x);
+                V3Cells[slot * 4u + 1u] = uint(y);
+                V3Cells[slot * 4u + 2u] = uint(z);
+                V3Cells[slot * 4u + 3u] = 1u;
+            }
+            else
+            {
+                V3Cells[slot * 4u + 0u] = 0u;
+                V3Cells[slot * 4u + 1u] = 0u;
+                V3Cells[slot * 4u + 2u] = 0u;
+                V3Cells[slot * 4u + 3u] = INVALID;
+            }
+        }
+        AddCnt(CNT_CELLS, 1u);
+    }
+}
+
+// ============================== CSBuildSigns ==============================
+[numthreads(64, 1, 1)]
+void CSBuildSigns(uint id : SV_DispatchThreadID)
+{
+    if (id >= 729u) return;
+    int x = int(id % 9u);
+    int y = int((id / 9u) % 9u);
+    int z = int(id / 81u);
+    float v = Fld(float3(x, y, z));
+    V3Signs[id] = (v >= 0.0) ? 1u : 0u;
+}
+
+// ============================== CSBuildEdges ==============================
+[numthreads(64, 1, 1)]
+void CSBuildEdges(uint id : SV_DispatchThreadID)
+{
+    if (id >= (uint)NEC) return;
+    int axis, sx, sy, sz, len;
+    if (id < 192u)
+    {
+        axis = int(id / 64u);
+        int r = int(id % 64u);
+        int ia = r & 3;
+        int iv = (r >> 2) & 3;
+        int iu = r >> 4;
+        len = 2;
+        int c[3];
+        c[axis] = ia * 2;
+        c[(axis + 1) % 3] = iu * 2;
+        c[(axis + 2) % 3] = iv * 2;
+        sx = c[0]; sy = c[1]; sz = c[2];
+    }
+    else if (id < 2136u)
+    {
+        int t = int(id - 192u);
+        axis = t / 648;
+        int r = t % 648;
+        int ia = r & 7;
+        int iv = (r >> 3) % 9;
+        int iu = r / 72;
+        len = 1;
+        int c[3];
+        c[axis] = ia;
+        c[(axis + 1) % 3] = iu;
+        c[(axis + 2) % 3] = iv;
+        sx = c[0]; sy = c[1]; sz = c[2];
+    }
+    else
+    {
+        int t = int(id - 2136u);
+        axis = t / 8;
+        int r = t % 8;
+        int ia = r & 1;
+        int iv = (r >> 1) & 1;
+        int iu = (r >> 2) & 1;
+        len = 4;
+        int c[3];
+        c[axis] = ia * 4;
+        c[(axis + 1) % 3] = iu * 4;
+        c[(axis + 2) % 3] = iv * 4;
+        sx = c[0]; sy = c[1]; sz = c[2];
+    }
+    uint cells[4];
+    cells[0] = INVALID; cells[1] = INVALID; cells[2] = INVALID; cells[3] = INVALID;
+    int count = 0;
+    bool touchedByL0 = false;
+    for (int ci_58 = 0; ci_58 < MAXC; ci_58++)
+    {
+        int cx, cy, cz, L;
+        LoadCell(ci_58, cx, cy, cz, L);
+        if (L < 0) continue;
+        if (CellContainsSeg(cx, cy, cz, L, axis, sx, sy, sz, len))
+        {
+            if (count < 4) cells[count] = uint(ci_58);
+            count++;
+        }
+        if (L == 0 && CellTouchesSegSpan(cx, cy, cz, L, axis, sx, sy, sz, len)) touchedByL0 = true;
+    }
+    int parentCount = 0;
+    bool parentTouchedByL0 = false;
+    if (len == 1)
+    {
+        int c[3];
+        c[0] = sx; c[1] = sy; c[2] = sz;
+        c[axis] = c[axis] & ~1;
+        for (int ci_35 = 0; ci_35 < MAXC; ci_35++)
+        {
+            int cx, cy, cz, L;
+            LoadCell(ci_35, cx, cy, cz, L);
+            if (L < 0) continue;
+            if (CellContainsSeg(cx, cy, cz, L, axis, c[0], c[1], c[2], 2)) parentCount++;
+            if (L == 0 && CellTouchesSegSpan(cx, cy, cz, L, axis, c[0], c[1], c[2], 2)) parentTouchedByL0 = true;
+        }
+    }
+    // Canonical edge ownership across levels: a length-2 edge yields to its unit
+    // child edges when any L0 cell touches part of it. The parent is then inactive,
+    // and unit edges become active so coarse faces subdivide the same side instead
+    // of producing a T-junction or overlapping parent/child crossings.
+    uint is1 = 0u;
+    uint boundary = 0u;
+    if (len == 2)
+    {
+        if (count >= 3 && !touchedByL0) is1 = 1u;
+    }
+    else if (len == 4)
+    {
+        if (count >= 3) is1 = 1u;
+    }
+    else
+    {
+        bool parentActive = (parentCount >= 3 && !parentTouchedByL0);
+        if (count >= 3 && !parentActive) is1 = 1u;
+        if (is1 == 0u && count == 2) boundary = 1u;
+    }
+    uint crossing = 0u;
+    uint startSign = 0u;
+    if (is1 == 1u)
+    {
+        int ex = sx, ey = sy, ez = sz;
+        if (axis == 0) ex += len;
+        if (axis == 1) ey += len;
+        if (axis == 2) ez += len;
+        uint sA = SignAt(sx, sy, sz);
+        uint sB = SignAt(ex, ey, ez);
+        if (sA != sB) crossing = 2u;
+        if (sA == 1u) startSign = 4u;
+    }
+    uint b = id * 12u;
+    V3Edge[b + 0u] = is1;
+    V3Edge[b + 1u] = boundary | crossing | startSign;
+    V3Edge[b + 2u] = uint(axis);
+    V3Edge[b + 3u] = uint(sx);
+    V3Edge[b + 4u] = uint(sy);
+    V3Edge[b + 5u] = uint(sz);
+    V3Edge[b + 6u] = uint(len);
+    V3Edge[b + 7u] = uint(count);
+    V3Edge[b + 8u] = cells[0];
+    V3Edge[b + 9u] = cells[1];
+    V3Edge[b + 10u] = cells[2];
+    V3Edge[b + 11u] = cells[3];
+    if (count > 4) AddCnt(CNT_OVERFLOW, 1u);
+    if (is1 == 1u) AddCnt(CNT_EDGES, 1u);
+}
+
+// ============================== CSBuildCellLists ==============================
+[numthreads(64, 1, 1)]
+void CSBuildCellLists(uint id : SV_DispatchThreadID)
+{
+    if (id >= (uint)MAXC) return;
+    int c = int(id);
+    int cx, cy, cz, L;
+    LoadCell(c, cx, cy, cz, L);
+    if (L < 0)
+    {
+        V3CellEdges[id * 49u + 48u] = 0u;
+        V3CellFaces[id * 25u + 24u] = 0u;
+        return;
+    }
+    uint ec = 0u;
+    for (uint e_70 = 0u; e_70 < (uint)NEC; e_70++)
+    {
+        if (V3EdgeRead[e_70 * 12u + 0u] != 1u) continue;
+        bool hit = false;
+        for (uint q_8 = 0u; q_8 < 4u; q_8++)
+        {
+            if (V3EdgeRead[e_70 * 12u + 8u + q_8] == id) hit = true;
+        }
+        if (hit)
+        {
+            if (ec < 48u) V3CellEdges[id * 49u + ec] = e_70;
+            else AddCnt(CNT_OVERFLOW, 1u);
+            ec++;
+        }
+    }
+    V3CellEdges[id * 49u + 48u] = min(ec, 48u);
+    int size = 1 << L;
+    uint fc = 0u;
+    for (int p_82 = 0; p_82 < MAXC; p_82++)
+    {
+        if (p_82 == c) continue;
+        int px, py, pz, pL;
+        LoadCell(p_82, px, py, pz, pL);
+        if (pL < 0) continue;
+        int psize = 1 << pL;
+        int lo0 = max(cx, px), hi0 = min(cx + size, px + psize);
+        int lo1 = max(cy, py), hi1 = min(cy + size, py + psize);
+        int lo2 = max(cz, pz), hi2 = min(cz + size, pz + psize);
+        if (hi0 < lo0 || hi1 < lo1 || hi2 < lo2) continue;
+        int zc = (hi0 == lo0 ? 1 : 0) + (hi1 == lo1 ? 1 : 0) + (hi2 == lo2 ? 1 : 0);
+        if (zc != 1) continue;
+        int d0 = hi0 - lo0, d1 = hi1 - lo1, d2 = hi2 - lo2;
+        int mx = max(d0, max(d1, d2));
+        int mn = min(d0 == 0 ? 99 : d0, min(d1 == 0 ? 99 : d1, d2 == 0 ? 99 : d2));
+        if (mx != mn) continue;
+        if (mx < 1 || mx > 4) continue;
+        int a = min(c, p_82);
+        int bb = max(c, p_82);
+        uint pairSlot = uint(a * MAXC + bb);
+        if (fc < 24u) V3CellFaces[id * 25u + fc] = pairSlot;
+        else AddCnt(CNT_OVERFLOW, 1u);
+        fc++;
+    }
+    V3CellFaces[id * 25u + 24u] = min(fc, 24u);
+}
+
+// ============================== CSBuildFaces ==============================
+[numthreads(64, 1, 1)]
+void CSBuildFaces(uint slot : SV_DispatchThreadID)
+{
+    if (slot >= (uint)SFACES) return;
+    int i = int(slot / 512u);
+    int j = int(slot % 512u);
+    if (i >= j) return;
+    int ax, ay, az, al, bx, by, bz, bl;
+    LoadCell(i, ax, ay, az, al);
+    LoadCell(j, bx, by, bz, bl);
+    if (al < 0 || bl < 0) return;
+    int asz = 1 << al, bsz = 1 << bl;
+    int lo[3];
+    int hi[3];
+    lo[0] = max(ax, bx); lo[1] = max(ay, by); lo[2] = max(az, bz);
+    hi[0] = min(ax + asz, bx + bsz);
+    hi[1] = min(ay + asz, by + bsz);
+    hi[2] = min(az + asz, bz + bsz);
+    int n = -1;
+    int nz = 0;
+    for (int k_51 = 0; k_51 < 3; k_51++)
+    {
+        if (hi[k_51] < lo[k_51]) return;
+        if (hi[k_51] == lo[k_51])
+        {
+            if (n >= 0) return;
+            n = k_51;
+        }
+        else nz++;
+    }
+    if (nz != 2) return;
+    int u = (n + 1) % 3;
+    int v = (n + 2) % 3;
+    int len = hi[u] - lo[u];
+    if (len != hi[v] - lo[v]) return;
+    if (len < 1 || len > 4) return;
+
+    AddCnt(CNT_FACES, 1u);
+
+    uint chSlot[8];
+    int chS[8];
+    int chE[8];
+    int chUnitHalf[8];
+    int chN = 0;
+    uint halfCand[8];
+    bool sideSingle[4];
+    int outOK = 1;
+    bool boundaryGap = false;
+    for (int s_95 = 0; s_95 < 4; s_95++)
+    {
+        int ou = 0, ov = 0, du = 0, dv = 0;
+        if (s_95 == 0) { ou = 0; ov = 0; du = 1; }
+        else if (s_95 == 1) { ou = len; ov = 0; dv = 1; }
+        else if (s_95 == 2) { ou = len; ov = len; du = -1; }
+        else { ou = 0; ov = len; dv = -1; }
+        int along = (du != 0) ? u : v;
+        int A[3]; A[n] = lo[n]; A[u] = lo[u] + ou; A[v] = lo[v] + ov;
+        int B[3]; B[n] = lo[n]; B[u] = A[u] + du * len; B[v] = A[v] + dv * len;
+        // Conservative sub-sampling of the boundary side: detect hidden double/multiple
+        // crossings (features thinner than the face sampling step). Such faces are rejected.
+        {
+            int nfb_segs = (len == 4) ? 4 : ((len == 2) ? 2 : 1);
+            for (int nfb_q = 0; nfb_q < nfb_segs; nfb_q++)
+            {
+                float nfb_t0 = (len == 2) ? (float(nfb_q) * 0.5) : 0.0;
+                float nfb_t1 = (len == 2) ? (nfb_t0 + 0.5) : 1.0;
+                int nfb_prev = -1;
+                int nfb_chg = 0;
+                for (int nfb_k = 0; nfb_k <= 4; nfb_k++)
+                {
+                    float nfb_t = nfb_t0 + (nfb_t1 - nfb_t0) * (float(nfb_k) / 4.0);
+                    float nfb_px = float(A[0]) + nfb_t * float(B[0] - A[0]);
+                    float nfb_py = float(A[1]) + nfb_t * float(B[1] - A[1]);
+                    float nfb_pz = float(A[2]) + nfb_t * float(B[2] - A[2]);
+                    int nfb_sg = (Fld(float3(nfb_px, nfb_py, nfb_pz)) >= 0.0) ? 1 : 0;
+                    if (nfb_prev >= 0 && nfb_sg != nfb_prev) nfb_chg++;
+                    nfb_prev = nfb_sg;
+                }
+                if (nfb_chg > 1) boundaryGap = true;
+            }
+        }
+        int mn[3];
+        mn[0] = min(A[0], B[0]); mn[1] = min(A[1], B[1]); mn[2] = min(A[2], B[2]);
+        int fulli = EdgeSlot(along, mn[0], mn[1], mn[2], len);
+        bool single = false;
+        if (len == 1) single = true;
+        else if (fulli >= 0 && V3EdgeRead[uint(fulli) * 12u + 0u] == 1u) single = true;
+        if (single)
+        {
+            if (fulli < 0) { outOK = 0; break; }
+            sideSingle[s_95] = true;
+            uint cs = uint(fulli);
+            chSlot[chN] = cs;
+            chS[chN] = LatticeIdx(A[0], A[1], A[2]);
+            chE[chN] = LatticeIdx(B[0], B[1], B[2]);
+            int uh = s_95 * 2;
+            if (len == 2)
+            {
+                int Ms[3];
+                Ms[n] = lo[n]; Ms[u] = (A[u] + B[u]) / 2; Ms[v] = (A[v] + B[v]) / 2;
+                uint sAm = SignAtIdx(uint(LatticeIdx(A[0], A[1], A[2])));
+                uint sMm = SignAtIdx(uint(LatticeIdx(Ms[0], Ms[1], Ms[2])));
+                uint sBm = SignAtIdx(uint(LatticeIdx(B[0], B[1], B[2])));
+                bool d0 = (sAm != sMm);
+                bool d1 = (sMm != sBm);
+                if (d0 && d1) boundaryGap = true;
+                if (!d0 && d1) uh = s_95 * 2 + 1;
+            }
+            chUnitHalf[chN] = uh;
+            chN++;
+            halfCand[s_95 * 2] = cs;
+            halfCand[s_95 * 2 + 1] = cs;
+        }
+        else
+        {
+            sideSingle[s_95] = false;
+            if (len == 4)
+            {
+                if (SignAtIdx(uint(LatticeIdx(A[0], A[1], A[2]))) != SignAtIdx(uint(LatticeIdx(B[0], B[1], B[2])))) outOK = 0;
+                halfCand[s_95 * 2] = INVALID;
+                halfCand[s_95 * 2 + 1] = INVALID;
+                continue;
+            }
+            int M[3];
+            M[0] = (A[0] + B[0]) / 2; M[1] = (A[1] + B[1]) / 2; M[2] = (A[2] + B[2]) / 2;
+            int mn0[3]; mn0[0] = min(A[0], M[0]); mn0[1] = min(A[1], M[1]); mn0[2] = min(A[2], M[2]);
+            int mn1[3]; mn1[0] = min(M[0], B[0]); mn1[1] = min(M[1], B[1]); mn1[2] = min(M[2], B[2]);
+            int c0 = EdgeSlot(along, mn0[0], mn0[1], mn0[2], 1);
+            int c1 = EdgeSlot(along, mn1[0], mn1[1], mn1[2], 1);
+            if (c0 < 0 || c1 < 0) { outOK = 0; break; }
+            chSlot[chN] = uint(c0);
+            chS[chN] = LatticeIdx(A[0], A[1], A[2]);
+            chE[chN] = LatticeIdx(M[0], M[1], M[2]);
+            chUnitHalf[chN] = s_95 * 2;
+            chN++;
+            chSlot[chN] = uint(c1);
+            chS[chN] = LatticeIdx(M[0], M[1], M[2]);
+            chE[chN] = LatticeIdx(B[0], B[1], B[2]);
+            chUnitHalf[chN] = s_95 * 2 + 1;
+            chN++;
+            halfCand[s_95 * 2] = uint(c0);
+            halfCand[s_95 * 2 + 1] = uint(c1);
+        }
+    }
+    if (boundaryGap) AddCnt(CNT_BOUNDGAP, 1u);
+    if (outOK == 0) { V3FaceStatus[slot] = 3u; AddCnt(CNT_FACE_UNSUP, 1u); return; }
+
+    uint cross[8];
+    int crossEnd[8];
+    int crossHalf[8];
+    int unitPos[8];
+    for (int nf_u0 = 0; nf_u0 < 8; nf_u0++) unitPos[nf_u0] = -1;
+    int k = 0;
+    bool inconsistent = boundaryGap;
+    for (int nf_q0 = 0; nf_q0 < chN; nf_q0++)
+    {
+        uint nf_cs = chSlot[nf_q0];
+        uint nf_is1 = V3EdgeRead[nf_cs * 12u + 0u];
+        uint nf_sA = SignAtIdx(uint(chS[nf_q0]));
+        uint nf_sB = SignAtIdx(uint(chE[nf_q0]));
+        if (nf_is1 == 1u)
+        {
+            if (nf_sA != nf_sB)
+            {
+                cross[k] = nf_cs;
+                crossEnd[k] = int(nf_sB);
+                crossHalf[k] = chUnitHalf[nf_q0];
+                k++;
+            }
+        }
+        else
+        {
+            if (nf_sA != nf_sB) inconsistent = true;
+        }
+    }
+    if (k > 8) { V3FaceStatus[slot] = 3u | (uint(k) << 8); AddCnt(CNT_FACE_UNSUP, 1u); return; }
+
+    for (int nf_q1 = 0; nf_q1 < k; nf_q1++) V3FaceCross[slot * 8u + uint(nf_q1)] = cross[nf_q1];
+
+    for (int nf_q2 = 0; nf_q2 < k; nf_q2++)
+    {
+        int nf_h0 = crossHalf[nf_q2];
+        if (nf_h0 < 0 || nf_h0 >= 8) inconsistent = true;
+        else if (unitPos[nf_h0] != -1) inconsistent = true;
+        else unitPos[nf_h0] = nf_q2;
+    }
+
+    // For length-2 faces, build the sampled 3x3 sign graph of the face.
+    int nf_g[9];
+    int nf_ge[12];
+    int nf_hc[8];
+    if (len == 2)
+    {
+        for (int nf_gj = 0; nf_gj < 3; nf_gj++)
+        {
+            for (int nf_gi = 0; nf_gi < 3; nf_gi++)
+            {
+                int nf_pnt[3];
+                nf_pnt[n] = lo[n]; nf_pnt[u] = lo[u] + nf_gi; nf_pnt[v] = lo[v] + nf_gj;
+                nf_g[nf_gj * 3 + nf_gi] = int(SignAtIdx(uint(LatticeIdx(nf_pnt[0], nf_pnt[1], nf_pnt[2]))));
+            }
+        }
+        for (int nf_hj = 0; nf_hj < 3; nf_hj++)
+        {
+            for (int nf_hi = 0; nf_hi < 2; nf_hi++)
+            {
+                nf_ge[nf_hj * 2 + nf_hi] = (nf_g[nf_hj * 3 + nf_hi] != nf_g[nf_hj * 3 + nf_hi + 1]) ? 1 : 0;
+            }
+        }
+        for (int nf_vj = 0; nf_vj < 2; nf_vj++)
+        {
+            for (int nf_vi = 0; nf_vi < 3; nf_vi++)
+            {
+                nf_ge[6 + nf_vj * 3 + nf_vi] = (nf_g[nf_vj * 3 + nf_vi] != nf_g[(nf_vj + 1) * 3 + nf_vi]) ? 1 : 0;
+            }
+        }
+        nf_hc[0] = (nf_g[0] != nf_g[1]) ? 1 : 0;
+        nf_hc[1] = (nf_g[1] != nf_g[2]) ? 1 : 0;
+        nf_hc[2] = (nf_g[2] != nf_g[5]) ? 1 : 0;
+        nf_hc[3] = (nf_g[5] != nf_g[8]) ? 1 : 0;
+        nf_hc[4] = (nf_g[8] != nf_g[7]) ? 1 : 0;
+        nf_hc[5] = (nf_g[7] != nf_g[6]) ? 1 : 0;
+        nf_hc[6] = (nf_g[6] != nf_g[3]) ? 1 : 0;
+        nf_hc[7] = (nf_g[3] != nf_g[0]) ? 1 : 0;
+        for (int nf_h1 = 0; nf_h1 < 8; nf_h1++)
+        {
+            bool nf_crossing = (nf_hc[nf_h1] != 0);
+            bool nf_mapped = (unitPos[nf_h1] >= 0);
+            if (nf_crossing != nf_mapped) inconsistent = true;
+        }
+    }
+
+    if (inconsistent)
+    {
+        V3FaceStatus[slot] = 3u | (uint(k) << 8);
+        AddCnt(CNT_FACE_UNCERT, 1u);
+        return;
+    }
+    if (k == 0)
+    {
+        if (len == 2)
+        {
+            bool nf_anyGe = false;
+            for (int nf_gei = 0; nf_gei < 12; nf_gei++) if (nf_ge[nf_gei] != 0) nf_anyGe = true;
+            if (nf_anyGe)
+            {
+                V3FaceStatus[slot] = 3u;
+                AddCnt(CNT_FACE_LOOPS, 1u);
+                AddCnt(CNT_FACE_UNSUP, 1u);
+                return;
+            }
+        }
+        V3FaceStatus[slot] = 1u | (uint(k) << 8);
+        return;
+    }
+    if ((k & 1) != 0)
+    {
+        V3FaceStatus[slot] = 3u | (uint(k) << 8);
+        AddCnt(CNT_FACE_UNSUP, 1u);
+        return;
+    }
+
+    int pa[4];
+    int pb[4];
+    int pc = 0;
+
+    if (len == 2)
+    {
+        bool nf_bad = false;
+        int qe[16];
+        qe[0] = 0; qe[1] = 7; qe[2] = 2; qe[3] = 6;
+        qe[4] = 1; qe[5] = 8; qe[6] = 3; qe[7] = 7;
+        qe[8] = 3; qe[9] = 11; qe[10] = 5; qe[11] = 10;
+        qe[12] = 2; qe[13] = 10; qe[14] = 4; qe[15] = 9;
+        int qcorner1[4];
+        qcorner1[0] = nf_g[1];
+        qcorner1[1] = nf_g[2];
+        qcorner1[2] = nf_g[5];
+        qcorner1[3] = nf_g[4];
+        int eu[8];
+        int ev[8];
+        int en = 0;
+        for (int nf_qi = 0; nf_qi < 4; nf_qi++)
+        {
+            int nf_cnt = 0;
+            int nf_ce[4];
+            for (int nf_t0 = 0; nf_t0 < 4; nf_t0++)
+            {
+                int nf_e0 = qe[nf_qi * 4 + nf_t0];
+                if (nf_ge[nf_e0] != 0) { nf_ce[nf_cnt] = nf_e0; nf_cnt++; }
+            }
+            if (nf_cnt == 0) continue;
+            if ((nf_cnt & 1) != 0) { nf_bad = true; break; }
+            if (nf_cnt == 2)
+            {
+                if (en >= 8) { nf_bad = true; break; }
+                eu[en] = nf_ce[0]; ev[en] = nf_ce[1]; en++;
+            }
+            else if (nf_cnt == 4)
+            {
+                int nf_qx = (nf_qi == 0 || nf_qi == 3) ? 0 : 1;
+                int nf_qy = (nf_qi < 2) ? 0 : 1;
+                float nf_p[3];
+                nf_p[n] = float(lo[n]);
+                nf_p[u] = float(lo[u]) + float(nf_qx) + 0.5;
+                nf_p[v] = float(lo[v]) + float(nf_qy) + 0.5;
+                int nf_cs = (Fld(float3(nf_p[0], nf_p[1], nf_p[2])) >= 0.0) ? 1 : 0;
+                if (en + 2 > 8) { nf_bad = true; break; }
+                if (nf_cs == qcorner1[nf_qi])
+                {
+                    eu[en] = nf_ce[1]; ev[en] = nf_ce[2]; en++;
+                    eu[en] = nf_ce[3]; ev[en] = nf_ce[0]; en++;
+                }
+                else
+                {
+                    eu[en] = nf_ce[0]; ev[en] = nf_ce[1]; en++;
+                    eu[en] = nf_ce[2]; ev[en] = nf_ce[3]; en++;
+                }
+            }
+            else { nf_bad = true; break; }
+        }
+        if (nf_bad)
+        {
+            V3FaceStatus[slot] = 3u | (uint(k) << 8);
+            AddCnt(CNT_FACE_UNCERT, 1u);
+            return;
+        }
+
+        int halfToGrid[8];
+        halfToGrid[0] = 0; halfToGrid[1] = 1; halfToGrid[2] = 8; halfToGrid[3] = 11;
+        halfToGrid[4] = 5; halfToGrid[5] = 4; halfToGrid[6] = 9; halfToGrid[7] = 6;
+        bool usedE[8];
+        for (int nf_u1 = 0; nf_u1 < 8; nf_u1++) usedE[nf_u1] = false;
+        bool nodeDone[12];
+        for (int nf_u2 = 0; nf_u2 < 12; nf_u2++) nodeDone[nf_u2] = false;
+        int arcA[4];
+        int arcB[4];
+        int arcN = 0;
+        for (int nf_h3 = 0; nf_h3 < 8; nf_h3++)
+        {
+            int nf_start = halfToGrid[nf_h3];
+            if (nf_ge[nf_start] == 0) continue;
+            if (nodeDone[nf_start]) continue;
+            nodeDone[nf_start] = true;
+            int nf_cur = nf_start;
+            int nf_guard = 0;
+            bool nf_reached = false;
+            while (nf_guard < 16)
+            {
+                int nf_found = -1;
+                for (int nf_t1 = 0; nf_t1 < en; nf_t1++)
+                {
+                    if (usedE[nf_t1]) continue;
+                    if (eu[nf_t1] == nf_cur) { nf_found = nf_t1; break; }
+                    if (ev[nf_t1] == nf_cur) { nf_found = nf_t1; break; }
+                }
+                if (nf_found < 0) break;
+                usedE[nf_found] = true;
+                nf_cur = (eu[nf_found] == nf_cur) ? ev[nf_found] : eu[nf_found];
+                bool nf_isOuter = false;
+                for (int nf_t2 = 0; nf_t2 < 8; nf_t2++) if (halfToGrid[nf_t2] == nf_cur) nf_isOuter = true;
+                if (nf_isOuter && nf_ge[nf_cur] != 0)
+                {
+                    nodeDone[nf_cur] = true;
+                    int nf_h4 = -1;
+                    for (int nf_t3 = 0; nf_t3 < 8; nf_t3++) if (halfToGrid[nf_t3] == nf_cur) nf_h4 = nf_t3;
+                    if (nf_h4 < 0) { nf_bad = true; break; }
+                    if (arcN >= 4) { nf_bad = true; break; }
+                    arcA[arcN] = nf_h3; arcB[arcN] = nf_h4; arcN++;
+                    nf_reached = true;
+                    break;
+                }
+                nf_guard++;
+            }
+            if (nf_bad) break;
+            if (!nf_reached) { nf_bad = true; break; }
+        }
+        if (nf_bad)
+        {
+            V3FaceStatus[slot] = 3u | (uint(k) << 8);
+            AddCnt(CNT_FACE_UNSUP, 1u);
+            return;
+        }
+        int nf_unused = 0;
+        for (int nf_t4 = 0; nf_t4 < en; nf_t4++) if (!usedE[nf_t4]) nf_unused++;
+        if (nf_unused > 0)
+        {
+            V3FaceStatus[slot] = 3u | (uint(k) << 8);
+            AddCnt(CNT_FACE_LOOPS, 1u);
+            AddCnt(CNT_FACE_UNSUP, 1u);
+            return;
+        }
+        for (int nf_r0 = 0; nf_r0 < arcN; nf_r0++)
+        {
+            int nf_pA = unitPos[arcA[nf_r0]];
+            int nf_pB = unitPos[arcB[nf_r0]];
+            if (nf_pA < 0 || nf_pB < 0 || nf_pA >= k || nf_pB >= k || nf_pA == nf_pB) { nf_bad = true; break; }
+            if (pc >= 4) { nf_bad = true; break; }
+            pa[pc] = nf_pA; pb[pc] = nf_pB; pc++;
+        }
+        if (nf_bad || pc != k / 2)
+        {
+            V3FaceStatus[slot] = 3u | (uint(k) << 8);
+            AddCnt(CNT_FACE_UNSUP, 1u);
+            return;
+        }
+        int usedPos[8];
+        for (int nf_t5 = 0; nf_t5 < 8; nf_t5++) usedPos[nf_t5] = 0;
+        for (int nf_r1 = 0; nf_r1 < pc; nf_r1++)
+        {
+            if (pa[nf_r1] < 0 || pa[nf_r1] >= 8 || pb[nf_r1] < 0 || pb[nf_r1] >= 8) { nf_bad = true; break; }
+            usedPos[pa[nf_r1]]++;
+            usedPos[pb[nf_r1]]++;
+        }
+        for (int nf_t6 = 0; nf_t6 < k; nf_t6++) if (usedPos[nf_t6] != 1) nf_bad = true;
+        if (nf_bad)
+        {
+            V3FaceStatus[slot] = 3u | (uint(k) << 8);
+            AddCnt(CNT_FACE_UNSUP, 1u);
+            return;
+        }
+        if (k == 2) AddCnt(CNT_K2, 1u);
+        else if (k == 4) AddCnt(CNT_K4, 1u);
+        else if (k == 6) AddCnt(CNT_K6, 1u);
+        else if (k == 8) AddCnt(CNT_K8, 1u);
+        else
+        {
+            V3FaceStatus[slot] = 3u | (uint(k) << 8);
+            AddCnt(CNT_FACE_UNSUP, 1u);
+            return;
+        }
+    }
+    else
+    {
+        if (len == 4 && k != 2)
+        {
+            V3FaceStatus[slot] = 3u | (uint(k) << 8);
+            AddCnt(CNT_FACE_UNSUP, 1u);
+            return;
+        }
+        if (k == 2)
+        {
+            pa[0] = 0; pb[0] = 1; pc = 1;
+            AddCnt(CNT_K2, 1u);
+        }
+        else if (k == 4)
+        {
+            // 1x1 face with 4 crossings: refine the decision with a 6x6
+            // sampled contour graph. The single-centre asymptotic decider
+            // fails for thin multi-sheet features (for example a shell
+            // where both opposite corners have the same sign but are not
+            // connected through the centre).
+            const int n1R = 6;
+            int n1G[49];
+            for (int n1r = 0; n1r <= n1R; n1r++)
+            {
+                for (int n1c = 0; n1c <= n1R; n1c++)
+                {
+                    float n1p[3];
+                    n1p[n] = float(lo[n]);
+                    n1p[u] = float(lo[u]) + float(n1c) / float(n1R);
+                    n1p[v] = float(lo[v]) + float(n1r) / float(n1R);
+                    bool n1bd = (n1p[0] <= 0.0 || n1p[0] >= 8.0 || n1p[1] <= 0.0 || n1p[1] >= 8.0 || n1p[2] <= 0.0 || n1p[2] >= 8.0);
+                    n1G[n1r * 7 + n1c] = n1bd ? 1 : ((Fld(float3(n1p[0], n1p[1], n1p[2])) >= 0.0) ? 1 : 0);
+                }
+            }
+            const int n1BaseV = 42;
+            int n1ge[84];
+            for (int n1hr = 0; n1hr <= n1R; n1hr++)
+            {
+                for (int n1hc = 0; n1hc < n1R; n1hc++)
+                {
+                    n1ge[n1hr * n1R + n1hc] = (n1G[n1hr * 7 + n1hc] != n1G[n1hr * 7 + n1hc + 1]) ? 1 : 0;
+                }
+            }
+            for (int n1vr = 0; n1vr < n1R; n1vr++)
+            {
+                for (int n1vc = 0; n1vc <= n1R; n1vc++)
+                {
+                    n1ge[n1BaseV + n1vr * 7 + n1vc] = (n1G[n1vr * 7 + n1vc] != n1G[(n1vr + 1) * 7 + n1vc]) ? 1 : 0;
+                }
+            }
+            int n1nodeCross[4];
+            for (int n1s = 0; n1s < 4; n1s++) n1nodeCross[n1s] = -1;
+            bool n1_bad = false;
+            for (int n1s = 0; n1s < 4; n1s++)
+            {
+                int n1cnt = 0;
+                int n1only = -1;
+                for (int n1k = 0; n1k < n1R; n1k++)
+                {
+                    int n1node = -1;
+                    if (n1s == 0) n1node = n1k;
+                    else if (n1s == 1) n1node = n1BaseV + n1k * 7 + n1R;
+                    else if (n1s == 2) n1node = n1R * n1R + (n1R - 1 - n1k);
+                    else n1node = n1BaseV + (n1R - 1 - n1k) * 7;
+                    if (n1ge[n1node] != 0) { n1cnt++; n1only = n1node; }
+                }
+                if (n1cnt != 1) { n1_bad = true; break; }
+                n1nodeCross[n1s] = n1only;
+            }
+            if (n1_bad)
+            {
+                V3FaceStatus[slot] = 3u | (uint(k) << 8);
+                AddCnt(CNT_FACE_UNCERT, 1u);
+                return;
+            }
+            int n1nodeSide[84];
+            for (int n1i = 0; n1i < 84; n1i++) n1nodeSide[n1i] = -1;
+            for (int n1s = 0; n1s < 4; n1s++) n1nodeSide[n1nodeCross[n1s]] = n1s;
+            int n1eu[72];
+            int n1ev[72];
+            int n1en = 0;
+            for (int n1sr = 0; n1sr < n1R; n1sr++)
+            {
+                for (int n1sc = 0; n1sc < n1R; n1sc++)
+                {
+                    int n1ce[4];
+                    int n1cc = 0;
+                    int n1e0 = n1sr * n1R + n1sc;
+                    int n1e1 = n1BaseV + n1sr * 7 + (n1sc + 1);
+                    int n1e2 = (n1sr + 1) * n1R + n1sc;
+                    int n1e3 = n1BaseV + n1sr * 7 + n1sc;
+                    if (n1ge[n1e0] != 0) { n1ce[n1cc] = n1e0; n1cc++; }
+                    if (n1ge[n1e1] != 0) { n1ce[n1cc] = n1e1; n1cc++; }
+                    if (n1ge[n1e2] != 0) { n1ce[n1cc] = n1e2; n1cc++; }
+                    if (n1ge[n1e3] != 0) { n1ce[n1cc] = n1e3; n1cc++; }
+                    if (n1cc == 0) continue;
+                    if ((n1cc & 1) != 0) { n1_bad = true; break; }
+                    if (n1cc == 2)
+                    {
+                        if (n1en + 1 > 72) { n1_bad = true; break; }
+                        n1eu[n1en] = n1ce[0]; n1ev[n1en] = n1ce[1]; n1en++;
+                    }
+                    else if (n1cc == 4)
+                    {
+                        float n1p2[3];
+                        n1p2[n] = float(lo[n]);
+                        n1p2[u] = float(lo[u]) + (float(n1sc) + 0.5) / float(n1R);
+                        n1p2[v] = float(lo[v]) + (float(n1sr) + 0.5) / float(n1R);
+                        int n1cs = (Fld(float3(n1p2[0], n1p2[1], n1p2[2])) >= 0.0) ? 1 : 0;
+                        int n1cr1 = n1G[n1sr * 7 + n1sc + 1];
+                        if (n1en + 2 > 72) { n1_bad = true; break; }
+                        if (n1cs == n1cr1)
+                        {
+                            n1eu[n1en] = n1ce[1]; n1ev[n1en] = n1ce[2]; n1en++;
+                            n1eu[n1en] = n1ce[3]; n1ev[n1en] = n1ce[0]; n1en++;
+                        }
+                        else
+                        {
+                            n1eu[n1en] = n1ce[0]; n1ev[n1en] = n1ce[1]; n1en++;
+                            n1eu[n1en] = n1ce[2]; n1ev[n1en] = n1ce[3]; n1en++;
+                        }
+                    }
+                    else { n1_bad = true; break; }
+                }
+                if (n1_bad) break;
+            }
+            if (n1_bad)
+            {
+                V3FaceStatus[slot] = 3u | (uint(k) << 8);
+                AddCnt(CNT_FACE_UNCERT, 1u);
+                return;
+            }
+            bool n1used[72];
+            for (int n1i = 0; n1i < 72; n1i++) n1used[n1i] = false;
+            bool n1done[84];
+            for (int n1i = 0; n1i < 84; n1i++) n1done[n1i] = false;
+            int n1pa[4];
+            int n1pb[4];
+            int n1pc = 0;
+            for (int n1s = 0; n1s < 4; n1s++)
+            {
+                int n1start = n1nodeCross[n1s];
+                if (n1done[n1start]) continue;
+                n1done[n1start] = true;
+                int n1cur = n1start;
+                int n1guard = 0;
+                bool n1reached = false;
+                while (n1guard < 160)
+                {
+                    int n1found = -1;
+                    for (int n1t = 0; n1t < n1en; n1t++)
+                    {
+                        if (n1used[n1t]) continue;
+                        if (n1eu[n1t] == n1cur) { n1found = n1t; break; }
+                        if (n1ev[n1t] == n1cur) { n1found = n1t; break; }
+                    }
+                    if (n1found < 0) break;
+                    n1used[n1found] = true;
+                    n1cur = (n1eu[n1found] == n1cur) ? n1ev[n1found] : n1eu[n1found];
+                    if (n1cur >= 0 && n1cur < 84 && n1nodeSide[n1cur] >= 0)
+                    {
+                        n1done[n1cur] = true;
+                        int n1sB = n1nodeSide[n1cur];
+                        if (n1sB == n1s || n1pc >= 4) { n1_bad = true; break; }
+                        n1pa[n1pc] = n1s; n1pb[n1pc] = n1sB; n1pc++;
+                        n1reached = true;
+                        break;
+                    }
+                    n1guard++;
+                }
+                if (n1_bad) break;
+                if (!n1reached) { n1_bad = true; break; }
+            }
+            if (n1_bad)
+            {
+                V3FaceStatus[slot] = 3u | (uint(k) << 8);
+                AddCnt(CNT_FACE_UNSUP, 1u);
+                return;
+            }
+            int n1unused = 0;
+            for (int n1t = 0; n1t < n1en; n1t++) if (!n1used[n1t]) n1unused++;
+            if (n1unused > 0 || n1pc != 2)
+            {
+                V3FaceStatus[slot] = 3u | (uint(k) << 8);
+                if (n1unused > 0) AddCnt(CNT_FACE_LOOPS, 1u);
+                AddCnt(CNT_FACE_UNSUP, 1u);
+                return;
+            }
+            int n1seen[4];
+            for (int n1i = 0; n1i < 4; n1i++) n1seen[n1i] = 0;
+            for (int n1i = 0; n1i < 2; n1i++) { n1seen[n1pa[n1i]]++; n1seen[n1pb[n1i]]++; }
+            for (int n1i = 0; n1i < 4; n1i++) if (n1seen[n1i] != 1) n1_bad = true;
+            if (n1_bad)
+            {
+                V3FaceStatus[slot] = 3u | (uint(k) << 8);
+                AddCnt(CNT_FACE_UNSUP, 1u);
+                return;
+            }
+            // cross[] order for a 1x1 face is side order, so positions equal sides.
+            pa[0] = n1pa[0]; pb[0] = n1pb[0];
+            pa[1] = n1pa[1]; pb[1] = n1pb[1];
+            pc = 2;
+            AddCnt(CNT_K4, 1u);
+        }
+        else
+        {
+            V3FaceStatus[slot] = 3u | (uint(k) << 8);
+            AddCnt(CNT_FACE_UNSUP, 1u);
+            return;
+        }
+    }
+
+    for (int nf_r2 = 0; nf_r2 < pc; nf_r2++)
+    {
+        V3FaceArc[slot * 8u + uint(nf_r2 * 2 + 0)] = uint(pa[nf_r2]);
+        V3FaceArc[slot * 8u + uint(nf_r2 * 2 + 1)] = uint(pb[nf_r2]);
+    }
+    V3FaceStatus[slot] = 2u | (uint(k) << 8);
+    AddCnt(CNT_CROSSINGS, uint(k));
+}
+
+// ============================== CSCertify ==============================
+// Sound scalar interval test for possible hidden opposite-sign regions inside
+// cells whose eight lattice corners have one sign. Interval bounds only certify
+// cell scalar range; 27-point interior probes are heuristic and reported separately.
+[numthreads(64, 1, 1)]
+void CSCertify(uint id : SV_DispatchThreadID)
+{
+    if (id >= (uint)MAXC) return;
+    int cx, cy, cz, L;
+    LoadCell(int(id), cx, cy, cz, L);
+    if (L < 0) return;
+    int sz = 1 << L;
+    float3 blo = float3(cx, cy, cz);
+    float3 bhi = blo + float(sz);
+    FI fi = FldInterval(blo, bhi);
+    int pos = 0, neg = 0;
+    for (int cert_c = 0; cert_c < 8; cert_c++)
+    {
+        int px = cx + ((cert_c & 1) ? sz : 0);
+        int py = cy + ((cert_c & 2) ? sz : 0);
+        int pz = cz + ((cert_c & 4) ? sz : 0);
+        uint s = SignAt(px, py, pz);
+        if (s == 1u) pos++; else neg++;
+    }
+    bool touchB = (cx == 0 || cy == 0 || cz == 0 || cx + sz == 8 || cy + sz == 8 || cz + sz == 8);
+    bool intervalBad = false;
+    if (!touchB)
+    {
+        if (pos == 8 && fi.lo < -1e-4) intervalBad = true;
+        if (neg == 8 && fi.hi > 1e-4) intervalBad = true;
+    }
+    bool heurBad = false;
+    if (pos == 8 || neg == 8)
+    {
+        for (int cert_i = 1; cert_i <= 3 && !heurBad; cert_i++)
+        {
+            for (int cert_j = 1; cert_j <= 3 && !heurBad; cert_j++)
+            {
+                for (int cert_k = 1; cert_k <= 3 && !heurBad; cert_k++)
+                {
+                    float3 pp = blo + float3(float(cert_i) * 0.25, float(cert_j) * 0.25, float(cert_k) * 0.25) * float(sz);
+                    bool sg = Fld(pp) >= 0.0;
+                    if (pos == 8 && !sg) heurBad = true;
+                    if (neg == 8 && sg) heurBad = true;
+                }
+            }
+        }
+    }
+    if (intervalBad || heurBad)
+    {
+        if (heurBad && !intervalBad) AddCnt(CNT_CERT_HEUR, 1u);
+        AddCnt(CNT_CERT_UNRES, 1u);
+        if (L > 0) AddCnt(CNT_REFINE_REQ, 1u);
+        V3Cert[id * 4u + 0u] = intervalBad ? 1u : 2u;
+        V3Cert[id * 4u + 1u] = uint(cx | (cy << 8) | (cz << 16));
+        V3Cert[id * 4u + 2u] = uint(L);
+        V3Cert[id * 4u + 3u] = uint(L > 0 ? L - 1 : L);
+    }
+}
+
+// ============================== CSBuildAdjacency ==============================
+[numthreads(64, 1, 1)]
+void CSBuildAdjacency(uint id : SV_DispatchThreadID)
+{
+    if (V3Counters[CNT_FACE_UNSUP] + V3Counters[CNT_FACE_UNCERT] + V3Counters[CNT_CERT_UNRES] > 0u)
+    {
+        if (id == 0u) AddCnt(CNT_REJECTED, 1u);
+        return;
+    }
+    if (id >= (uint)MAXC) return;
+    int c = int(id);
+    int cx, cy, cz, L;
+    LoadCell(c, cx, cy, cz, L);
+    if (L < 0) return;
+    uint ce = V3CellEdges[id * 49u + 48u];
+    for (uint k = 0u; k < 48u; k++)
+    {
+        V3CrossK[id * 48u + k] = 0u;
+        V3Adj[id * 192u + k * 4u + 0u] = INVALID;
+        V3Adj[id * 192u + k * 4u + 1u] = INVALID;
+        V3Adj[id * 192u + k * 4u + 2u] = INVALID;
+        V3Adj[id * 192u + k * 4u + 3u] = INVALID;
+    }
+    for (uint k = 0u; k < ce; k++)
+    {
+        uint e = V3CellEdges[id * 49u + k];
+        if (EdgeIsCrossing(e)) V3CrossK[id * 48u + k] = 1u;
+    }
+    for (uint k = 0u; k < ce; k++)
+    {
+        if (V3CrossK[id * 48u + k] == 0u) continue;
+        uint e = V3CellEdges[id * 49u + k];
+        uint fc = V3CellFaces[id * 25u + 24u];
+        uint cnt = 0u;
+        for (uint q = 0u; q < fc; q++)
+        {
+            uint f = V3CellFaces[id * 25u + q];
+            uint st = V3FaceStatus[f] & 0xFu;
+            if (st != 2u && st != 4u) continue;
+            uint kk = ((V3FaceStatus[f] >> 8) & 0xFFu);
+            int pos = -1;
+            for (uint t = 0u; t < kk; t++)
+            {
+                if (V3FaceCross[f * 8u + t] == e) { pos = int(t); break; }
+            }
+            if (pos < 0) continue;
+            int r = -1;
+            int other = -1;
+            for (uint t = 0u; t < kk / 2u; t++)
+            {
+                uint pa = V3FaceArc[f * 8u + t * 2u];
+                uint pb = V3FaceArc[f * 8u + t * 2u + 1u];
+                if (int(pa) == pos) { r = int(t); other = int(pb); break; }
+                if (int(pb) == pos) { r = int(t); other = int(pa); break; }
+            }
+            if (r < 0) continue;
+            uint pe = V3FaceCross[f * 8u + uint(other)];
+            int pl = -1;
+            for (uint t = 0u; t < ce; t++)
+            {
+                if (V3CrossK[id * 48u + t] != 0u && V3CellEdges[id * 49u + t] == pe) { pl = int(t); break; }
+            }
+            if (pl < 0) continue;
+            uint arcId = f * 4u + uint(r);
+            if (cnt == 0u)
+            {
+                V3Adj[id * 192u + k * 4u + 0u] = uint(pl);
+                V3Adj[id * 192u + k * 4u + 1u] = arcId;
+            }
+            else if (cnt == 1u)
+            {
+                V3Adj[id * 192u + k * 4u + 2u] = uint(pl);
+                V3Adj[id * 192u + k * 4u + 3u] = arcId;
+            }
+            else AddCnt(CNT_BAD_DEGREE, 1u);
+            cnt++;
+        }
+        if (cnt != 2u) AddCnt(CNT_BAD_DEGREE, 1u);
+    }
+}
+
+// ============================== CSBuildCycles ==============================
+[numthreads(64, 1, 1)]
+void CSBuildCycles(uint id : SV_DispatchThreadID)
+{
+    if (V3Counters[CNT_FACE_UNSUP] + V3Counters[CNT_FACE_UNCERT] + V3Counters[CNT_CERT_UNRES] > 0u) return;
+    if (id >= (uint)MAXC) return;
+    int c = int(id);
+    int cx, cy, cz, L;
+    LoadCell(c, cx, cy, cz, L);
+    if (L < 0) return;
+    uint ce = V3CellEdges[id * 49u + 48u];
+    for (uint k0 = 0u; k0 < 48u; k0++) V3Rank[id * 48u + k0] = 255u;
+    uint compCount = 0u;
+    for (uint k = 0u; k < ce; k++)
+    {
+        if (V3CrossK[id * 48u + k] == 0u) continue;
+        if (V3Rank[id * 48u + k] != 255u) continue;
+        uint p0 = V3Adj[id * 192u + k * 4u + 0u];
+        uint p1 = V3Adj[id * 192u + k * 4u + 2u];
+        if (p0 == INVALID || p1 == INVALID) { AddCnt(CNT_BAD_DEGREE, 1u); continue; }
+        uint cur = k;
+        uint prevArc = INVALID;
+        uint cycLen = 0u;
+        bool closed = false;
+        for (uint step = 0u; step < 60u; step++)
+        {
+            V3Cyc[id * 48u + cycLen] = cur;
+            cycLen++;
+            uint c0 = V3Adj[id * 192u + cur * 4u + 0u];
+            uint ca0 = V3Adj[id * 192u + cur * 4u + 1u];
+            uint c1 = V3Adj[id * 192u + cur * 4u + 2u];
+            uint ca1 = V3Adj[id * 192u + cur * 4u + 3u];
+            if (c0 == INVALID || c1 == INVALID) break;
+            uint nxt;
+            uint arc;
+            if (ca0 != prevArc) { nxt = c0; arc = ca0; }
+            else { nxt = c1; arc = ca1; }
+            prevArc = arc;
+            cur = nxt;
+            if (cur == k) { closed = true; break; }
+        }
+        if (!closed || cycLen == 0u) { AddCnt(CNT_BAD_DEGREE, 1u); continue; }
+        for (uint t = 0u; t < cycLen; t++)
+        {
+            V3Rank[id * 48u + V3Cyc[id * 48u + t]] = compCount;
+        }
+        V3CellComp[id * 81u + 48u + compCount] = V3CellEdges[id * 49u + k];
+        compCount++;
+        if (cycLen == 2u) AddCnt(CNT_CYC2, 1u);
+        else AddCnt(CNT_CYC3P, 1u);
+    }
+    for (uint k = 0u; k < ce && k < 48u; k++)
+    {
+        V3CellComp[id * 81u + k] = V3Rank[id * 48u + k];
+    }
+    V3CellComp[id * 81u + 80u] = compCount;
+    AddCnt(CNT_COMP_VERTS, compCount);
+}
+
+// ============================== QEF geometry ==============================
+// Symmetric 3x3 pseudoinverse anchored at the component constraint centroid.
+// Rank-deficient directions stay at the centroid; they are not pulled to the world origin.
+void QefSolveSym3(float a00, float a01, float a02, float a11, float a12, float a22,
+                  float b0, float b1, float b2, float3 cen,
+                  out float3 x, out float l0, out float l1, out float l2, out int rank, out float cond)
+{
+    float m[3][3];
+    float v[3][3];
+    m[0][0] = a00; m[0][1] = a01; m[0][2] = a02;
+    m[1][0] = a01; m[1][1] = a11; m[1][2] = a12;
+    m[2][0] = a02; m[2][1] = a12; m[2][2] = a22;
+    for (int i0 = 0; i0 < 3; i0++)
+        for (int j0 = 0; j0 < 3; j0++)
+            v[i0][j0] = (i0 == j0) ? 1.0 : 0.0;
+    for (int sweep = 0; sweep < 8; sweep++)
+    {
+        for (int p = 0; p < 3; p++)
+        {
+            for (int q = p + 1; q < 3; q++)
+            {
+                float apq = m[p][q];
+                if (abs(apq) <= 1e-14) continue;
+                float tau = (m[q][q] - m[p][p]) / (2.0 * apq);
+                float tt = ((tau >= 0.0) ? 1.0 : -1.0) / (abs(tau) + sqrt(1.0 + tau * tau));
+                float cc = rsqrt(1.0 + tt * tt);
+                float ss = tt * cc;
+                float app = m[p][p];
+                float aqq = m[q][q];
+                m[p][p] = app - tt * apq;
+                m[q][q] = aqq + tt * apq;
+                m[p][q] = 0.0;
+                m[q][p] = 0.0;
+                for (int r = 0; r < 3; r++)
+                {
+                    if (r == p || r == q) continue;
+                    float arp = m[r][p];
+                    float arq = m[r][q];
+                    m[r][p] = cc * arp - ss * arq;
+                    m[p][r] = m[r][p];
+                    m[r][q] = ss * arp + cc * arq;
+                    m[q][r] = m[r][q];
+                }
+                for (int r2 = 0; r2 < 3; r2++)
+                {
+                    float vrp = v[r2][p];
+                    float vrq = v[r2][q];
+                    v[r2][p] = cc * vrp - ss * vrq;
+                    v[r2][q] = ss * vrp + cc * vrq;
+                }
+            }
+        }
+    }
+    l0 = m[0][0]; l1 = m[1][1]; l2 = m[2][2];
+    float lmax = max(l0, max(l1, l2));
+    // Numerical rank tolerance aligned with the condition-number diagnostic limit 1e4.
+    // Eigen-directions below this relative level are flagged ill-conditioned and
+    // remain anchored at the component constraint centroid.
+    float tol = 1e-4 * max(lmax, 1e-6);
+    float g0 = b0 - (a00 * cen.x + a01 * cen.y + a02 * cen.z);
+    float g1 = b1 - (a01 * cen.x + a11 * cen.y + a12 * cen.z);
+    float g2 = b2 - (a02 * cen.x + a12 * cen.y + a22 * cen.z);
+    float gu0 = v[0][0] * g0 + v[1][0] * g1 + v[2][0] * g2;
+    float gu1 = v[0][1] * g0 + v[1][1] * g1 + v[2][1] * g2;
+    float gu2 = v[0][2] * g0 + v[1][2] * g1 + v[2][2] * g2;
+    float y0 = (l0 > tol) ? gu0 / l0 : 0.0;
+    float y1 = (l1 > tol) ? gu1 / l1 : 0.0;
+    float y2 = (l2 > tol) ? gu2 / l2 : 0.0;
+    x = cen + float3(
+        v[0][0] * y0 + v[0][1] * y1 + v[0][2] * y2,
+        v[1][0] * y0 + v[1][1] * y1 + v[1][2] * y2,
+        v[2][0] * y0 + v[2][1] * y1 + v[2][2] * y2);
+    int rk = 0;
+    float lmin = 1e20;
+    if (l0 > tol) { rk++; lmin = min(lmin, l0); }
+    if (l1 > tol) { rk++; lmin = min(lmin, l1); }
+    if (l2 > tol) { rk++; lmin = min(lmin, l2); }
+    rank = rk;
+    cond = (rk == 3) ? lmax / max(lmin, 1e-20) : 1e20;
+}
+
+[numthreads(64, 1, 1)]
+void CSCrossGeom(uint id : SV_DispatchThreadID)
+{
+    if (id >= (uint)NEC) return;
+    if (!EdgeIsCrossing(id))
+    {
+        V3CrossP[id] = float4(0, 0, 0, 0);
+        V3CrossN[id] = float4(0, 0, 0, 0);
+        return;
+    }
+    float3 p = EdgeCrossPoint(id);
+    float nl = 0.0;
+    float3 n = FieldNormalInfo(p, nl);
+    if (!(p.x == p.x) || !(p.y == p.y) || !(p.z == p.z)
+        || !(n.x == n.x) || !(n.y == n.y) || !(n.z == n.z)) nl = 0.0;
+    if (nl <= 0.0) n = float3(0, 0, 0);
+    V3CrossP[id] = float4(p, nl);
+    V3CrossN[id] = float4(n, 0);
+}
+
+// Component-local QEF with full constraint/matrix/eigen diagnostics in V3Qef.
+// V3Qef stride = 32 floats:
+// [0] allCnt [1] goodCnt [2] flags [3] rank [4..6] eigenvalues [7] cond
+// [8..10] centroid [11..13] b [14..16] unconstrained QEF solution [17..19] clamped final
+// [20] residual max [21] residual rms [22] min normal length
+// [24..29] A matrix (a00,a01,a02,a11,a12,a22)
+float3 ProjectBounded(float3 x0, float3 bmin, float3 bmax, out int steps, out int status)
+{
+    float3 xp = x0;
+    steps = 0;
+    status = 0;
+    float prev = abs(Fld(xp));
+    for (int pit = 0; pit < 16; pit++)
+    {
+        float pf = Fld(xp);
+        if (abs(pf) <= 1e-5) break;
+        float3 pg = FieldGrad(xp, 1e-3) / 2.0e-3;
+        float pg2 = dot(pg, pg);
+        if (pg2 < 1e-10)
+        {
+            // Feff can be locally flat on the barrier branch while the raw
+            // zero curve remains reachable on this face/cell. Use raw gradient
+            // only as a search direction; line search still tests Feff.
+            pg = RawGrad(xp, 1e-3) / 2.0e-3;
+            pg2 = dot(pg, pg);
+        }
+        if (!(pg2 > 1e-12)) { status = 2; break; }
+        float3 step = -(pf / pg2) * pg;
+        bool improved = false;
+        float alpha = 1.0;
+        for (int ls = 0; ls < 8; ls++, alpha *= 0.5)
+        {
+            float3 xn = clamp(xp + alpha * step, bmin, bmax);
+            float nf = abs(Fld(xn));
+            if (nf == nf && (nf < prev - 1e-7 || nf <= 1e-5))
+            {
+                steps++;
+                if (length(xn - xp) <= 1e-7) { xp = xn; prev = nf; improved = true; pit = 16; break; }
+                xp = xn;
+                prev = nf;
+                improved = true;
+                break;
+            }
+        }
+        if (!improved) { status = 3; break; }
+    }
+    return xp;
+}
+
+[numthreads(64, 1, 1)]
+void CSBuildCompVerts(uint id : SV_DispatchThreadID)
+{
+    if (V3Counters[CNT_FACE_UNSUP] + V3Counters[CNT_FACE_UNCERT] + V3Counters[CNT_CERT_UNRES] > 0u) return;
+    if (id >= (uint)MAXC) return;
+    int c = int(id);
+    int cx, cy, cz, L;
+    LoadCell(c, cx, cy, cz, L);
+    if (L < 0) return;
+    uint compCount = V3CellComp[id * 81u + 80u];
+    if (compCount == 0u) return;
+    float size = float(1 << L);
+    float3 bmin = float3(cx, cy, cz);
+    float3 bmax = bmin + float3(size, size, size);
+    uint ce = V3CellEdges[id * 49u + 48u];
+    for (uint r_94 = 0u; r_94 < compCount; r_94++)
+    {
+        float a00 = 0, a01 = 0, a02 = 0, a11 = 0, a12 = 0, a22 = 0;
+        float b0 = 0, b1 = 0, b2 = 0;
+        float3 cenSum = float3(0, 0, 0);
+        int allCnt = 0;
+        int goodCnt = 0;
+        int badNormals = 0;
+        float minNLen = 1e20;
+        for (uint k_63 = 0u; k_63 < ce; k_63++)
+        {
+            if (V3CellComp[id * 81u + k_63] != r_94) continue;
+            uint e = V3CellEdges[id * 49u + k_63];
+            float4 cp = V3CrossP[e];
+            float3 p = cp.xyz;
+            float nl = cp.w;
+            float3 n = V3CrossN[e].xyz;
+            cenSum += p;
+            allCnt++;
+            minNLen = min(minNLen, nl);
+            if (nl <= 0.0 || !(n.x == n.x) || !(n.y == n.y) || !(n.z == n.z))
+            {
+                badNormals++;
+                continue;
+            }
+            goodCnt++;
+            a00 += n.x * n.x; a01 += n.x * n.y; a02 += n.x * n.z;
+            a11 += n.y * n.y; a12 += n.y * n.z; a22 += n.z * n.z;
+            float dp = dot(n, p);
+            b0 += n.x * dp; b1 += n.y * dp; b2 += n.z * dp;
+        }
+        float3 cen = (allCnt > 0) ? cenSum / float(allCnt) : bmin + float3(0.5 * size, 0.5 * size, 0.5 * size);
+        if (minNLen > 1e19) minNLen = 0.0;
+        float3 xRaw;
+        float l0 = 0, l1 = 0, l2 = 0, cond = 1e20;
+        int rank = 0;
+        uint flags = 0u;
+        if (badNormals > 0) flags |= 1u;
+        if (goodCnt == 0)
+        {
+            xRaw = cen;
+            flags |= 16u;
+            AddCnt(CNT_QEF_FALLBACK, 1u);
+        }
+        else
+        {
+            QefSolveSym3(a00, a01, a02, a11, a12, a22, b0, b1, b2, cen,
+                         xRaw, l0, l1, l2, rank, cond);
+            if (!(xRaw.x == xRaw.x) || !(xRaw.y == xRaw.y) || !(xRaw.z == xRaw.z))
+            {
+                xRaw = cen;
+                flags |= 32u;
+                AddCnt(CNT_QEF_FALLBACK, 1u);
+            }
+        }
+        if (rank < 3) { flags |= 4u; AddCnt(CNT_QEF_RANKDEF, 1u); }
+        if (rank < 3 || cond > 1e4) { flags |= 8u; AddCnt(CNT_QEF_ILLCOND, 1u); }
+        if (badNormals > 0) AddCnt(CNT_QEF_BADNORMAL, uint(badNormals));
+        float3 xLinear = clamp(xRaw, bmin, bmax);
+        if (length(xLinear - xRaw) > 1e-5) { flags |= 2u; AddCnt(CNT_QEF_CLAMPED, 1u); }
+        // Refine the clamped QEF point on the effective zero set inside the cell.
+        // If QEF is ill-conditioned, rank-deficient or clamped and the projected
+        // QEF point remains far from Feff=0, test the component constraint centroid
+        // as a second component-local candidate. No cell-center target is used.
+        float3 xFinal = xLinear;
+        int projSteps = 0;
+        int projStatus = 0;
+        float bestAbs = abs(Fld(xFinal));
+        if (bestAbs > 1e-5)
+        {
+            int ps = 0, pst = 0;
+            float3 xp = ProjectBounded(xFinal, bmin, bmax, ps, pst);
+            float ap = abs(Fld(xp));
+            if (pst != 2 && pst != 3 && ap < bestAbs - 1e-7)
+            {
+                xFinal = xp;
+                bestAbs = ap;
+                projSteps = ps;
+                projStatus = pst;
+                flags |= 64u;
+                AddCnt(CNT_QEF_PROJ, 1u);
+            }
+            else if (pst == 2 || pst == 3)
+            {
+                projStatus = 3;
+                AddCnt(CNT_QEF_PROJ_FAIL, 1u);
+            }
+        }
+        if (((flags & (2u | 4u | 8u | 32u)) != 0u) && bestAbs > 1e-4)
+        {
+            int cs = 0, cst = 0;
+            float3 xc = clamp(cen, bmin, bmax);
+            float3 xcp = ProjectBounded(xc, bmin, bmax, cs, cst);
+            float ac = abs(Fld(xcp));
+            if (cst != 2 && cst != 3 && ac < bestAbs - 1e-6)
+            {
+                xFinal = xcp;
+                bestAbs = ac;
+                projSteps = cs;
+                projStatus = cst;
+                flags |= 128u;
+                AddCnt(CNT_QEF_CENTROID, 1u);
+            }
+        }
+        float resMax = 0.0;
+        float resSq = 0.0;
+        if (goodCnt > 0)
+        {
+            for (uint k2 = 0u; k2 < ce; k2++)
+            {
+                if (V3CellComp[id * 81u + k2] != r_94) continue;
+                uint e2 = V3CellEdges[id * 49u + k2];
+                if (V3CrossP[e2].w <= 0.0) continue;
+                float3 p2 = V3CrossP[e2].xyz;
+                float3 n2 = V3CrossN[e2].xyz;
+                float rr = abs(dot(n2, xFinal - p2));
+                resMax = max(resMax, rr);
+                resSq += rr * rr;
+            }
+            float resRms = sqrt(resSq / float(goodCnt));
+            AddCnt(CNT_QEF_RES_CNT, 1u);
+            InterlockedMax(V3Counters[CNT_QEF_RES_MAX], uint(min(resMax * 1024.0, 4000000000.0)));
+            AddCnt(CNT_QEF_RES_SUM, uint(min(resRms * 1024.0, 4000000000.0)));
+            uint rsc = uint(min(resRms * 1024.0, 60000.0));
+            AddCnt(CNT_QEF_RES_SUM2, min(rsc * rsc, 4000000000u));
+            uint qbase = (id * 32u + r_94) * 32u;
+            V3Qef[qbase + 20u] = resMax;
+            V3Qef[qbase + 21u] = resRms;
+            V3Qef[qbase + 22u] = minNLen;
+        }
+        else
+        {
+            uint qbase = (id * 32u + r_94) * 32u;
+            V3Qef[qbase + 20u] = 0.0;
+            V3Qef[qbase + 21u] = 0.0;
+            V3Qef[qbase + 22u] = minNLen;
+        }
+        uint qb = (id * 32u + r_94) * 32u;
+        V3Qef[qb + 0u] = float(allCnt);
+        V3Qef[qb + 1u] = float(goodCnt);
+        V3Qef[qb + 2u] = float(flags);
+        V3Qef[qb + 3u] = float(rank);
+        V3Qef[qb + 4u] = l0; V3Qef[qb + 5u] = l1; V3Qef[qb + 6u] = l2;
+        V3Qef[qb + 7u] = cond;
+        V3Qef[qb + 8u] = cen.x; V3Qef[qb + 9u] = cen.y; V3Qef[qb + 10u] = cen.z;
+        V3Qef[qb + 11u] = b0; V3Qef[qb + 12u] = b1; V3Qef[qb + 13u] = b2;
+        V3Qef[qb + 14u] = xRaw.x; V3Qef[qb + 15u] = xRaw.y; V3Qef[qb + 16u] = xRaw.z;
+        V3Qef[qb + 17u] = xFinal.x; V3Qef[qb + 18u] = xFinal.y; V3Qef[qb + 19u] = xFinal.z;
+        V3Qef[qb + 24u] = a00; V3Qef[qb + 25u] = a01; V3Qef[qb + 26u] = a02;
+        V3Qef[qb + 27u] = a11; V3Qef[qb + 28u] = a12; V3Qef[qb + 29u] = a22;
+        V3Qef[qb + 23u] = float(projSteps);
+        V3Qef[qb + 30u] = length(xFinal - xLinear);
+        V3Qef[qb + 31u] = float(projStatus);
+        V3Verts[id * 32u + r_94] = float4(xFinal, abs(Fld(xFinal)));
+    }
+}
+
+// ============================== CSBuildArcVerts ==============================
+bool ArcCellCompPos(int cell, uint edge, out float3 p)
+{
+    p = float3(0, 0, 0);
+    if (cell < 0 || cell >= MAXC) return false;
+    uint ec = V3CellEdges[uint(cell) * 49u + 48u];
+    uint cc = V3CellComp[uint(cell) * 81u + 80u];
+    for (uint kk = 0u; kk < ec && kk < 48u; kk++)
+    {
+        if (V3CellEdges[uint(cell) * 49u + kk] != edge) continue;
+        uint rank = V3CellComp[uint(cell) * 81u + kk];
+        if (rank >= 32u || rank >= cc) return false;
+        p = V3Verts[uint(cell) * 32u + rank].xyz;
+        return true;
+    }
+    return false;
+}
+
+[numthreads(64, 1, 1)]
+void CSBuildArcVerts(uint slot : SV_DispatchThreadID)
+{
+    if (V3Counters[CNT_FACE_UNSUP] + V3Counters[CNT_FACE_UNCERT] + V3Counters[CNT_CERT_UNRES] > 0u) return;
+    if (slot >= (uint)SFACES) return;
+    uint st = V3FaceStatus[slot] & 0xFu;
+    if (st != 2u && st != 4u) return;
+    uint k = ((V3FaceStatus[slot] >> 8) & 0xFFu);
+    if (k < 2u) return;
+    int i = int(slot / 512u);
+    int j = int(slot % 512u);
+    int ax, ay, az, al, bx, by, bz, bl;
+    LoadCell(i, ax, ay, az, al);
+    LoadCell(j, bx, by, bz, bl);
+    int asz = 1 << al, bsz = 1 << bl;
+    int lo[3];
+    lo[0] = max(ax, bx); lo[1] = max(ay, by); lo[2] = max(az, bz);
+    int hi[3];
+    hi[0] = min(ax + asz, bx + bsz);
+    hi[1] = min(ay + asz, by + bsz);
+    hi[2] = min(az + asz, bz + bsz);
+    int n = -1;
+    for (int t_73 = 0; t_73 < 3; t_73++) if (hi[t_73] == lo[t_73]) n = t_73;
+    if (n < 0) return;
+    for (uint r_67 = 0u; r_67 < k / 2u; r_67++)
+    {
+        uint pA = V3FaceArc[slot * 8u + r_67 * 2u];
+        uint pB = V3FaceArc[slot * 8u + r_67 * 2u + 1u];
+        uint cA = V3FaceCross[slot * 8u + pA];
+        uint cB = V3FaceCross[slot * 8u + pB];
+        float3 p1 = EdgeCrossPoint(cA);
+        float3 p2 = EdgeCrossPoint(cB);
+        float3 pos = 0.5 * (p1 + p2);
+        if (n == 0) pos.x = float(lo[0]);
+        if (n == 1) pos.y = float(lo[1]);
+        if (n == 2) pos.z = float(lo[2]);
+        // Project the shared-face arc vertex onto the effective zero set inside this face.
+        float startA = abs(Fld(pos));
+        float3 ap = pos;
+        float prevA = startA;
+        bool apOk = startA <= 1e-5;
+        for (int ait = 0; ait < 12 && !apOk; ait++)
+        {
+            float af = Fld(ap);
+            if (abs(af) <= 1e-5) { apOk = true; break; }
+            float3 ag = FieldGrad(ap, 1e-3) / 2.0e-3;
+            if (n == 0) ag.x = 0.0;
+            if (n == 1) ag.y = 0.0;
+            if (n == 2) ag.z = 0.0;
+            float ag2 = dot(ag, ag);
+            if (ag2 < 1e-8)
+            {
+                ag = RawGrad(ap, 1e-3) / 2.0e-3;
+                if (n == 0) ag.x = 0.0;
+                if (n == 1) ag.y = 0.0;
+                if (n == 2) ag.z = 0.0;
+                ag2 = dot(ag, ag);
+            }
+            if (!(ag2 > 1e-12)) break;
+            float3 step = -(af / ag2) * ag;
+            bool improved = false;
+            float alpha = 1.0;
+            for (int ls = 0; ls < 8; ls++, alpha *= 0.5)
+            {
+                float3 an = ap + alpha * step;
+                if (n != 0) an.x = clamp(an.x, float(lo[0]), float(hi[0]));
+                if (n != 1) an.y = clamp(an.y, float(lo[1]), float(hi[1]));
+                if (n != 2) an.z = clamp(an.z, float(lo[2]), float(hi[2]));
+                if (n == 0) an.x = float(lo[0]);
+                if (n == 1) an.y = float(lo[1]);
+                if (n == 2) an.z = float(lo[2]);
+                float na = abs(Fld(an));
+                if (na == na && (na < prevA - 1e-7 || na <= 1e-5))
+                {
+                    ap = an; prevA = na; improved = true;
+                    if (na <= 1e-5) apOk = true;
+                    break;
+                }
+            }
+            if (!improved)
+            {
+                // Newton can jump across a singular face curve or clamp against a face
+                // boundary. March along the in-face descent direction, then bisect the
+                // bracketed sign change. All points stay inside this face rectangle.
+                float af2 = Fld(ap);
+                float sgn = (af2 >= 0.0) ? 1.0 : -1.0;
+                float3 dir = -(sgn / max(sqrt(ag2), 1e-12)) * ag;
+                float fsz = float(hi[1] - lo[1]);
+                if (n == 0) fsz = min(float(hi[1] - lo[1]), float(hi[2] - lo[2]));
+                else if (n == 1) fsz = min(float(hi[0] - lo[0]), float(hi[2] - lo[2]));
+                else fsz = min(float(hi[0] - lo[0]), float(hi[1] - lo[1]));
+                for (int side = 0; side < 2 && !improved; side++)
+                {
+                    float3 d2 = (side == 0) ? dir : -dir;
+                    float prevv = af2;
+                    float3 prevp = ap;
+                    float marchStep = max(fsz / 32.0, 1.0e-4);
+                    for (int mk = 1; mk <= 32; mk++)
+                    {
+                        float3 mp = ap + d2 * (marchStep * float(mk));
+                        if (n == 0) { mp.y = clamp(mp.y, float(lo[1]), float(hi[1])); mp.z = clamp(mp.z, float(lo[2]), float(hi[2])); }
+                        else if (n == 1) { mp.x = clamp(mp.x, float(lo[0]), float(hi[0])); mp.z = clamp(mp.z, float(lo[2]), float(hi[2])); }
+                        else { mp.x = clamp(mp.x, float(lo[0]), float(hi[0])); mp.y = clamp(mp.y, float(lo[1]), float(hi[1])); }
+                        float mv = Fld(mp);
+                        if (abs(mv) <= 1e-5)
+                        {
+                            ap = mp; prevA = abs(mv); apOk = true; improved = true; break;
+                        }
+                        if (mv == mv && prevv * mv < 0.0)
+                        {
+                            float3 l0p = prevp;
+                            float3 l1p = mp;
+                            float lv0 = prevv;
+                            for (int bi = 0; bi < 24; bi++)
+                            {
+                                float3 midp = 0.5 * (l0p + l1p);
+                                float lvm = Fld(midp);
+                                if (abs(lvm) <= 1e-5) { l0p = midp; l1p = midp; lv0 = lvm; break; }
+                                if ((lv0 < 0.0) == (lvm < 0.0)) { l0p = midp; lv0 = lvm; }
+                                else l1p = midp;
+                            }
+                            float3 rootp = 0.5 * (l0p + l1p);
+                            float ra = abs(Fld(rootp));
+                            if (ra < prevA)
+                            {
+                                ap = rootp; prevA = ra;
+                                if (ra <= 1e-5) apOk = true;
+                                improved = true;
+                            }
+                            break;
+                        }
+                        prevv = mv;
+                        prevp = mp;
+                    }
+                }
+            }
+            if (!improved) break;
+        }
+        float endA = abs(Fld(ap));
+        if (apOk && endA < startA - 1e-7 && length(ap - pos) > 1e-6)
+        {
+            pos = ap;
+            AddCnt(CNT_ARC_PROJ, 1u);
+        }
+        else if (!(startA <= 1e-5))
+        {
+            AddCnt(CNT_ARC_PROJ_FAIL, 1u);
+        }
+        V3Verts[uint(VARC_BASE) + slot * 4u + r_67] = float4(pos, abs(Fld(pos)));
+    }
+    AddCnt(CNT_ARC_VERTS, k / 2u);
+}
+
+// ============================== CSBuildPolyRing ==============================
+[numthreads(64, 1, 1)]
+void CSBuildPolyRing(uint candId : SV_DispatchThreadID)
+{
+    if (V3Counters[CNT_FACE_UNSUP] + V3Counters[CNT_FACE_UNCERT] + V3Counters[CNT_CERT_UNRES] > 0u) return;
+    if (candId >= (uint)NEC) return;
+    uint e = candId;
+    if (!EdgeIsCrossing(e)) return;
+    AddCnt(CNT_CROSS_EDGES, 1u);
+    int axis, sx, sy, sz, len;
+    EdgeGeom(e, axis, sx, sy, sz, len);
+    int u = (axis + 1) % 3;
+    int v = (axis + 2) % 3;
+    int c[3]; c[0] = sx; c[1] = sy; c[2] = sz;
+    uint cells[4];
+    for (int q1 = 0; q1 < 4; q1++) cells[q1] = V3EdgeRead[e * 12u + 8u + uint(q1)];
+    bool reversed = (V3EdgeRead[e * 12u + 1u] & 4u) != 0u;
+    int duP[4]; duP[0] = 1; duP[1] = -1; duP[2] = -1; duP[3] = 1;
+    int dvP[4]; dvP[0] = 1; dvP[1] = 1; dvP[2] = -1; dvP[3] = -1;
+    int ring[4];
+    int ringN = 0;
+    int lastRing = -1;
+    bool badRing = false;
+    for (int s1 = 0; s1 < 4; s1++)
+    {
+        int du = duP[reversed ? (3 - s1) : s1];
+        int dv = dvP[reversed ? (3 - s1) : s1];
+        int cu = c[u] + du;
+        int cv = c[v] + dv;
+        int found[2];
+        int nf = 0;
+        for (int q2 = 0; q2 < 4; q2++)
+        {
+            if (cells[q2] == INVALID) continue;
+            int ccx, ccy, ccz, cl;
+            LoadCell(int(cells[q2]), ccx, ccy, ccz, cl);
+            if (cl < 0) continue;
+            int csz = 1 << cl;
+            int cc[3]; cc[0] = ccx; cc[1] = ccy; cc[2] = ccz;
+            int loU = cc[u], hiU = cc[u] + csz;
+            int loV = cc[v], hiV = cc[v] + csz;
+            bool hasU = (loU == cu) || (hiU == cu) || (loU < cu && cu < hiU);
+            bool hasV = (loV == cv) || (hiV == cv) || (loV < cv && cv < hiV);
+            if (hasU && hasV) { found[nf] = int(cells[q2]); nf++; }
+        }
+        if (nf == 0) { badRing = true; break; }
+        if (nf >= 1 && lastRing != found[0])
+        {
+            if (ringN < 4) ring[ringN] = found[0];
+            lastRing = found[0];
+            ringN++;
+        }
+        if (nf >= 2 && lastRing != found[1])
+        {
+            if (ringN < 4) ring[ringN] = found[1];
+            lastRing = found[1];
+            ringN++;
+        }
+    }
+    if (ringN > 0 && ringN <= 4 && ring[ringN - 1] == ring[0]) ringN--;
+    if (badRing || (ringN != 3 && ringN != 4))
+    {
+        AddCnt(CNT_BAD_RING, 1u);
+        return;
+    }
+    for (int i1 = 0; i1 < ringN; i1++)
+    {
+        int rc = ring[i1];
+        uint ec = V3CellEdges[uint(rc) * 49u + 48u];
+        int rank = 255;
+        for (uint k1 = 0u; k1 < ec; k1++)
+        {
+            if (V3CellEdges[uint(rc) * 49u + k1] == e)
+            {
+                rank = int(V3CellComp[uint(rc) * 81u + k1]);
+                break;
+            }
+        }
+        if (rank == 255) { AddCnt(CNT_INVALID_REFS, 1u); return; }
+        int rn = ring[(i1 + 1) % ringN];
+        int a = min(rc, rn);
+        int b = max(rc, rn);
+        V3PolyVerts[e * 8u + uint(i1 * 2)] = uint(rc * 32 + rank);
+        V3PolyFaces[e * 4u + uint(i1)] = uint(a * MAXC + b);
+    }
+    V3PolyLen[e] = uint(ringN);
+}
+
+// ============================== CSBuildPolyArc ==============================
+[numthreads(64, 1, 1)]
+void CSBuildPolyArc(uint candId : SV_DispatchThreadID)
+{
+    if (V3Counters[CNT_FACE_UNSUP] + V3Counters[CNT_FACE_UNCERT] + V3Counters[CNT_CERT_UNRES] > 0u) return;
+    if (candId >= (uint)NEC) return;
+    uint e = candId;
+    uint ringN = V3PolyLen[e];
+    if (ringN < 3u || ringN > 4u) return;
+    for (uint i2 = 0u; i2 < ringN; i2++)
+    {
+        uint f = V3PolyFaces[e * 4u + i2];
+        uint st = V3FaceStatus[f] & 0xFu;
+        if (st != 2u && st != 4u) { AddCnt(CNT_INVALID_REFS, 1u); return; }
+        uint kk = ((V3FaceStatus[f] >> 8) & 0xFFu);
+        int pos = -1;
+        for (uint t1 = 0u; t1 < kk; t1++)
+        {
+            if (V3FaceCross[f * 8u + t1] == e) { pos = int(t1); break; }
+        }
+        if (pos < 0) { AddCnt(CNT_INVALID_REFS, 1u); return; }
+        int r = -1;
+        for (uint t2 = 0u; t2 < kk / 2u; t2++)
+        {
+            uint pa = V3FaceArc[f * 8u + t2 * 2u];
+            uint pb = V3FaceArc[f * 8u + t2 * 2u + 1u];
+            if (int(pa) == pos || int(pb) == pos) { r = int(t2); break; }
+        }
+        if (r < 0) { AddCnt(CNT_INVALID_REFS, 1u); return; }
+        V3PolyVerts[e * 8u + i2 * 2u + 1u] = uint(VARC_BASE) + f * 4u + uint(r);
+    }
+    V3PolyLen[e] = 2u * ringN;
+}
+
+// ============================== CSBuildPolyTris ==============================
+[numthreads(64, 1, 1)]
+void CSBuildPolyTris(uint candId : SV_DispatchThreadID)
+{
+    if (V3Counters[CNT_FACE_UNSUP] + V3Counters[CNT_FACE_UNCERT] + V3Counters[CNT_CERT_UNRES] > 0u) return;
+    if (candId >= (uint)NEC) return;
+    uint e = candId;
+    uint vn = V3PolyLen[e];
+    if (vn < 6u) return;
+    uint verts[8];
+    for (uint i3 = 0u; i3 < 8u; i3++) verts[i3] = V3PolyVerts[e * 8u + i3];
+    int triN = int(vn) - 2;
+    // Evaluate deterministic triangulations of the same boundary cycle:
+    // candidate 0 is one ear per component then a fan over arc vertices;
+    // candidates 1..vn are fans starting at each boundary vertex.
+    // Internal diagonals never alter shared polygon boundary edges or vertex IDs.
+    // Pick the candidate with fewest folded/degenerate triangles against the
+    // polygon Newell normal; ties keep the earliest candidate deterministically.
+    float3 N = float3(0, 0, 0);
+    for (uint iN = 0u; iN < vn; iN++)
+    {
+        float3 a = V3Verts[verts[iN]].xyz;
+        float3 b = V3Verts[verts[(iN + 1u) % vn]].xyz;
+        N.x += (a.y - b.y) * (a.z + b.z);
+        N.y += (a.z - b.z) * (a.x + b.x);
+        N.z += (a.x - b.x) * (a.y + b.y);
+    }
+    float nl = length(N);
+    float3 nHat = (nl > 1e-12) ? (N / nl) : float3(0, 1, 0);
+    uint bestTris[18];
+    int bestBad = 99;
+    float bestMinCos = -2.0;
+    int candCount = 1 + int(vn);
+    for (int cand = 0; cand < candCount; cand++)
+    {
+        uint ct[18];
+        int cc = 0;
+        if (cand == 0)
+        {
+            uint m = vn / 2u;
+            for (uint ic = 0u; ic < m; ic++)
+            {
+                uint vPrev = verts[(2u * ic + vn - 1u) % vn];
+                uint vComp = verts[2u * ic];
+                uint vNext = verts[2u * ic + 1u];
+                ct[cc * 3 + 0] = vPrev; ct[cc * 3 + 1] = vComp; ct[cc * 3 + 2] = vNext; cc++;
+            }
+            for (uint ka = 1u; ka + 1u < m; ka++)
+            {
+                ct[cc * 3 + 0] = verts[1];
+                ct[cc * 3 + 1] = verts[2u * ka + 1u];
+                ct[cc * 3 + 2] = verts[2u * (ka + 1u) + 1u]; cc++;
+            }
+        }
+        else
+        {
+            int st = cand - 1;
+            for (int kf = 1; kf <= triN; kf++)
+            {
+                ct[cc * 3 + 0] = verts[st];
+                ct[cc * 3 + 1] = verts[(st + kf) % int(vn)];
+                ct[cc * 3 + 2] = verts[(st + kf + 1) % int(vn)]; cc++;
+            }
+        }
+        int bad = 0;
+        float minCos = 2.0;
+        for (int ts = 0; ts < triN; ts++)
+        {
+            float3 a = V3Verts[ct[ts * 3 + 0]].xyz;
+            float3 b = V3Verts[ct[ts * 3 + 1]].xyz;
+            float3 c = V3Verts[ct[ts * 3 + 2]].xyz;
+            float3 nr = cross(b - a, c - a);
+            float al = length(nr);
+            if (al < 1e-9) { bad += 2; minCos = min(minCos, -1.0); }
+            else
+            {
+                float cd = dot(nHat, nr / al);
+                minCos = min(minCos, cd);
+                if (cd < -0.05) bad++;
+            }
+        }
+        if (bad < bestBad || (bad == bestBad && minCos > bestMinCos + 1e-6))
+        {
+            bestBad = bad;
+            bestMinCos = minCos;
+            for (int tb = 0; tb < triN * 3; tb++) bestTris[tb] = ct[tb];
+        }
+    }
+    for (int t3 = 0; t3 < 6; t3++)
+    {
+        if (t3 >= triN)
+        {
+            V3Tris[e * 18u + t3 * 3u + 0u] = INVALID;
+            V3Tris[e * 18u + t3 * 3u + 1u] = INVALID;
+            V3Tris[e * 18u + t3 * 3u + 2u] = INVALID;
+        }
+        else
+        {
+            V3Tris[e * 18u + t3 * 3u + 0u] = bestTris[t3 * 3 + 0];
+            V3Tris[e * 18u + t3 * 3u + 1u] = bestTris[t3 * 3 + 1];
+            V3Tris[e * 18u + t3 * 3u + 2u] = bestTris[t3 * 3 + 2];
+        }
+    }
+    V3TriCnt[e] = uint(triN);
+    AddCnt(CNT_POLYS, 1u);
+    AddCnt(CNT_TRIS, uint(triN));
+    if (vn == 6u) AddCnt(CNT_RING3, 1u);
+    else AddCnt(CNT_RING4, 1u);
+}
+
+// ============================== CSHash ==============================
+[numthreads(1, 1, 1)]
+void CSHashA(uint id : SV_DispatchThreadID)
+{
+    if (id != 0u) return;
+    uint h0 = 2166136261u, h1 = 2166136261u, h2 = 2166136261u;
+    for (uint c1 = 0u; c1 < (uint)MAXC; c1++)
+    {
+        for (uint k2 = 0u; k2 < 4u; k2++)
+        {
+            h0 ^= V3Cells[c1 * 4u + k2];
+            h0 *= 16777619u;
+        }
+    }
+    for (uint e1 = 0u; e1 < (uint)NEC; e1++)
+    {
+        uint is1 = V3EdgeRead[e1 * 12u + 0u];
+        h1 ^= is1; h1 *= 16777619u;
+        if (is1 == 1u)
+        {
+            for (uint k3 = 2u; k3 < 7u; k3++)
+            {
+                h1 ^= V3EdgeRead[e1 * 12u + k3];
+                h1 *= 16777619u;
+            }
+        }
+    }
+    for (uint f1 = 0u; f1 < (uint)SFACES; f1++)
+    {
+        uint st = V3FaceStatus[f1] & 0xFu;
+        h2 ^= st; h2 *= 16777619u;
+        if (st == 0u) continue;
+        uint k4 = ((V3FaceStatus[f1] >> 8) & 0xFFu);
+        h2 ^= k4; h2 *= 16777619u;
+        for (uint t4 = 0u; t4 < k4; t4++) { h2 ^= V3FaceCross[f1 * 8u + t4]; h2 *= 16777619u; }
+        for (uint r1 = 0u; r1 < k4 / 2u; r1++)
+        {
+            h2 ^= V3FaceArc[f1 * 8u + r1 * 2u]; h2 *= 16777619u;
+            h2 ^= V3FaceArc[f1 * 8u + r1 * 2u + 1u]; h2 *= 16777619u;
+        }
+    }
+    V3Hashes[0] = h0;
+    V3Hashes[1] = h1;
+    V3Hashes[2] = h2;
+}
+
+[numthreads(1, 1, 1)]
+void CSHashB(uint id : SV_DispatchThreadID)
+{
+    if (id != 0u) return;
+    uint h3 = 2166136261u, h4 = 2166136261u;
+    for (uint c2 = 0u; c2 < (uint)MAXC; c2++)
+    {
+        uint cc = V3CellComp[c2 * 81u + 80u];
+        h3 ^= cc; h3 *= 16777619u;
+        for (uint r2 = 0u; r2 < cc; r2++)
+        {
+            h3 ^= V3CellComp[c2 * 81u + 48u + r2];
+            h3 *= 16777619u;
+        }
+    }
+    for (uint e2 = 0u; e2 < (uint)NEC; e2++)
+    {
+        uint vn = V3PolyLen[e2];
+        h4 ^= vn; h4 *= 16777619u;
+        if (vn == 0u) continue;
+        for (uint i4 = 0u; i4 < vn; i4++) { h4 ^= V3PolyVerts[e2 * 8u + i4]; h4 *= 16777619u; }
+        uint tn = V3TriCnt[e2];
+        h4 ^= tn; h4 *= 16777619u;
+        for (uint t5 = 0u; t5 < tn; t5++)
+        {
+            for (uint q3 = 0u; q3 < 3u; q3++)
+            {
+                h4 ^= V3Tris[e2 * 18u + t5 * 3u + q3];
+                h4 *= 16777619u;
+            }
+        }
+    }
+    for (uint c3 = 0u; c3 < (uint)MAXC; c3++)
+    {
+        uint cc3 = V3CellComp[c3 * 81u + 80u];
+        for (uint r3 = 0u; r3 < cc3; r3++)
+        {
+            float3 p3 = V3Verts[c3 * 32u + r3].xyz;
+            h4 ^= asuint(p3.x); h4 *= 16777619u;
+            h4 ^= asuint(p3.y); h4 *= 16777619u;
+            h4 ^= asuint(p3.z); h4 *= 16777619u;
+        }
+    }
+    for (uint f3 = 0u; f3 < (uint)SFACES; f3++)
+    {
+        uint st3 = V3FaceStatus[f3] & 0xFu;
+        if (st3 != 2u && st3 != 4u) continue;
+        uint k3 = ((V3FaceStatus[f3] >> 8) & 0xFFu) / 2u;
+        for (uint r4 = 0u; r4 < k3; r4++)
+        {
+            float3 p4 = V3Verts[uint(VARC_BASE) + f3 * 4u + r4].xyz;
+            h4 ^= asuint(p4.x); h4 *= 16777619u;
+            h4 ^= asuint(p4.y); h4 *= 16777619u;
+            h4 ^= asuint(p4.z); h4 *= 16777619u;
+        }
+    }
+    V3Hashes[3] = h3;
+    V3Hashes[4] = h4;
+}
+
+// ============================== Validation ==============================
+bool ValidVertex(uint vid)
+{
+    if (vid < uint(VARC_BASE))
+    {
+        uint cell = vid / 32u;
+        uint rank = vid % 32u;
+        if (cell >= (uint)MAXC) return false;
+        return rank < V3CellComp[cell * 81u + 80u];
+    }
+    if (vid >= (uint)VTX_CAP) return false;
+    uint t = vid - uint(VARC_BASE);
+    uint f = t / 4u;
+    uint r = t % 4u;
+    if (f >= (uint)SFACES) return false;
+    uint st = V3FaceStatus[f] & 0xFu;
+    if (st != 2u && st != 4u) return false;
+    return r < ((V3FaceStatus[f] >> 8) & 0xFFu) / 2u;
+}
+
+float EffDistanceToZero(float3 p)
+{
+    float3 q = p;
+    for (int it = 0; it < 8; it++)
+    {
+        float fv = Fld(q);
+        float3 g = FieldGrad(q, 1e-3) / 2.0e-3;
+        float g2 = dot(g, g);
+        if (g2 < 1e-12) break;
+        q = clamp(q - fv * g / g2, float3(0, 0, 0), float3(8, 8, 8));
+    }
+    return length(q - p);
+}
+
+float RawDistanceToZero(float3 p)
+{
+    float3 q = p;
+    for (int it = 0; it < 8; it++)
+    {
+        float fv = FldRaw(q);
+        float3 g = RawGrad(q, 1e-3) / 2.0e-3;
+        float g2 = dot(g, g);
+        if (g2 < 1e-12) break;
+        q = clamp(q - fv * g / g2, float3(0, 0, 0), float3(8, 8, 8));
+    }
+    return length(q - p);
+}
+
+void AddTriSample(float3 p)
+{
+    float d = EffDistanceToZero(p);
+    AddCnt(CNT_GEOM_TRI_SUMD, uint(d * 1024.0));
+    AddCnt(CNT_GEOM_TRI_SUMD2, uint(d * d * 256.0));
+    InterlockedMax(V3Counters[CNT_GEOM_TRI_MAXD], uint(d * 4096.0));
+    AddCnt(CNT_GEOM_TRI_SAMPLES, 1u);
+    float dr = RawDistanceToZero(p);
+    AddCnt(CNT_RAWTRI_SUMD, uint(dr * 1024.0));
+    AddCnt(CNT_RAWTRI_SUMD2, uint(dr * dr * 256.0));
+    InterlockedMax(V3Counters[CNT_RAWTRI_MAXD], uint(dr * 4096.0));
+    AddCnt(CNT_RAWTRI_SAMPLES, 1u);
+}
+
+[numthreads(64, 1, 1)]
+void CSValPolys(uint e : SV_DispatchThreadID)
+{
+    if (e >= (uint)NEC) return;
+    uint vn = V3PolyLen[e];
+    if (vn == 0u) return;
+    uint v[8];
+    for (uint i_54 = 0u; i_54 < 8u; i_54++) v[i_54] = V3PolyVerts[e * 8u + i_54];
+    for (uint i_48 = 0u; i_48 < vn; i_48++)
+    {
+        if (!ValidVertex(v[i_48])) AddCnt(CNT_INVALID_REFS, 1u);
+        if (v[i_48] >= (uint)VTX_CAP) AddCnt(CNT_INVALID_IDX, 1u);
+        for (uint j_16 = i_48 + 1u; j_16 < vn; j_16++)
+        {
+            if (v[i_48] == v[j_16]) AddCnt(CNT_REPEAT_POLY_VERTS, 1u);
+        }
+    }
+    // duplicate polygons (same cyclic sequence)
+    for (uint o_60 = e + 1u; o_60 < (uint)NEC; o_60++)
+    {
+        uint on = V3PolyLen[o_60];
+        if (on != vn) continue;
+        bool same = true;
+        for (uint i_17 = 0u; i_17 < vn; i_17++)
+        {
+            if (V3PolyVerts[o_60 * 8u + i_17] != v[i_17]) { same = false; break; }
+        }
+        if (same) AddCnt(CNT_DUP_POLYS, 1u);
+    }
+    // Newell normal of polygon
+    float3 N = float3(0, 0, 0);
+    for (uint i_47 = 0u; i_47 < vn; i_47++)
+    {
+        float3 a = V3Verts[v[i_47]].xyz;
+        float3 b = V3Verts[v[(i_47 + 1u) % vn]].xyz;
+        N.x += (a.y - b.y) * (a.z + b.z);
+        N.y += (a.z - b.z) * (a.x + b.x);
+        N.z += (a.x - b.x) * (a.y + b.y);
+    }
+    float nl = length(N);
+    // Project polygon to its dominant Newell plane and check non-adjacent edges for crossings.
+    int ax = 0;
+    if (abs(N.y) > abs(N.x) && abs(N.y) >= abs(N.z)) ax = 1;
+    else if (abs(N.z) > abs(N.x) && abs(N.z) > abs(N.y)) ax = 2;
+    float2 uv[8];
+    for (uint i_7 = 0u; i_7 < vn; i_7++)
+    {
+        float3 p = V3Verts[v[i_7]].xyz;
+        if (ax == 0) uv[i_7] = float2(p.y, p.z);
+        else if (ax == 1) uv[i_7] = float2(p.x, p.z);
+        else uv[i_7] = float2(p.x, p.y);
+    }
+    bool selfInt = false;
+    for (uint i_6 = 0u; i_6 < vn; i_6++)
+    {
+        uint iNext = (i_6 + 1u) % vn;
+        float2 a0 = uv[i_6], a1 = uv[iNext];
+        float2 da = a1 - a0;
+        for (uint j_7 = i_6 + 2u; j_7 < vn; j_7++)
+        {
+            if (i_6 == 0u && j_7 == vn - 1u) continue;
+            uint jNext = (j_7 + 1u) % vn;
+            float2 b0 = uv[j_7], b1 = uv[jNext];
+            float2 db = b1 - b0;
+            float den = da.x * db.y - da.y * db.x;
+            if (abs(den) < 1e-12) continue;
+            float2 d = b0 - a0;
+            float tt = (d.x * db.y - d.y * db.x) / den;
+            float ss = (d.x * da.y - d.y * da.x) / den;
+            if (tt > 1e-5 && tt < 1.0 - 1e-5 && ss > 1e-5 && ss < 1.0 - 1e-5) selfInt = true;
+        }
+    }
+    if (selfInt) AddCnt(CNT_GEOM_SELFINT, 1u);
+    uint tc = V3TriCnt[e];
+    bool folded = false;
+    for (uint t_65 = 0u; t_65 < tc; t_65++)
+    {
+        float3 a = V3Verts[V3Tris[e * 18u + t_65 * 3u + 0u]].xyz;
+        float3 b = V3Verts[V3Tris[e * 18u + t_65 * 3u + 1u]].xyz;
+        float3 c = V3Verts[V3Tris[e * 18u + t_65 * 3u + 2u]].xyz;
+        float3 nr = cross(b - a, c - a);
+        float area2 = length(nr);
+        float triArea = area2 * 0.5;
+        InterlockedMin(V3Counters[CNT_GEOM_MINAREA], uint(min(triArea * 1e6, 4000000000.0)));
+        float maxE = max(length(b - a), max(length(c - b), length(a - c)));
+        InterlockedMax(V3Counters[CNT_GEOM_MAXEDGE], uint(min(maxE * 1024.0, 4000000000.0)));
+        AddTriSample((a + b + c) / 3.0);
+        AddTriSample(0.5 * (a + b));
+        AddTriSample(0.5 * (b + c));
+        AddTriSample(0.5 * (c + a));
+        if (area2 < 1e-9)
+        {
+            AddCnt(CNT_DEGEN_TRIS, 1u);
+            uint da = uint(min(area2 * 0.5 * 1e6, 1e6));
+            if (da > 0u) AddCnt(CNT_GEOM_DEGAREA, da);
+        }
+        else
+        {
+            if (area2 < 1e-6) AddCnt(CNT_GEOM_TINYTRIS, 1u);
+            float fnl = 0.0;
+            float3 fn = FieldNormalInfo((a + b + c) / 3.0, fnl);
+            if (fnl <= 0.0) AddCnt(CNT_GEOM_NORMINVALID, 1u);
+            else
+            {
+                float nd = dot(fn, nr / area2);
+                if (nd > 0.05) AddCnt(CNT_GEOM_NORMOUT, 1u);
+                else if (nd < -0.05) AddCnt(CNT_GEOM_NORMIN, 1u);
+            }
+        }
+        if (nl > 1e-9 && area2 > 1e-9)
+        {
+            if (dot(N / nl, nr / area2) < -0.05) folded = true;
+        }
+    }
+    if (folded) AddCnt(CNT_FOLDED_POLYS, 1u);
+}
+
+int CompIdOfCellEdge(int cell, uint cand)
+{
+    uint ec = V3CellEdges[uint(cell) * 49u + 48u];
+    for (uint k_49 = 0u; k_49 < ec; k_49++)
+    {
+        if (V3CellEdges[uint(cell) * 49u + k_49] == cand)
+        {
+            int rank = int(V3CellComp[uint(cell) * 81u + k_49]);
+            if (rank == 255) return -1;
+            return cell * 32 + rank;
+        }
+    }
+    return -1;
+}
+
+[numthreads(64, 1, 1)]
+void CSValFaces(uint slot : SV_DispatchThreadID)
+{
+    if (V3Counters[CNT_REJECTED] != 0u) return;
+    if (slot >= (uint)SFACES) return;
+    uint st = V3FaceStatus[slot] & 0xFu;
+    if (st != 2u && st != 4u) return;
+    uint kk = ((V3FaceStatus[slot] >> 8) & 0xFFu);
+    if (kk < 4u) return;
+    int i = int(slot / 512u);
+    int j = int(slot % 512u);
+    int uA[4];
+    int uB[4];
+    for (uint r_76 = 0u; r_76 < kk / 2u; r_76++)
+    {
+        uint pA = V3FaceArc[slot * 8u + r_76 * 2u];
+        uint pB = V3FaceArc[slot * 8u + r_76 * 2u + 1u];
+        uint cA = V3FaceCross[slot * 8u + pA];
+        uint cB = V3FaceCross[slot * 8u + pB];
+        int ia1 = CompIdOfCellEdge(i, cA);
+        int ia2 = CompIdOfCellEdge(i, cB);
+        int ib1 = CompIdOfCellEdge(j, cA);
+        int ib2 = CompIdOfCellEdge(j, cB);
+        if (ia1 < 0 || ia2 < 0 || ib1 < 0 || ib2 < 0 || ia1 != ia2 || ib1 != ib2)
+        {
+            AddCnt(CNT_ARC_BAD_ENDPOINT, 1u);
+        }
+        uA[r_76] = ia1;
+        uB[r_76] = ib1;
+    }
+    for (uint r_55 = 0u; r_55 < kk / 2u; r_55++)
+    {
+        for (uint s_41 = r_55 + 1u; s_41 < kk / 2u; s_41++)
+        {
+            if (uA[r_55] == uA[s_41] && uB[r_55] == uB[s_41] && uA[r_55] >= 0 && uB[r_55] >= 0)
+            {
+                AddCnt(CNT_COINCIDENT_ARCS, 1u);
+            }
+        }
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSValHalfEdges(uint e : SV_DispatchThreadID)
+{
+    if (e >= (uint)NEC) return;
+    uint tc = V3TriCnt[e];
+    if (tc == 0u) return;
+    for (uint t_83 = 0u; t_83 < tc; t_83++)
+    {
+        for (uint q_81 = 0u; q_81 < 3u; q_81++)
+        {
+            uint u = V3Tris[e * 18u + t_83 * 3u + q_81];
+            uint v = V3Tris[e * 18u + t_83 * 3u + ((q_81 + 1u) % 3u)];
+            uint hs = e * 18u + t_83 * 3u + q_81;
+            V3HalfU[hs] = u;
+            V3HalfV[hs] = v;
+            V3HalfValid[hs] = 1u;
+            uint idx = 0u;
+            InterlockedAdd(V3Counters[CNT_HALFEDGES], 1u, idx);
+            if (idx < (uint)COMPACT_HALF_CAP)
+            {
+                V3HalfList[idx * 4u + 0u] = u;
+                V3HalfList[idx * 4u + 1u] = v;
+                V3HalfList[idx * 4u + 2u] = hs;
+                V3HalfList[idx * 4u + 3u] = 0u;
+            }
+            else
+            {
+                AddCnt(CNT_OVERFLOW, 1u);
+            }
+            V3Used[u] = 1u;
+            V3Used[v] = 1u;
+        }
+    }
+}
+
+[numthreads(32, 1, 1)]
+void CSValClassifyEdges(uint id : SV_DispatchThreadID)
+{
+    if (id >= (uint)COMPACT_HALF_CAP) return;
+    uint n = V3Counters[CNT_HALFEDGES];
+    if (id >= n) return;
+    uint u = V3HalfList[id * 4u + 0u];
+    uint v = V3HalfList[id * 4u + 1u];
+    int count = 0;
+    int samePartners = 0;
+    int oppPartners = 0;
+    int minIdx = int(id);
+    for (uint f_61 = 0u; f_61 < n; f_61++)
+    {
+        if (f_61 == id) continue;
+        uint fu = V3HalfList[f_61 * 4u + 0u];
+        uint fv = V3HalfList[f_61 * 4u + 1u];
+        bool same = (fu == u && fv == v);
+        bool rev = (fu == v && fv == u);
+        if (!same && !rev) continue;
+        count++;
+        if (int(f_61) < minIdx) minIdx = int(f_61);
+        if (same) samePartners++;
+        if (rev) oppPartners++;
+    }
+    int total = count + 1;
+    if (minIdx != int(id)) return; // report once per undirected edge
+    AddCnt(CNT_MESH_EDGES, 1u);
+    if (total == 1) AddCnt(CNT_BOUNDARY_EDGES, 1u);
+    else if (total > 2) AddCnt(CNT_NONMANIFOLD_EDGES, 1u);
+    else if (total == 2)
+    {
+        if (samePartners == 1 && oppPartners == 0) AddCnt(CNT_SAME_DIR_EDGES, 1u);
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSValTriList(uint e : SV_DispatchThreadID)
+{
+    if (e >= (uint)NEC) return;
+    uint tc = V3TriCnt[e];
+    for (uint t_77 = 0u; t_77 < tc; t_77++)
+    {
+        uint a = V3Tris[e * 18u + t_77 * 3u + 0u];
+        uint b = V3Tris[e * 18u + t_77 * 3u + 1u];
+        uint c = V3Tris[e * 18u + t_77 * 3u + 2u];
+                uint idx = 0u;
+        InterlockedAdd(V3Counters[CNT_LINK_TRIS], 1u, idx);
+        if (idx < (uint)COMPACT_TRI_CAP)
+        {
+            V3TriList[idx * 4u + 0u] = a;
+            V3TriList[idx * 4u + 1u] = b;
+            V3TriList[idx * 4u + 2u] = c;
+            V3TriList[idx * 4u + 3u] = 0u;
+        }
+        else AddCnt(CNT_OVERFLOW, 1u);
+        V3Used[a] = 1u;
+    }
+}
+
+[numthreads(32, 1, 1)]
+void CSValDupTris(uint id : SV_DispatchThreadID)
+{
+    if (id >= (uint)COMPACT_TRI_CAP) return;
+    uint n = V3Counters[CNT_LINK_TRIS];
+    if (id >= n) return;
+    uint a0 = V3TriList[id * 4u + 0u];
+    uint a1 = V3TriList[id * 4u + 1u];
+    uint a2 = V3TriList[id * 4u + 2u];
+    uint sx = min(a0, min(a1, a2));
+    uint sz = max(a0, max(a1, a2));
+    uint sy = a0 + a1 + a2 - sx - sz;
+    for (uint f_56 = id + 1u; f_56 < n; f_56++)
+    {
+        uint b0 = V3TriList[f_56 * 4u + 0u];
+        uint b1 = V3TriList[f_56 * 4u + 1u];
+        uint b2 = V3TriList[f_56 * 4u + 2u];
+        uint tx = min(b0, min(b1, b2));
+        uint tz = max(b0, max(b1, b2));
+        uint ty = b0 + b1 + b2 - tx - tz;
+        if (sx == tx && sy == ty && sz == tz) AddCnt(CNT_DUP_TRIS, 1u);
+    }
+}
+
+[numthreads(32, 1, 1)]
+void CSValLinkNext(uint id : SV_DispatchThreadID)
+{
+    uint n = V3Counters[CNT_LINK_TRIS];
+    if (id >= n * 3u) return;
+    uint t = id / 3u;
+    uint i = id % 3u;
+    uint a = V3TriList[t * 4u + i];
+    uint nxt = V3TriList[t * 4u + ((i + 1u) % 3u)];
+    uint found = INVALID;
+    for (uint tt_50 = 0u; tt_50 < n; tt_50++)
+    {
+        uint x0 = V3TriList[tt_50 * 4u + 0u];
+        uint x1 = V3TriList[tt_50 * 4u + 1u];
+        uint x2 = V3TriList[tt_50 * 4u + 2u];
+        if (x0 == nxt && x1 == a) { found = tt_50 * 3u + 1u; break; }
+        if (x1 == nxt && x2 == a) { found = tt_50 * 3u + 2u; break; }
+        if (x2 == nxt && x0 == a) { found = tt_50 * 3u + 0u; break; }
+    }
+    V3Next[id] = found;
+    if (found == INVALID) AddCnt(CNT_LINK_BAD_NEXT, 1u);
+    // guard index
+    if (id >= (uint)HE_CAP) AddCnt(CNT_OVERFLOW, 1u);
+}
+
+[numthreads(32, 1, 1)]
+void CSValLinkCycles(uint id : SV_DispatchThreadID)
+{
+    uint n = V3Counters[CNT_LINK_TRIS];
+    if (id >= min(n * 3u, (uint)HE_CAP)) return;
+    uint cur = id;
+    uint minId = id;
+    uint len = 0u;
+    bool closed = false;
+    while (len < 64u)
+    {
+        uint nx = V3Next[cur];
+        if (nx == INVALID || nx >= (uint)HE_CAP) break;
+        if (nx < minId) minId = nx;
+        cur = nx;
+        len++;
+        if (cur == id) { closed = true; break; }
+    }
+    if (closed && minId == id) AddCnt(CNT_LINK_CYCLES, 1u);
+}
+
+[numthreads(32, 1, 1)]
+void CSValLinkDegree(uint id : SV_DispatchThreadID)
+{
+    uint n = V3Counters[CNT_LINK_TRIS];
+    if (id >= n * 3u) return;
+    uint t = id / 3u;
+    uint i = id % 3u;
+    uint a = V3TriList[t * 4u + i];
+    uint x0 = V3TriList[t * 4u + ((i + 1u) % 3u)];
+    uint x1 = V3TriList[t * 4u + ((i + 2u) % 3u)];
+    bool bad = false;
+    for (uint e = 0u; e < 2u; e++)
+    {
+        uint x = (e == 0u) ? x0 : x1;
+        int deg = 0;
+        for (uint tt = 0u; tt < n; tt++)
+        {
+            for (uint q = 0u; q < 3u; q++)
+            {
+                if (V3TriList[tt * 4u + q] != a) continue;
+                uint u1 = V3TriList[tt * 4u + ((q + 1u) % 3u)];
+                uint v1 = V3TriList[tt * 4u + ((q + 2u) % 3u)];
+                if (u1 == x || v1 == x) deg++;
+            }
+        }
+        if (deg != 2) bad = true;
+    }
+    if (bad) AddCnt(CNT_LINK_BAD_DEG, 1u);
+}
+
+[numthreads(32, 1, 1)]
+void CSValLinkWalk(uint id : SV_DispatchThreadID)
+{
+    uint n = V3Counters[CNT_LINK_TRIS];
+    if (id >= n * 3u) return;
+    uint t = id / 3u;
+    uint i = id % 3u;
+    uint a = V3TriList[t * 4u + i];
+    uint minId = id;
+    int inc = 0;
+    for (uint tt0 = 0u; tt0 < n; tt0++)
+    {
+        for (uint q0 = 0u; q0 < 3u; q0++)
+        {
+            if (V3TriList[tt0 * 4u + q0] != a) continue;
+            inc++;
+            uint hid = tt0 * 3u + q0;
+            if (hid < minId) minId = hid;
+        }
+    }
+    if (minId != id) return;
+    uint curEdge = id;
+    uint endpoint = V3TriList[t * 4u + ((i + 2u) % 3u)];
+    uint startEdge = curEdge;
+    int steps = 0;
+    bool closed = false;
+    while (steps < 128)
+    {
+        uint nextEdge = INVALID;
+        for (uint tt1 = 0u; tt1 < n && nextEdge == INVALID; tt1++)
+        {
+            for (uint q1 = 0u; q1 < 3u; q1++)
+            {
+                if (V3TriList[tt1 * 4u + q1] != a) continue;
+                uint hid2 = tt1 * 3u + q1;
+                if (hid2 == curEdge) continue;
+                uint p1 = V3TriList[tt1 * 4u + ((q1 + 1u) % 3u)];
+                uint p2 = V3TriList[tt1 * 4u + ((q1 + 2u) % 3u)];
+                if (p1 == endpoint || p2 == endpoint)
+                {
+                    nextEdge = hid2;
+                    endpoint = (p1 == endpoint) ? p2 : p1;
+                    break;
+                }
+            }
+        }
+        if (nextEdge == INVALID) break;
+        steps++;
+        curEdge = nextEdge;
+        if (nextEdge == startEdge) { closed = true; break; }
+        if (steps > inc + 2) break;
+    }
+    if (!closed || steps != inc) AddCnt(CNT_LINK_DISCONN, 1u);
+}
+
+[numthreads(64, 1, 1)]
+void CSValUsedCount(uint id : SV_DispatchThreadID)
+{
+    for (uint v_18 = id; v_18 < (uint)VTX_CAP; v_18 += 64u * 256u)
+    {
+        if (V3Used[v_18] == 0u) continue;
+        AddCnt(CNT_DISTINCT_VERTS, 1u);
+        float3 p = V3Verts[v_18].xyz;
+        float3 q = p;
+        for (int it = 0; it < 8; it++)
+        {
+            float fv = Fld(q);
+            float3 g = FieldGrad(q, 1e-3) / 2.0e-3;
+            float g2 = dot(g, g);
+            if (g2 < 1e-12) break;
+            q = clamp(q - fv * g / g2, float3(0, 0, 0), float3(8, 8, 8));
+        }
+        float d = length(q - p);
+        AddCnt(CNT_GEOM_SUMD, uint(d * 1024.0));
+        AddCnt(CNT_GEOM_SUMD2, uint(d * d * 256.0));
+        InterlockedMax(V3Counters[CNT_GEOM_MAXD], uint(d * 4096.0));
+        // Raw analytic-field distance for comparison near the domain boundary.
+        float3 qr = p;
+        for (int itr = 0; itr < 8; itr++)
+        {
+            float fvr = FldRaw(qr);
+            float3 gr = RawGrad(qr, 1e-3) / 2.0e-3;
+            float g2r = dot(gr, gr);
+            if (g2r < 1e-12) break;
+            qr = clamp(qr - fvr * gr / g2r, float3(0, 0, 0), float3(8, 8, 8));
+        }
+        float dr = length(qr - p);
+        AddCnt(CNT_RAWD_SUMD, uint(dr * 1024.0));
+        AddCnt(CNT_RAWD_SUMD2, uint(dr * dr * 256.0));
+        InterlockedMax(V3Counters[CNT_RAWD_MAXD], uint(dr * 4096.0));
+    }
+}
