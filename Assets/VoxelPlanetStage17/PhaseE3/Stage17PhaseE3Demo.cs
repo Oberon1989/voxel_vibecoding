@@ -23,7 +23,7 @@ namespace VoxelPlanetStage17.PhaseE3
         CommandBuffer eyeDraw,observerDraw;
         RenderTexture target;
         string output,runMode="route";
-        bool diagnosticSmoothing,qefDiagnostics,continueOnFailure,approachB;
+        bool diagnosticSmoothing,qefDiagnostics,continueOnFailure,approachB,approachD;
         int qefSubdivision=2,diagnosticRejections;
         int step,processId;
         bool done,failed,ready;
@@ -42,6 +42,9 @@ namespace VoxelPlanetStage17.PhaseE3
             public float distanceToSurface,moveDistance;
             public uint[] leaves;
             public uint vertices,triangles,refined,coarsened;
+            public int[] vertexLevels,triangleMinLevels,triangleMaxLevels,transitionSignatureKeys,transitionSignatureCounts;
+            public int regularTriangles,transitionTriangles,distinctOutputLevels;
+            public bool outputGloballyUniform;
             public int growths,publishedNodeCount,nodeCapacity,leafCapacity,nodeHighWater,leafHighWater,surfaceCapacity,indexCapacity;
             public long hierarchyBytes,peakHierarchyBytes,usedHierarchyBytes,meshBytes,peakMeshBytes,budgetBytes;
             public bool gpuTimestampsAvailable;
@@ -126,7 +129,8 @@ namespace VoxelPlanetStage17.PhaseE3
                 qefDiagnostics=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_QEFDIAG")!="0";
                 continueOnFailure=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CONTINUE")=="1";
                 int.TryParse(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_QEFDIV")??"2",out qefSubdivision);
-                approachB=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_APPROACH")=="B";
+                var approachName=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_APPROACH")??"baseline";
+                approachB=approachName=="B";approachD=approachName=="D";
                 qefSubdivision=Math.Max(2,qefSubdivision);
                 processId=System.Diagnostics.Process.GetCurrentProcess().Id;
                 output=Path.Combine(EvidenceRoot,run);
@@ -135,10 +139,10 @@ namespace VoxelPlanetStage17.PhaseE3
                 tree=new StageC4DynamicCapacity(Load("StageC4DynamicHierarchy"),Load("StageC4DynamicNeighbors"),
                     Load("StageC4DynamicLeaves"),Load("StageC4DynamicStats"),Load("StageC4DynamicValidation"),
                     1048576,1048576,0,5L<<30);
-                var meshShader=Resources.Load<ComputeShader>(approachB?"ApproachB/Stage17SphereMeshE3B":"Stage17SphereMeshE3");
+                var meshShader=Resources.Load<ComputeShader>(approachD?"ApproachD/Stage17SphereMeshE3D":approachB?"ApproachB/Stage17SphereMeshE3B":"Stage17SphereMeshE3");
                 if(meshShader==null)throw new InvalidOperationException("Missing mesh compute shader");
-                mesh=new Stage17E3Generator(meshShader,diagnosticSmoothing,qefDiagnostics,1048576,16777216,qefSubdivision,approachB);
-                File.WriteAllText(Path.Combine(output,"mode.json"),"{\"mode\":\""+(diagnosticSmoothing?"QEF_WITH_DIAGNOSTIC_SMOOTHING":"PURE_QEF")+"\",\"approach\":\""+(approachB?"B":"baseline")+"\",\"diagnosticSmoothing\":"+(diagnosticSmoothing?"true":"false")+",\"qefDiagnostics\":"+(qefDiagnostics?"true":"false")+",\"qefSubdivision\":"+qefSubdivision+",\"continueOnFailure\":"+(continueOnFailure?"true":"false")+"}\n");
+                mesh=new Stage17E3Generator(meshShader,diagnosticSmoothing,qefDiagnostics,1048576,16777216,qefSubdivision,approachB,approachD);
+                File.WriteAllText(Path.Combine(output,"mode.json"),"{\"mode\":\""+(diagnosticSmoothing?"QEF_WITH_DIAGNOSTIC_SMOOTHING":"PURE_QEF")+"\",\"approach\":\""+(approachD?"D":approachB?"B":"baseline")+"\",\"diagnosticSmoothing\":"+(diagnosticSmoothing?"true":"false")+",\"qefDiagnostics\":"+(qefDiagnostics?"true":"false")+",\"qefSubdivision\":"+qefSubdivision+",\"continueOnFailure\":"+(continueOnFailure?"true":"false")+"}\n");
                 material=new Material(Shader.Find("Stage17/SphereDrawE3"));
                 if(material.shader==null)throw new Exception("Missing Stage17/SphereDrawE3 shader");
                 eye=MakeCamera("LOD camera");observer=MakeCamera("Evidence camera");
@@ -354,6 +358,32 @@ namespace VoxelPlanetStage17.PhaseE3
         {
             distance=Vector3.Distance(a,b);arc=false;
         }
+        static void ComputeLodStats(Stage17E3Validator.Box[] keys,uint[] ix,out int[] vertexLevels,
+            out int[] minLevels,out int[] maxLevels,out int[] sigKeys,out int[] sigCounts,
+            out int regular,out int transition,out int distinct)
+        {
+            vertexLevels=new int[9];minLevels=new int[9];maxLevels=new int[9];
+            for(int i=0;i<keys.Length;i++){
+                int l=(int)keys[i].level;
+                if(l>=5 && l<=13)vertexLevels[l-5]++;
+            }
+            var counts=new Dictionary<int,int>();regular=0;transition=0;
+            for(int t=0;t+2<ix.Length;t+=3){
+                int la=(int)keys[ix[t]].level,lb=(int)keys[ix[t+1]].level,lc=(int)keys[ix[t+2]].level;
+                int lo=Math.Min(la,Math.Min(lb,lc)),hi=Math.Max(la,Math.Max(lb,lc));
+                if(lo>=5 && lo<=13)minLevels[lo-5]++;
+                if(hi>=5 && hi<=13)maxLevels[hi-5]++;
+                if(la==lb && lb==lc)regular++;else transition++;
+                int a=la,b=lb,c=lc;
+                if(a>b){int s=a;a=b;b=s;} if(b>c){int s=b;b=c;c=s;} if(a>b){int s=a;a=b;b=s;}
+                int sig=a*100+b*10+c;
+                counts.TryGetValue(sig,out int n);counts[sig]=n+1;
+            }
+            var list=new List<int>(counts.Keys);list.Sort();
+            sigKeys=list.ToArray();sigCounts=new int[sigKeys.Length];
+            for(int i=0;i<sigKeys.Length;i++)sigCounts[i]=counts[sigKeys[i]];
+            distinct=0;for(int i=0;i<vertexLevels.Length;i++)if(vertexLevels[i]>0)distinct++;
+        }
         IEnumerator WaitPublished(Point point,double cameraMs,Stopwatch totalWatch,Vector3 previousPos)
         {
             Mark($"tree-begin camera={lodPosition}");
@@ -400,12 +430,19 @@ namespace VoxelPlanetStage17.PhaseE3
             var valWatch=Stopwatch.StartNew();
             var validation=Stage17E3Validator.Validate(v,ix,k,Path.Combine(output,$"rejections-{step:D3}.txt"));
             valWatch.Stop();
+            ComputeLodStats(k,ix,out int[] vertexLevels,out int[] triangleMinLevels,out int[] triangleMaxLevels,
+                out int[] transitionSignatureKeys,out int[] transitionSignatureCounts,
+                out int regularTriangles,out int transitionTriangles,out int distinctOutputLevels);
             Mark($"validated edgeMs={validation.edgeMs:F1} [v={validation.vertexMs:F1} tri={validation.triangleMs:F1} dict={validation.edgesMs:F1} roots={validation.rootsMs:F1}] rayMs={validation.rayMs:F1} hashMs={validation.hashMs:F1}");
             var m=tree.Metrics;
             var rec=new Record{test=point.test,utc=DateTime.UtcNow.ToString("O"),step=step,processId=processId,
                 camera=eye.transform.position,lodPosition=lodPosition,
                 distanceToSurface=lodPosition.magnitude-500f,moveDistance=Vector3.Distance(previousPos,lodPosition),
                 vertices=mesh.SurfaceCount,triangles=mesh.TriangleCount,geometryHash=validation.geometrySHA256,
+                vertexLevels=vertexLevels,triangleMinLevels=triangleMinLevels,triangleMaxLevels=triangleMaxLevels,
+                transitionSignatureKeys=transitionSignatureKeys,transitionSignatureCounts=transitionSignatureCounts,
+                regularTriangles=regularTriangles,transitionTriangles=transitionTriangles,
+                distinctOutputLevels=distinctOutputLevels,outputGloballyUniform=distinctOutputLevels<=1,
                 validation=validation,growths=m.Growths,hierarchyBytes=m.AllocatedBytes,peakHierarchyBytes=m.PeakBytes,
                 usedHierarchyBytes=m.UsedBytes,meshBytes=mesh.AllocatedBytes,peakMeshBytes=mesh.PeakBytes,
                 nodeCapacity=m.NodeCapacity,leafCapacity=m.LeafCapacity,nodeHighWater=m.NodeHighWater,

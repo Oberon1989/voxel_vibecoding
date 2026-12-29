@@ -47,10 +47,10 @@ namespace VoxelPlanetStage17.PhaseE3
         public uint PublishedTriangleCount { get; private set; }
 
         public Stage17E3Generator(ComputeShader shader,bool diagnosticSmoothing=false,bool qefDiagnostics=true,
-            int surfaceCapacity=1048576,int indexCapacity=16777216,int qefSubdivision=2,bool approachB=false)
+            int surfaceCapacity=1048576,int indexCapacity=16777216,int qefSubdivision=2,bool approachB=false,bool approachD=false)
         {
             this.shader=shader?shader:throw new ArgumentNullException(nameof(shader));
-            this.approachB=approachB;
+            this.approachB=approachB;this.approachD=approachD;
             if(surfaceCapacity<1 || indexCapacity<3 || indexCapacity>int.MaxValue/4)
                 throw new ArgumentOutOfRangeException();
             this.surfaceCapacity=surfaceCapacity;this.indexCapacity=indexCapacity;
@@ -58,9 +58,10 @@ namespace VoxelPlanetStage17.PhaseE3
             this.qefSubdivision=Math.Max(2,qefSubdivision);
         }
         readonly int qefSubdivision;
-        readonly bool approachB;
+        readonly bool approachB,approachD;
         public int QefSubdivision => qefSubdivision;
         public bool ApproachB => approachB;
+        public bool ApproachD => approachD;
         public string DebugState { get; private set; } = "";
         ComputeBuffer cellKeys,cellKeys2,cellVert,maxLevel,hashSlots;
         public bool DiagnosticSmoothing => diagnosticSmoothing;
@@ -91,10 +92,10 @@ namespace VoxelPlanetStage17.PhaseE3
                 surface=Make(surfaceCapacity,4);counts=Make(surfaceCapacity+Groups(surfaceCapacity),4);state=Make(4,4);
                 keys=Make(surfaceCapacity,16);faults=Make(16,4);baseVertices=Make(surfaceCapacity,16);
                 if(qefDiagnostics)qefDiag=Make(checked(surfaceCapacity*4),16);
-                if(approachB){cellKeys=Make(surfaceCapacity,16);cellKeys2=Make(surfaceCapacity,16);cellVert=Make(surfaceCapacity,4);maxLevel=Make(1,4);hashSlots=Make(1<<21,4);}
+                if(approachB || approachD){cellKeys=Make(surfaceCapacity,16);cellKeys2=Make(surfaceCapacity,16);cellVert=Make(surfaceCapacity,4);maxLevel=Make(1,4);hashSlots=Make(1<<21,4);}
             }
             AllocatedBytes=checked(4L*nodes+4L*leaves+4L*Math.Max(Groups(leaves),Groups(surfaceCapacity))+
-                40L*surfaceCapacity+80L+2L*(16L*surfaceCapacity+4L*indexCapacity+16)+(qefDiagnostics?64L*surfaceCapacity:0L)+(approachB?36L*surfaceCapacity:0L));
+                40L*surfaceCapacity+80L+2L*(16L*surfaceCapacity+4L*indexCapacity+16)+(qefDiagnostics?64L*surfaceCapacity:0L)+((approachB||approachD)?36L*surfaceCapacity:0L));
             PeakBytes=Math.Max(PeakBytes,AllocatedBytes);
         }
         int K(string name) => shader.FindKernel(name);
@@ -124,8 +125,8 @@ namespace VoxelPlanetStage17.PhaseE3
                 shader.SetInt("_SurfaceCapacity",surfaceCapacity);shader.SetInt("_IndexCapacity",indexCapacity);
                 shader.SetInt("_LeafGroups",Groups(leafCapacity));shader.SetInt("_SurfaceGroups",Groups(surfaceCapacity));
                 shader.SetInt("_QefDiagnostics",qefDiagnostics?1:0);shader.SetInt("_QefSubdiv",qefSubdivision);
-                if(approachB){
-                    if(diagnosticSmoothing)throw new InvalidOperationException("Approach B does not support smoothing");
+                if(approachB || approachD){
+                    if(diagnosticSmoothing)throw new InvalidOperationException("Approach B/D does not support smoothing");
                     int clearh=K("ClearHash"),insh=K("InsertHash"),maxk=K("MaxSurfaceLevel"),exm=K("MarkExpansion"),exs=K("ScanExpansion"),exsc=K("ScatterExpansion"),excommit=K("CommitExpansion"),mu=K("MarkUnique"),mk=K("MarkLeaves"),sc=K("ScanCells"),sct=K("ScatterCells"),cc=K("ClassifyCells"),
                         scl=K("ScanClassified"),ss=K("ScatterSurface"),vertices=K("BuildVertices"),
                         diagnose=K("DiagnoseQef"),count=K("CountTriangles"),st=K("ScanTriangles"),
@@ -159,6 +160,7 @@ namespace VoxelPlanetStage17.PhaseE3
                     B(emit,"_Counts",counts);B(emit,"_Indices",work.Indices);B(emit,"_Vertices",work.Vertices);B(emit,"_HashSlots",hashSlots);
                     B(finish,"_State",state);B(finish,"_Args",work.Args);
                     B(exm,"_Marks",marks);B(exm,"_Groups",groups);B(exm,"_State",state);B(exm,"_MaxLevel",maxLevel);
+                    B(exm,"_Nodes",tree.PublishedNodes);B(exm,"_TreeState",tree.PublishedState);
                     B(exs,"_Groups",groups);B(exs,"_State",state);
                     B(exsc,"_Marks",marks);B(exsc,"_Groups",groups);B(exsc,"_State",state);B(excommit,"_State",state);
                     Linear(maxk,leafCapacity);
@@ -168,9 +170,12 @@ namespace VoxelPlanetStage17.PhaseE3
                     if(maxLod<5 || maxLod>13){Error="Invalid max surface LOD "+maxLod;yield break;}
                     if(maxLod>10)maxLod=10;
                     shader.SetInt("_MaxLod",maxLod);
+                    if(approachD){shader.SetInt("_ExpansionMode",1);shader.SetInt("_MinExtractLod",5);shader.SetInt("_MaxExtractLod",maxLod);}
+                    else {shader.SetInt("_ExpansionMode",0);shader.SetInt("_MinExtractLod",maxLod);shader.SetInt("_MaxExtractLod",maxLod);}
                     Linear(mk,leafCapacity);shader.Dispatch(sc,1,1,1);Linear(sct,leafCapacity);
                     B(clearh,"_HashSlots",hashSlots);B(insh,"_HashSlots",hashSlots);B(insh,"_State",state);
-                    for(int it=0;it<9;it++){
+                    int expansionIterations=approachD?1:9;
+                    for(int it=0;it<expansionIterations;it++){
                         B(exm,"_CellKeys",cellKeys);B(exm,"_CellKeysOut",cellKeys2);
                         B(exsc,"_CellKeys",cellKeys);B(exsc,"_CellKeysOut",cellKeys2);
                         Linear(exm,surfaceCapacity);shader.Dispatch(exs,1,1,1);Linear(exsc,surfaceCapacity);shader.Dispatch(excommit,1,1,1);

@@ -5,7 +5,7 @@ param(
     [switch]$NoQefDiagnostics,
     [switch]$Full,
     [ValidateRange(2,8)][int]$QefDiv=2,
-    [ValidateSet('baseline','B')][string]$Approach='baseline',
+    [ValidateSet('baseline','B','D')][string]$Approach='baseline',
     [switch]$Continue,
     [string]$Project='C:/unitydev/voxel',
     [string]$Unity='C:/Program Files/Unity/Hub/Editor/6000.6.0f1/Editor/Unity.exe'
