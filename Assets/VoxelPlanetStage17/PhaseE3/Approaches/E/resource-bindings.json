@@ -1,0 +1,2859 @@
+{
+  "source": "D3DCompiler_47 D3DCompile cs_5_0 + D3DReflect (authoritative for register slots); source counts from HLSL call-graph scan",
+  "shader": "Assets/VoxelPlanetStage17/PhaseE3/Resources/ApproachE/Stage17SphereMeshE3E.compute",
+  "limitUAV": 8,
+  "maxUAV": 7,
+  "sourceMaxUAV": 7,
+  "allKernelsWithinUAVLimit": true,
+  "kernels": [
+    {
+      "kernel": "PrepareMeta",
+      "isE": true,
+      "uavCount": 1,
+      "uavSlots": [
+        "u0"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 0,
+      "cbSlots": [],
+      "cb": [],
+      "sourceUavCount": 1,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 0,
+      "sourceUav": [
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "BuildMetaCount",
+      "isE": true,
+      "uavCount": 4,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3"
+      ],
+      "uav": [
+        {
+          "name": "_Groups",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Counts",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_Meta",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        }
+      ],
+      "srvCount": 4,
+      "srvSlots": [
+        "t0",
+        "t1",
+        "t2",
+        "t3"
+      ],
+      "srv": [
+        {
+          "name": "_CellKeysRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_SurfaceRO",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        },
+        {
+          "name": "_HashSlotsRO",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t2"
+        },
+        {
+          "name": "_VerticesRO",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t3"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 4,
+      "sourceSrvCount": 4,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Counts",
+        "_Groups",
+        "_Meta",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_CellKeysRO",
+        "_HashSlotsRO",
+        "_SurfaceRO",
+        "_VerticesRO"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_MaxExtractLod",
+        "_MinExtractLod",
+        "_QefSubdiv",
+        "_SurfaceCapacity",
+        "_SurfaceGroups"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ScanOctants",
+      "isE": true,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_Counts",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 1,
+      "srvSlots": [
+        "t0"
+      ],
+      "srv": [
+        {
+          "name": "_GroupsRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 1,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Counts",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_GroupsRO"
+      ],
+      "sourceCbConstants": [
+        "_SurfaceCapacity",
+        "_SurfaceGroups"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "AssignOctants",
+      "isE": true,
+      "uavCount": 5,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Vertices",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_VertexKeys",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_Meta",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_VertexOwner",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        }
+      ],
+      "srvCount": 3,
+      "srvSlots": [
+        "t0",
+        "t1",
+        "t2"
+      ],
+      "srv": [
+        {
+          "name": "_CellKeysRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_SurfaceRO",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        },
+        {
+          "name": "_CountsRO",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t2"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 5,
+      "sourceSrvCount": 3,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Meta",
+        "_State",
+        "_VertexKeys",
+        "_VertexOwner",
+        "_Vertices"
+      ],
+      "sourceSrv": [
+        "_CellKeysRO",
+        "_CountsRO",
+        "_SurfaceRO"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_QefSubdiv",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "MarkTrans",
+      "isE": true,
+      "uavCount": 3,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2"
+      ],
+      "uav": [
+        {
+          "name": "_Groups",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Counts",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        }
+      ],
+      "srvCount": 1,
+      "srvSlots": [
+        "t0"
+      ],
+      "srv": [
+        {
+          "name": "_MetaRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 3,
+      "sourceSrvCount": 1,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Counts",
+        "_Groups",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_MetaRO"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_SurfaceCapacity",
+        "_SurfaceGroups"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ScanTrans",
+      "isE": true,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_Counts",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 1,
+      "srvSlots": [
+        "t0"
+      ],
+      "srv": [
+        {
+          "name": "_GroupsRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 1,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Counts",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_GroupsRO"
+      ],
+      "sourceCbConstants": [
+        "_SurfaceCapacity",
+        "_SurfaceGroups",
+        "_TransCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "AssignTrans",
+      "isE": true,
+      "uavCount": 3,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Meta",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_TransCells",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        }
+      ],
+      "srvCount": 1,
+      "srvSlots": [
+        "t0"
+      ],
+      "srv": [
+        {
+          "name": "_CountsRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 3,
+      "sourceSrvCount": 1,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Meta",
+        "_State",
+        "_TransCells"
+      ],
+      "sourceSrv": [
+        "_CountsRO"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_SurfaceCapacity",
+        "_TransCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ClearTrans",
+      "isE": true,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_TransCounts",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_State",
+        "_TransCounts"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_Base",
+        "_TransCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "CollectTransitions",
+      "isE": true,
+      "uavCount": 4,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_TransCounts",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_TransEdges",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_PolyBuf",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        }
+      ],
+      "srvCount": 6,
+      "srvSlots": [
+        "t0",
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+        "t5"
+      ],
+      "srv": [
+        {
+          "name": "_MetaRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_CellKeysRO",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        },
+        {
+          "name": "_SurfaceRO",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t2"
+        },
+        {
+          "name": "_CellVertRO",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t3"
+        },
+        {
+          "name": "_VertexOwnerRO",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t4"
+        },
+        {
+          "name": "_HashSlotsRO",
+          "slot": 5,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t5"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 4,
+      "sourceSrvCount": 6,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_PolyBuf",
+        "_State",
+        "_TransCounts",
+        "_TransEdges"
+      ],
+      "sourceSrv": [
+        "_CellKeysRO",
+        "_CellVertRO",
+        "_HashSlotsRO",
+        "_MetaRO",
+        "_SurfaceRO",
+        "_VertexOwnerRO"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_EdgeStride",
+        "_MaxExtractLod",
+        "_MinExtractLod",
+        "_SurfaceCapacity",
+        "_TransCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "CountSeam",
+      "isE": true,
+      "uavCount": 4,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3"
+      ],
+      "uav": [
+        {
+          "name": "_Groups",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Counts",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_PolyBuf",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        }
+      ],
+      "srvCount": 5,
+      "srvSlots": [
+        "t0",
+        "t1",
+        "t2",
+        "t3",
+        "t4"
+      ],
+      "srv": [
+        {
+          "name": "_MetaRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_CellKeysRO",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        },
+        {
+          "name": "_SurfaceRO",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t2"
+        },
+        {
+          "name": "_CellVertRO",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t3"
+        },
+        {
+          "name": "_HashSlotsRO",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t4"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 6,
+      "sourceSrvCount": 6,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Counts",
+        "_Groups",
+        "_PolyBuf",
+        "_State",
+        "_TransCounts",
+        "_TransEdges"
+      ],
+      "sourceSrv": [
+        "_CellKeysRO",
+        "_CellVertRO",
+        "_HashSlotsRO",
+        "_MetaRO",
+        "_SurfaceRO",
+        "_VertexOwnerRO"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_EdgeStride",
+        "_MaxExtractLod",
+        "_MinExtractLod",
+        "_SurfaceCapacity",
+        "_SurfaceGroups",
+        "_TransCapacity"
+      ],
+      "countsDiffer": true
+    },
+    {
+      "kernel": "ScanSeam",
+      "isE": true,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_Counts",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 1,
+      "srvSlots": [
+        "t0"
+      ],
+      "srv": [
+        {
+          "name": "_GroupsRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 1,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Counts",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_GroupsRO"
+      ],
+      "sourceCbConstants": [
+        "_IndexCapacity",
+        "_SurfaceCapacity",
+        "_SurfaceGroups"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "EmitSeam",
+      "isE": true,
+      "uavCount": 3,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Indices",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_PolyBuf",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        }
+      ],
+      "srvCount": 7,
+      "srvSlots": [
+        "t0",
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+        "t5",
+        "t6"
+      ],
+      "srv": [
+        {
+          "name": "_MetaRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_CellKeysRO",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        },
+        {
+          "name": "_SurfaceRO",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t2"
+        },
+        {
+          "name": "_CellVertRO",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t3"
+        },
+        {
+          "name": "_HashSlotsRO",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t4"
+        },
+        {
+          "name": "_CountsRO",
+          "slot": 5,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t5"
+        },
+        {
+          "name": "_VerticesRO",
+          "slot": 6,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t6"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 3,
+      "sourceSrvCount": 7,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Indices",
+        "_PolyBuf",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_CellKeysRO",
+        "_CellVertRO",
+        "_CountsRO",
+        "_HashSlotsRO",
+        "_MetaRO",
+        "_SurfaceRO",
+        "_VerticesRO"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_IndexCapacity",
+        "_MaxExtractLod",
+        "_MinExtractLod",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "CountCaps",
+      "isE": true,
+      "uavCount": 4,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3"
+      ],
+      "uav": [
+        {
+          "name": "_Groups",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_CapCounts",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_CapWork",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        }
+      ],
+      "srvCount": 2,
+      "srvSlots": [
+        "t0",
+        "t1"
+      ],
+      "srv": [
+        {
+          "name": "_TransCountsRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_TransEdgesRO",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 4,
+      "sourceSrvCount": 2,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_CapCounts",
+        "_CapWork",
+        "_Groups",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_TransCountsRO",
+        "_TransEdgesRO"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_EdgeStride",
+        "_TransCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ScanCapGroups",
+      "isE": true,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_CapCounts",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 1,
+      "srvSlots": [
+        "t0"
+      ],
+      "srv": [
+        {
+          "name": "_GroupsRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 1,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_CapCounts",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_GroupsRO"
+      ],
+      "sourceCbConstants": [
+        "_IndexCapacity",
+        "_TransCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "EmitCaps",
+      "isE": true,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Indices",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 4,
+      "srvSlots": [
+        "t0",
+        "t1",
+        "t2",
+        "t3"
+      ],
+      "srv": [
+        {
+          "name": "_TransCountsRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_CapCountsRO",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        },
+        {
+          "name": "_CapWorkRO",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t2"
+        },
+        {
+          "name": "_VerticesRO",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t3"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 4,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Indices",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_CapCountsRO",
+        "_CapWorkRO",
+        "_TransCountsRO",
+        "_VerticesRO"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_EdgeStride",
+        "_IndexCapacity",
+        "_TransCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "FinishE",
+      "isE": true,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Args",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 8,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 0,
+      "cbSlots": [],
+      "cb": [],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 0,
+      "sourceUav": [
+        "_Args",
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ClassifySurface",
+      "isE": false,
+      "uavCount": 4,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3"
+      ],
+      "uav": [
+        {
+          "name": "_Map",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Marks",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_Groups",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_State",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        }
+      ],
+      "srvCount": 4,
+      "srvSlots": [
+        "t0",
+        "t1",
+        "t2",
+        "t3"
+      ],
+      "srv": [
+        {
+          "name": "_Nodes",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_TreeState",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        },
+        {
+          "name": "_Leaves",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t2"
+        },
+        {
+          "name": "_LeafState",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t3"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 4,
+      "sourceSrvCount": 4,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Groups",
+        "_Map",
+        "_Marks",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_LeafState",
+        "_Leaves",
+        "_Nodes",
+        "_TreeState"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_LeafCapacity",
+        "_NodeCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ScanSurface",
+      "isE": false,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_Groups",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Groups",
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_LeafGroups",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ScatterSurface",
+      "isE": false,
+      "uavCount": 5,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4"
+      ],
+      "uav": [
+        {
+          "name": "_Marks",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Groups",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_Surface",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_State",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_CellVert",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 5,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_CellVert",
+        "_Groups",
+        "_Marks",
+        "_State",
+        "_Surface"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_Base",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "BuildVertices",
+      "isE": false,
+      "uavCount": 7,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4",
+        "u5",
+        "u6"
+      ],
+      "uav": [
+        {
+          "name": "_Surface",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_BaseVertices",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_Vertices",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        },
+        {
+          "name": "_CellVert",
+          "slot": 5,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u5"
+        },
+        {
+          "name": "_VertexKeys",
+          "slot": 6,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u6"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 7,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_BaseVertices",
+        "_CellKeys",
+        "_CellVert",
+        "_State",
+        "_Surface",
+        "_VertexKeys",
+        "_Vertices"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_Base",
+        "_QefSubdiv",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "DiagnoseQef",
+      "isE": false,
+      "uavCount": 5,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4"
+      ],
+      "uav": [
+        {
+          "name": "_Surface",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_BaseVertices",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_QefDiag",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 5,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_BaseVertices",
+        "_CellKeys",
+        "_QefDiag",
+        "_State",
+        "_Surface"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_Base",
+        "_QefDiagnostics",
+        "_QefSubdiv",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "SmoothVertices",
+      "isE": false,
+      "uavCount": 7,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4",
+        "u5",
+        "u6"
+      ],
+      "uav": [
+        {
+          "name": "_Map",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Surface",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_BaseVertices",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_Vertices",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 5,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u5"
+        },
+        {
+          "name": "_HashSlots",
+          "slot": 6,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u6"
+        }
+      ],
+      "srvCount": 2,
+      "srvSlots": [
+        "t0",
+        "t1"
+      ],
+      "srv": [
+        {
+          "name": "_Nodes",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_TreeState",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 7,
+      "sourceSrvCount": 2,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_BaseVertices",
+        "_CellKeys",
+        "_HashSlots",
+        "_Map",
+        "_State",
+        "_Surface",
+        "_Vertices"
+      ],
+      "sourceSrv": [
+        "_Nodes",
+        "_TreeState"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_MaxExtractLod",
+        "_MinExtractLod",
+        "_NodeCapacity",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ClearHash",
+      "isE": false,
+      "uavCount": 1,
+      "uavSlots": [
+        "u0"
+      ],
+      "uav": [
+        {
+          "name": "_HashSlots",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 1,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_HashSlots"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_Base"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "InsertHash",
+      "isE": false,
+      "uavCount": 3,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_HashSlots",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 3,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_CellKeys",
+        "_HashSlots",
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_Base",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "MaxSurfaceLevel",
+      "isE": false,
+      "uavCount": 1,
+      "uavSlots": [
+        "u0"
+      ],
+      "uav": [
+        {
+          "name": "_MaxLevel",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        }
+      ],
+      "srvCount": 4,
+      "srvSlots": [
+        "t0",
+        "t1",
+        "t2",
+        "t3"
+      ],
+      "srv": [
+        {
+          "name": "_Nodes",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_TreeState",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        },
+        {
+          "name": "_Leaves",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t2"
+        },
+        {
+          "name": "_LeafState",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t3"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 1,
+      "sourceSrvCount": 4,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_MaxLevel"
+      ],
+      "sourceSrv": [
+        "_LeafState",
+        "_Leaves",
+        "_Nodes",
+        "_TreeState"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_LeafCapacity",
+        "_NodeCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "MarkExpansion",
+      "isE": false,
+      "uavCount": 4,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3"
+      ],
+      "uav": [
+        {
+          "name": "_Marks",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Groups",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        }
+      ],
+      "srvCount": 2,
+      "srvSlots": [
+        "t0",
+        "t1"
+      ],
+      "srv": [
+        {
+          "name": "_Nodes",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_TreeState",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 4,
+      "sourceSrvCount": 2,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_CellKeys",
+        "_Groups",
+        "_Marks",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_Nodes",
+        "_TreeState"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_ExpansionMode",
+        "_MaxLod",
+        "_NodeCapacity",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "MarkUnique",
+      "isE": false,
+      "uavCount": 5,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4"
+      ],
+      "uav": [
+        {
+          "name": "_Marks",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Groups",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_HashSlots",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 5,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_CellKeys",
+        "_Groups",
+        "_HashSlots",
+        "_Marks",
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_Base",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ScanExpansion",
+      "isE": false,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_Groups",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Groups",
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_SurfaceCapacity",
+        "_SurfaceGroups"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ScatterExpansion",
+      "isE": false,
+      "uavCount": 5,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4"
+      ],
+      "uav": [
+        {
+          "name": "_Marks",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Groups",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_CellKeysOut",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 5,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_CellKeys",
+        "_CellKeysOut",
+        "_Groups",
+        "_Marks",
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_Base",
+        "_MaxLod",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "CommitExpansion",
+      "isE": false,
+      "uavCount": 1,
+      "uavSlots": [
+        "u0"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 0,
+      "cbSlots": [],
+      "cb": [],
+      "sourceUavCount": 1,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 0,
+      "sourceUav": [
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "MarkLeaves",
+      "isE": false,
+      "uavCount": 3,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2"
+      ],
+      "uav": [
+        {
+          "name": "_Marks",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Groups",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        }
+      ],
+      "srvCount": 4,
+      "srvSlots": [
+        "t0",
+        "t1",
+        "t2",
+        "t3"
+      ],
+      "srv": [
+        {
+          "name": "_Nodes",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_TreeState",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        },
+        {
+          "name": "_Leaves",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t2"
+        },
+        {
+          "name": "_LeafState",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t3"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 3,
+      "sourceSrvCount": 4,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Groups",
+        "_Marks",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_LeafState",
+        "_Leaves",
+        "_Nodes",
+        "_TreeState"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_LeafCapacity",
+        "_NodeCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ScanCells",
+      "isE": false,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_Groups",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Groups",
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_LeafGroups",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ScatterCells",
+      "isE": false,
+      "uavCount": 5,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4"
+      ],
+      "uav": [
+        {
+          "name": "_Map",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Marks",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_Groups",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_State",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        }
+      ],
+      "srvCount": 3,
+      "srvSlots": [
+        "t0",
+        "t1",
+        "t2"
+      ],
+      "srv": [
+        {
+          "name": "_Nodes",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_TreeState",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        },
+        {
+          "name": "_Leaves",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t2"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 5,
+      "sourceSrvCount": 3,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_CellKeys",
+        "_Groups",
+        "_Map",
+        "_Marks",
+        "_State"
+      ],
+      "sourceSrv": [
+        "_Leaves",
+        "_Nodes",
+        "_TreeState"
+      ],
+      "sourceCbConstants": [
+        "_Base",
+        "_LeafCapacity",
+        "_NodeCapacity",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ClassifyCells",
+      "isE": false,
+      "uavCount": 5,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4"
+      ],
+      "uav": [
+        {
+          "name": "_Marks",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Groups",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_CellVert",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 5,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_CellKeys",
+        "_CellVert",
+        "_Groups",
+        "_Marks",
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_Base",
+        "_SurfaceCapacity"
+      ],
+      "countsDiffer": false
+    },
+    {
+      "kernel": "ScanClassified",
+      "isE": false,
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_Groups",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "sourceUavCount": 2,
+      "sourceSrvCount": 0,
+      "sourceCbCount": 1,
+      "sourceUav": [
+        "_Groups",
+        "_State"
+      ],
+      "sourceSrv": [],
+      "sourceCbConstants": [
+        "_SurfaceCapacity",
+        "_SurfaceGroups"
+      ],
+      "countsDiffer": false
+    }
+  ]
+}

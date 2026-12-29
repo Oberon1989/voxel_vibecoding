@@ -47,10 +47,10 @@ namespace VoxelPlanetStage17.PhaseE3
         public uint PublishedTriangleCount { get; private set; }
 
         public Stage17E3Generator(ComputeShader shader,bool diagnosticSmoothing=false,bool qefDiagnostics=true,
-            int surfaceCapacity=1048576,int indexCapacity=16777216,int qefSubdivision=2,bool approachB=false,bool approachD=false)
+            int surfaceCapacity=1048576,int indexCapacity=16777216,int qefSubdivision=2,bool approachB=false,bool approachD=false,bool approachE=false)
         {
             this.shader=shader?shader:throw new ArgumentNullException(nameof(shader));
-            this.approachB=approachB;this.approachD=approachD;
+            this.approachB=approachB;this.approachD=approachD;this.approachE=approachE;
             if(surfaceCapacity<1 || indexCapacity<3 || indexCapacity>int.MaxValue/4)
                 throw new ArgumentOutOfRangeException();
             this.surfaceCapacity=surfaceCapacity;this.indexCapacity=indexCapacity;
@@ -58,12 +58,20 @@ namespace VoxelPlanetStage17.PhaseE3
             this.qefSubdivision=Math.Max(2,qefSubdivision);
         }
         readonly int qefSubdivision;
-        readonly bool approachB,approachD;
+        readonly bool approachB,approachD,approachE;
         public int QefSubdivision => qefSubdivision;
         public bool ApproachB => approachB;
         public bool ApproachD => approachD;
+        public bool ApproachE => approachE;
         public string DebugState { get; private set; } = "";
+        public uint FallbackTotal { get; private set; }
+        public uint FallbackInternal { get; private set; }
+        public uint FallbackFine { get; private set; }
+        public uint FallbackFaceRep { get; private set; }
+        public uint FallbackNoActive { get; private set; }
         ComputeBuffer cellKeys,cellKeys2,cellVert,maxLevel,hashSlots;
+        ComputeBuffer meta,vertexOwner,transCells,transCounts,transEdges,capCounts,capWork,polyBuf;
+        const int TransCapacity=65536, EdgeStride=32;
         public bool DiagnosticSmoothing => diagnosticSmoothing;
         public bool QefDiagnosticsEnabled => qefDiagnostics;
         static int Groups(int n) => checked((int)(((long)n+255)/256));
@@ -79,7 +87,9 @@ namespace VoxelPlanetStage17.PhaseE3
             map?.Dispose();marks?.Dispose();groups?.Dispose();surface?.Dispose();counts?.Dispose();state?.Dispose();
             keys?.Dispose();faults?.Dispose();baseVertices?.Dispose();qefDiag?.Dispose();
             cellKeys?.Dispose();cellKeys2?.Dispose();cellVert?.Dispose();maxLevel?.Dispose();hashSlots?.Dispose();
+            meta?.Dispose();vertexOwner?.Dispose();transCells?.Dispose();transCounts?.Dispose();transEdges?.Dispose();capCounts?.Dispose();capWork?.Dispose();polyBuf?.Dispose();
             map=marks=groups=surface=counts=state=keys=faults=baseVertices=qefDiag=cellKeys=cellKeys2=cellVert=maxLevel=hashSlots=null;
+            meta=vertexOwner=transCells=transCounts=transEdges=capCounts=capWork=polyBuf=null;
         }
         void Ensure(int nodes,int leaves)
         {
@@ -89,17 +99,26 @@ namespace VoxelPlanetStage17.PhaseE3
                 FreeScratch();nodeCapacity=nodes;leafCapacity=leaves;
                 map=Make(nodes,4);marks=Make(leaves,4);
                 groups=Make(Math.Max(Groups(leaves),Groups(surfaceCapacity)),4);
-                surface=Make(surfaceCapacity,4);counts=Make(surfaceCapacity+Groups(surfaceCapacity),4);state=Make(4,4);
+                surface=Make(surfaceCapacity,4);counts=Make(surfaceCapacity+Groups(surfaceCapacity),4);state=Make(16,4);
                 keys=Make(surfaceCapacity,16);faults=Make(16,4);baseVertices=Make(surfaceCapacity,16);
                 if(qefDiagnostics)qefDiag=Make(checked(surfaceCapacity*4),16);
-                if(approachB || approachD){cellKeys=Make(surfaceCapacity,16);cellKeys2=Make(surfaceCapacity,16);cellVert=Make(surfaceCapacity,4);maxLevel=Make(1,4);hashSlots=Make(1<<21,4);}
+                if(approachB || approachD || approachE){cellKeys=Make(surfaceCapacity,16);cellKeys2=Make(surfaceCapacity,16);cellVert=Make(surfaceCapacity,4);maxLevel=Make(1,4);hashSlots=Make(1<<21,4);}
+                if(approachE){
+                    meta=Make(surfaceCapacity,16);vertexOwner=Make(surfaceCapacity,4);
+                    transCells=Make(TransCapacity,4);transCounts=Make(TransCapacity,4);
+                    transEdges=Make(checked(TransCapacity*EdgeStride),8);
+                    capCounts=Make(TransCapacity+Groups(TransCapacity),4);
+                    capWork=Make(checked(TransCapacity*EdgeStride),8);
+                    polyBuf=Make(checked(surfaceCapacity*8),4);
+                }
             }
             AllocatedBytes=checked(4L*nodes+4L*leaves+4L*Math.Max(Groups(leaves),Groups(surfaceCapacity))+
-                40L*surfaceCapacity+80L+2L*(16L*surfaceCapacity+4L*indexCapacity+16)+(qefDiagnostics?64L*surfaceCapacity:0L)+((approachB||approachD)?36L*surfaceCapacity:0L));
+                40L*surfaceCapacity+80L+2L*(16L*surfaceCapacity+4L*indexCapacity+16)+(qefDiagnostics?64L*surfaceCapacity:0L)+((approachB||approachD||approachE)?36L*surfaceCapacity:0L)+
+                (approachE?checked(52L*surfaceCapacity+12L*TransCapacity+16L*TransCapacity*EdgeStride+4L*Groups(TransCapacity)):0L));
             PeakBytes=Math.Max(PeakBytes,AllocatedBytes);
         }
         int K(string name) => shader.FindKernel(name);
-        void B(int k,string name,ComputeBuffer b) => shader.SetBuffer(k,name,b);
+        void B(int k,string name,ComputeBuffer b){ if(k<0)return; shader.SetBuffer(k,name,b); }
         void Linear(int k,int count)
         {
             int total=Groups(count);
@@ -117,7 +136,7 @@ namespace VoxelPlanetStage17.PhaseE3
             try {
                 Ensure(tree.PublishedNodeCapacity,tree.PublishedLeafCapacity);
                 AllocationMs=watch.Elapsed.TotalMilliseconds;watch.Restart();
-                state.SetData(new uint[4]);
+                state.SetData(new uint[16]);
                 if(approachB)maxLevel.SetData(new uint[1]{0});
                 var initialFaults=new uint[16];for(int i=8;i<16;i++)initialFaults[i]=uint.MaxValue;
                 faults.SetData(initialFaults);
@@ -125,12 +144,12 @@ namespace VoxelPlanetStage17.PhaseE3
                 shader.SetInt("_SurfaceCapacity",surfaceCapacity);shader.SetInt("_IndexCapacity",indexCapacity);
                 shader.SetInt("_LeafGroups",Groups(leafCapacity));shader.SetInt("_SurfaceGroups",Groups(surfaceCapacity));
                 shader.SetInt("_QefDiagnostics",qefDiagnostics?1:0);shader.SetInt("_QefSubdiv",qefSubdivision);
-                if(approachB || approachD){
-                    if(diagnosticSmoothing)throw new InvalidOperationException("Approach B/D does not support smoothing");
+                if(approachB || approachD || approachE){
+                    if(diagnosticSmoothing)throw new InvalidOperationException("Approach B/D/E does not support smoothing");
                     int clearh=K("ClearHash"),insh=K("InsertHash"),maxk=K("MaxSurfaceLevel"),exm=K("MarkExpansion"),exs=K("ScanExpansion"),exsc=K("ScatterExpansion"),excommit=K("CommitExpansion"),mu=K("MarkUnique"),mk=K("MarkLeaves"),sc=K("ScanCells"),sct=K("ScatterCells"),cc=K("ClassifyCells"),
                         scl=K("ScanClassified"),ss=K("ScatterSurface"),vertices=K("BuildVertices"),
-                        diagnose=K("DiagnoseQef"),count=K("CountTriangles"),st=K("ScanTriangles"),
-                        emit=K("EmitTriangles"),finish=K("Finish");
+                        diagnose=K("DiagnoseQef"),count=approachE?-1:K("CountTriangles"),st=approachE?-1:K("ScanTriangles"),
+                        emit=approachE?-1:K("EmitTriangles"),finish=approachE?-1:K("Finish");
                     B(maxk,"_Nodes",tree.PublishedNodes);B(maxk,"_TreeState",tree.PublishedState);B(maxk,"_Leaves",tree.PublishedLeaves);B(maxk,"_LeafState",tree.PublishedLeafState);B(maxk,"_MaxLevel",maxLevel);
                     B(mk,"_Nodes",tree.PublishedNodes);B(mk,"_TreeState",tree.PublishedState);B(mk,"_MaxLevel",maxLevel);
                     B(mk,"_Leaves",tree.PublishedLeaves);B(mk,"_LeafState",tree.PublishedLeafState);
@@ -168,13 +187,13 @@ namespace VoxelPlanetStage17.PhaseE3
                     if(mlread.hasError){Error="Max level readback failed";yield break;}
                     int maxLod=checked((int)mlread.GetData<uint>()[0]);
                     if(maxLod<5 || maxLod>13){Error="Invalid max surface LOD "+maxLod;yield break;}
-                    if(maxLod>10)maxLod=10;
+                    if(maxLod>10 && !approachE)maxLod=10;
                     shader.SetInt("_MaxLod",maxLod);
-                    if(approachD){shader.SetInt("_ExpansionMode",1);shader.SetInt("_MinExtractLod",5);shader.SetInt("_MaxExtractLod",maxLod);}
+                    if(approachD || approachE){shader.SetInt("_ExpansionMode",1);shader.SetInt("_MinExtractLod",5);shader.SetInt("_MaxExtractLod",maxLod);}
                     else {shader.SetInt("_ExpansionMode",0);shader.SetInt("_MinExtractLod",maxLod);shader.SetInt("_MaxExtractLod",maxLod);}
                     Linear(mk,leafCapacity);shader.Dispatch(sc,1,1,1);Linear(sct,leafCapacity);
                     B(clearh,"_HashSlots",hashSlots);B(insh,"_HashSlots",hashSlots);B(insh,"_State",state);
-                    int expansionIterations=approachD?1:9;
+                    int expansionIterations=(approachD||approachE)?1:9;
                     for(int it=0;it<expansionIterations;it++){
                         B(exm,"_CellKeys",cellKeys);B(exm,"_CellKeysOut",cellKeys2);
                         B(exsc,"_CellKeys",cellKeys);B(exsc,"_CellKeysOut",cellKeys2);
@@ -193,8 +212,47 @@ namespace VoxelPlanetStage17.PhaseE3
                     Linear(cc,surfaceCapacity);shader.Dispatch(scl,1,1,1);Linear(ss,surfaceCapacity);
                     Linear(vertices,surfaceCapacity);
                     if(qefDiagnostics)Linear(diagnose,surfaceCapacity);
-                    Linear(count,surfaceCapacity);shader.Dispatch(st,1,1,1);
-                    Linear(emit,surfaceCapacity);shader.Dispatch(finish,1,1,1);
+                    if(approachE){
+                        int prep=K("PrepareMeta"),bm=K("BuildMetaCount"),so=K("ScanOctants"),ao=K("AssignOctants"),
+                            mt=K("MarkTrans"),str=K("ScanTrans"),at=K("AssignTrans"),ct=K("ClearTrans"),collect=K("CollectTransitions"),
+                            cseam=K("CountSeam"),sseam=K("ScanSeam"),eseam=K("EmitSeam"),
+                            ccaps=K("CountCaps"),scaps=K("ScanCapGroups"),ecaps=K("EmitCaps"),finE=K("FinishE");
+                        shader.SetInt("_TransCapacity",TransCapacity);shader.SetInt("_EdgeStride",EdgeStride);
+                        B(prep,"_State",state);shader.Dispatch(prep,1,1,1);
+                        B(bm,"_State",state);B(bm,"_Meta",meta);B(bm,"_Counts",counts);B(bm,"_Groups",groups);
+                        B(bm,"_CellKeysRO",cellKeys);B(bm,"_SurfaceRO",surface);B(bm,"_VerticesRO",work.Vertices);B(bm,"_HashSlotsRO",hashSlots);
+                        Linear(bm,surfaceCapacity);
+                        B(so,"_State",state);B(so,"_Counts",counts);B(so,"_GroupsRO",groups);shader.Dispatch(so,1,1,1);
+                        B(ao,"_Meta",meta);B(ao,"_State",state);B(ao,"_Vertices",work.Vertices);B(ao,"_VertexKeys",keys);B(ao,"_VertexOwner",vertexOwner);
+                        B(ao,"_CountsRO",counts);B(ao,"_CellKeysRO",cellKeys);B(ao,"_SurfaceRO",surface);Linear(ao,surfaceCapacity);
+                        B(mt,"_MetaRO",meta);B(mt,"_State",state);B(mt,"_Counts",counts);B(mt,"_Groups",groups);Linear(mt,surfaceCapacity);
+                        B(str,"_State",state);B(str,"_Counts",counts);B(str,"_GroupsRO",groups);shader.Dispatch(str,1,1,1);
+                        B(at,"_Meta",meta);B(at,"_State",state);B(at,"_TransCells",transCells);B(at,"_CountsRO",counts);Linear(at,surfaceCapacity);
+                        B(ct,"_State",state);B(ct,"_TransCounts",transCounts);Linear(ct,TransCapacity);
+                        B(collect,"_State",state);B(collect,"_TransCounts",transCounts);B(collect,"_TransEdges",transEdges);
+                        B(collect,"_CellKeysRO",cellKeys);B(collect,"_CellVertRO",cellVert);B(collect,"_SurfaceRO",surface);
+                        B(collect,"_MetaRO",meta);B(collect,"_VertexOwnerRO",vertexOwner);B(collect,"_HashSlotsRO",hashSlots);B(collect,"_PolyBuf",polyBuf);
+                        Linear(collect,surfaceCapacity);
+                        B(cseam,"_State",state);B(cseam,"_Counts",counts);B(cseam,"_Groups",groups);
+                        B(cseam,"_CellKeysRO",cellKeys);B(cseam,"_CellVertRO",cellVert);B(cseam,"_SurfaceRO",surface);
+                        B(cseam,"_MetaRO",meta);B(cseam,"_VertexOwnerRO",vertexOwner);B(cseam,"_HashSlotsRO",hashSlots);B(cseam,"_PolyBuf",polyBuf);
+                        Linear(cseam,surfaceCapacity);
+                        B(sseam,"_State",state);B(sseam,"_Counts",counts);B(sseam,"_GroupsRO",groups);shader.Dispatch(sseam,1,1,1);
+                        B(eseam,"_State",state);B(eseam,"_Indices",work.Indices);B(eseam,"_CountsRO",counts);
+                        B(eseam,"_CellKeysRO",cellKeys);B(eseam,"_CellVertRO",cellVert);B(eseam,"_SurfaceRO",surface);
+                        B(eseam,"_MetaRO",meta);B(eseam,"_VertexOwnerRO",vertexOwner);B(eseam,"_HashSlotsRO",hashSlots);B(eseam,"_VerticesRO",work.Vertices);B(eseam,"_PolyBuf",polyBuf);
+                        Linear(eseam,surfaceCapacity);
+                        B(ccaps,"_State",state);B(ccaps,"_CapCounts",capCounts);B(ccaps,"_CapWork",capWork);B(ccaps,"_Groups",groups);
+                        B(ccaps,"_TransCountsRO",transCounts);B(ccaps,"_TransEdgesRO",transEdges);Linear(ccaps,TransCapacity);
+                        B(scaps,"_State",state);B(scaps,"_CapCounts",capCounts);B(scaps,"_GroupsRO",groups);shader.Dispatch(scaps,1,1,1);
+                        B(ecaps,"_State",state);B(ecaps,"_Indices",work.Indices);B(ecaps,"_CapCountsRO",capCounts);
+                        B(ecaps,"_TransCountsRO",transCounts);B(ecaps,"_CapWorkRO",capWork);B(ecaps,"_VerticesRO",work.Vertices);
+                        Linear(ecaps,TransCapacity);
+                        B(finE,"_State",state);B(finE,"_Args",work.Args);shader.Dispatch(finE,1,1,1);
+                    } else {
+                        Linear(count,surfaceCapacity);shader.Dispatch(st,1,1,1);
+                        Linear(emit,surfaceCapacity);shader.Dispatch(finish,1,1,1);
+                    }
                 } else {
                     int classify=K("ClassifySurface"),ss=K("ScanSurface"),scatter=K("ScatterSurface"),
                         vertices=K("BuildVertices"),diagnose=K("DiagnoseQef"),smooth=K("SmoothVertices"),count=K("CountTriangles"),st=K("ScanTriangles"),
@@ -241,8 +299,14 @@ namespace VoxelPlanetStage17.PhaseE3
                 if(read.hasError){Error="GPU mesh diagnostic readback failed";yield break;}
                 var data=read.GetData<uint>().ToArray();
                 SurfaceCount=data[0];TriangleCount=data[1];
+                DebugState=$"state=[{string.Join(",",data)}]";
+                FallbackTotal=data.Length>11?data[11]:0u;
+                FallbackInternal=data.Length>12?data[12]:0u;
+                FallbackFine=data.Length>13?data[13]:0u;
+                FallbackFaceRep=data.Length>14?data[14]:0u;
+                FallbackNoActive=data.Length>15?data[15]:0u;
                 if(data[2]!=0){
-                    Error=$"GPU mesh rejected flags=0x{data[2]:x}, surface={data[0]}, triangles={data[1]}";
+                    Error=$"GPU mesh rejected flags=0x{data[2]:x}, surface={data[0]}, triangles={data[1]} {DebugState}";
                     var fr=AsyncGPUReadback.Request(faults);while(!fr.done)yield return null;
                     if(!fr.hasError){
                         var f=fr.GetData<uint>().ToArray();var records=new System.Collections.Generic.List<string>();

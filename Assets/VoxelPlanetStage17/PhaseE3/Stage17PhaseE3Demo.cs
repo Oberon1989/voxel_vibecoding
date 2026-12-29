@@ -23,7 +23,7 @@ namespace VoxelPlanetStage17.PhaseE3
         CommandBuffer eyeDraw,observerDraw;
         RenderTexture target;
         string output,runMode="route";
-        bool diagnosticSmoothing,qefDiagnostics,continueOnFailure,approachB,approachD;
+        bool diagnosticSmoothing,qefDiagnostics,continueOnFailure,approachB,approachD,approachE;
         int qefSubdivision=2,diagnosticRejections;
         int step,processId;
         bool done,failed,ready;
@@ -44,6 +44,7 @@ namespace VoxelPlanetStage17.PhaseE3
             public uint vertices,triangles,refined,coarsened;
             public int[] vertexLevels,triangleMinLevels,triangleMaxLevels,transitionSignatureKeys,transitionSignatureCounts;
             public int regularTriangles,transitionTriangles,distinctOutputLevels;
+            public uint nearestActiveFallbackTotal,nearestActiveFallbackInternal,nearestActiveFallbackFine,nearestActiveFallbackFaceRep,nearestActiveFallbackNoActive;
             public bool outputGloballyUniform;
             public int growths,publishedNodeCount,nodeCapacity,leafCapacity,nodeHighWater,leafHighWater,surfaceCapacity,indexCapacity;
             public long hierarchyBytes,peakHierarchyBytes,usedHierarchyBytes,meshBytes,peakMeshBytes,budgetBytes;
@@ -82,6 +83,7 @@ namespace VoxelPlanetStage17.PhaseE3
             public uint vertices,triangles;
             public int growths,nodeCapacity,leafCapacity,nodeHighWater,leafHighWater;
             public long hierarchyBytes,peakHierarchyBytes,meshBytes,meshPeakBytes,budgetBytes;
+            public uint nearestActiveFallbackTotal,nearestActiveFallbackInternal,nearestActiveFallbackFine,nearestActiveFallbackFaceRep,nearestActiveFallbackNoActive;
             public Stage17E3Validator.Result validation;
         }
         [Serializable] sealed class SystemInfoRecord
@@ -130,7 +132,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 continueOnFailure=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CONTINUE")=="1";
                 int.TryParse(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_QEFDIV")??"2",out qefSubdivision);
                 var approachName=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_APPROACH")??"baseline";
-                approachB=approachName=="B";approachD=approachName=="D";
+                approachB=approachName=="B";approachD=approachName=="D";approachE=approachName=="E";
                 qefSubdivision=Math.Max(2,qefSubdivision);
                 processId=System.Diagnostics.Process.GetCurrentProcess().Id;
                 output=Path.Combine(EvidenceRoot,run);
@@ -139,10 +141,10 @@ namespace VoxelPlanetStage17.PhaseE3
                 tree=new StageC4DynamicCapacity(Load("StageC4DynamicHierarchy"),Load("StageC4DynamicNeighbors"),
                     Load("StageC4DynamicLeaves"),Load("StageC4DynamicStats"),Load("StageC4DynamicValidation"),
                     1048576,1048576,0,5L<<30);
-                var meshShader=Resources.Load<ComputeShader>(approachD?"ApproachD/Stage17SphereMeshE3D":approachB?"ApproachB/Stage17SphereMeshE3B":"Stage17SphereMeshE3");
+                var meshShader=Resources.Load<ComputeShader>(approachE?"ApproachE/Stage17SphereMeshE3E":approachD?"ApproachD/Stage17SphereMeshE3D":approachB?"ApproachB/Stage17SphereMeshE3B":"Stage17SphereMeshE3");
                 if(meshShader==null)throw new InvalidOperationException("Missing mesh compute shader");
-                mesh=new Stage17E3Generator(meshShader,diagnosticSmoothing,qefDiagnostics,1048576,16777216,qefSubdivision,approachB,approachD);
-                File.WriteAllText(Path.Combine(output,"mode.json"),"{\"mode\":\""+(diagnosticSmoothing?"QEF_WITH_DIAGNOSTIC_SMOOTHING":"PURE_QEF")+"\",\"approach\":\""+(approachD?"D":approachB?"B":"baseline")+"\",\"diagnosticSmoothing\":"+(diagnosticSmoothing?"true":"false")+",\"qefDiagnostics\":"+(qefDiagnostics?"true":"false")+",\"qefSubdivision\":"+qefSubdivision+",\"continueOnFailure\":"+(continueOnFailure?"true":"false")+"}\n");
+                mesh=new Stage17E3Generator(meshShader,diagnosticSmoothing,qefDiagnostics,1048576,16777216,qefSubdivision,approachB,approachD,approachE);
+                File.WriteAllText(Path.Combine(output,"mode.json"),"{\"mode\":\""+(diagnosticSmoothing?"QEF_WITH_DIAGNOSTIC_SMOOTHING":"PURE_QEF")+"\",\"approach\":\""+(approachE?"E":approachD?"D":approachB?"B":"baseline")+"\",\"diagnosticSmoothing\":"+(diagnosticSmoothing?"true":"false")+",\"qefDiagnostics\":"+(qefDiagnostics?"true":"false")+",\"qefSubdivision\":"+qefSubdivision+",\"continueOnFailure\":"+(continueOnFailure?"true":"false")+"}\n");
                 material=new Material(Shader.Find("Stage17/SphereDrawE3"));
                 if(material.shader==null)throw new Exception("Missing Stage17/SphereDrawE3 shader");
                 eye=MakeCamera("LOD camera");observer=MakeCamera("Evidence camera");
@@ -443,6 +445,9 @@ namespace VoxelPlanetStage17.PhaseE3
                 transitionSignatureKeys=transitionSignatureKeys,transitionSignatureCounts=transitionSignatureCounts,
                 regularTriangles=regularTriangles,transitionTriangles=transitionTriangles,
                 distinctOutputLevels=distinctOutputLevels,outputGloballyUniform=distinctOutputLevels<=1,
+                nearestActiveFallbackTotal=mesh.FallbackTotal,nearestActiveFallbackInternal=mesh.FallbackInternal,
+                nearestActiveFallbackFine=mesh.FallbackFine,nearestActiveFallbackFaceRep=mesh.FallbackFaceRep,
+                nearestActiveFallbackNoActive=mesh.FallbackNoActive,
                 validation=validation,growths=m.Growths,hierarchyBytes=m.AllocatedBytes,peakHierarchyBytes=m.PeakBytes,
                 usedHierarchyBytes=m.UsedBytes,meshBytes=mesh.AllocatedBytes,peakMeshBytes=mesh.PeakBytes,
                 nodeCapacity=m.NodeCapacity,leafCapacity=m.LeafCapacity,nodeHighWater=m.NodeHighWater,
@@ -759,6 +764,9 @@ namespace VoxelPlanetStage17.PhaseE3
                     var rec=new Record{step=step,processId=processId,test=point.test,utc=DateTime.UtcNow.ToString("O"),
                         camera=lodPosition,lodPosition=lodPosition,vertices=mesh.SurfaceCount,triangles=mesh.TriangleCount,
                         validation=val,leaves=leaves,geometryHash=val.geometrySHA256,hierarchyBytes=m.AllocatedBytes,
+                        nearestActiveFallbackTotal=mesh.FallbackTotal,nearestActiveFallbackInternal=mesh.FallbackInternal,
+                        nearestActiveFallbackFine=mesh.FallbackFine,nearestActiveFallbackFaceRep=mesh.FallbackFaceRep,
+                        nearestActiveFallbackNoActive=mesh.FallbackNoActive,
                         peakHierarchyBytes=m.PeakBytes,meshBytes=mesh.AllocatedBytes,peakMeshBytes=mesh.PeakBytes,
                         nodeCapacity=m.NodeCapacity,leafCapacity=m.LeafCapacity,surfaceCapacity=1048576,indexCapacity=16777216,budgetBytes=m.BudgetBytes,
                         nodeHighWater=m.NodeHighWater,leafHighWater=m.LeafHighWater,growths=m.Growths,rootCell=RootCell(lodPosition),
