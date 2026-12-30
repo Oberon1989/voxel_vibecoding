@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using UnityEngine;
@@ -33,6 +34,8 @@ namespace VoxelPlanetStage17.PhaseE3
         public string Error=>error;
         public bool Ready=>ready;
         Vector3 lodPosition;
+        DensityFieldSpec activeFieldSpec;
+        bool densityRouteMetrics;
 
         [Serializable] sealed class Record
         {
@@ -86,6 +89,74 @@ namespace VoxelPlanetStage17.PhaseE3
             public uint nearestActiveFallbackTotal,nearestActiveFallbackInternal,nearestActiveFallbackFine,nearestActiveFallbackFaceRep,nearestActiveFallbackNoActive;
             public Stage17E3Validator.Result validation;
         }
+        [Serializable] sealed class DensityCaseResult
+        {
+            public string id,mode,description,classification,classificationReason,error;
+            public int level;
+            public float h,sampleSpacing,minLambdaOverH,maxAmplitudeOverH;
+            public double maxPossibleRadiusWorld;
+            public bool possibleWorldDomainOverflow;
+            public DensityFieldSpec field;
+            public Stage17E3Validator.Result validation;
+            public DensityAccuracy accuracy;
+            public string geometryHash;
+            public uint vertices,triangles;
+            public uint[] leaves;
+            public int growths,nodeCapacity,leafCapacity,nodeHighWater,leafHighWater;
+            public long hierarchyBytes,peakHierarchyBytes,meshBytes,meshPeakBytes,budgetBytes;
+            public uint nearestActiveFallbackTotal,nearestActiveFallbackInternal,nearestActiveFallbackFine,nearestActiveFallbackFaceRep,nearestActiveFallbackNoActive;
+            public bool validatorPassed,accuracyWithinTolerance,gpuError,capacityRejected;
+            public string theoreticalClass;
+        }
+        [Serializable] sealed class DensityRouteRecord
+        {
+            public string test,utc,geometryHash;
+            public int step,processId,regularTriangles,transitionTriangles,distinctOutputLevels;
+            public uint vertices,triangles;
+            public DensityFieldSpec field;
+            public Stage17E3Validator.Result validation;
+            public DensityAccuracy accuracy;
+        }
+        [Serializable] sealed class DensityRouteFieldFile
+        {
+            public string source="environment parameters copied verbatim into shader globals";
+            public DensityFieldSpec field;
+        }
+        [Serializable] sealed class ResolutionLevelRow
+        {
+            public int level;
+            public int latticeWidth;
+            public double worldCellSize;
+            public double qefSampleSpacing;
+            public double nyquistMinWavelength;
+            public double practicalTargetWavelength;
+            public double maxTestedFrequencyForLevel;
+            public double maxTestedAmplitudeWorld;
+            public double maxTestedAmplitudeOverH;
+            public string expectedResolvabilityAtTestedRatios;
+        }
+        [Serializable] sealed class ResolutionModelFile
+        {
+            public string description="Derived from Stage17SphereMeshE3E Width(l)=1<<(13-l), world=(lattice-1024)*0.5, QEF subdiv=2 (hLattice=max(1,width/2))";
+            public double latticeUnitWorld=0.5, worldMinimum=-512.0, sphereRadiusWorld=500.0, sphereRadiusLattice=1000.0;
+            public string densityFormula="D_w(pw)=length(pw)-500-sum_i A_i*sin(dot(k_i,pw)+phase_i); inside when D_w<0; wavelength=2*PI/length(k)";
+            public string[] samplingLocations={
+                "SurfaceBox: interval bound over leaf box for sphere and each sinusoidal component",
+                "ClassifyCells: SurfaceBoxKey + HasQefSamples (crossing on axis-aligned QEF sample lines)",
+                "QEF: for each cell axis, lines on grid face tiers (b==0 or b==divs, c==0 or c==divs), a=0..divs-1",
+                "QEF sample spacing: hLattice=max(1,Width(l)/_QefSubdiv) lattice units = 0.5*hLattice world units (L13 uses 1 lattice=0.5 world)",
+                "No spatial filtering or anti-aliasing is applied; SurfaceBox interval is conservative only for culling, not field smoothing"
+            };
+            public ResolutionLevelRow[] levels;
+            public double[] wavelengthRatios={8,6,4,3,2,1.5};
+            public double[] amplitudeRatios={0.05,0.2,0.5};
+            public string tolerance="RESOLVED/withinTolerance requires validator pass, no missed/multiple rays, max radial vertex error <= 0.25*h, RMS <= 0.125*h, mean normal error <= 15 deg, max normal <= 45 deg";
+        }
+        [Serializable] sealed class DensityConfigList
+        {
+            public string note="Deterministic sweep: direction vectors are fixed, phases 0.37/1.13/2.71 rad; wavelength and amplitude are multiples of level world cell size h";
+            public DensityFieldSpec[] fields;
+        }
         [Serializable] sealed class SystemInfoRecord
         {
             public string unityVersion,graphicsDeviceName,graphicsDeviceVendor,graphicsDeviceVersion,
@@ -126,7 +197,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 foreach(char c in run)if(!char.IsLetterOrDigit(c) && c!='-' && c!='_')throw new Exception("Invalid run ID");
                 runMode=Environment.GetEnvironmentVariable(DefaultLook);
                 if(string.IsNullOrEmpty(runMode))runMode="route";
-                if(runMode!="route" && runMode!="uniform" && runMode!="historical")throw new Exception("Unknown run mode "+runMode);
+                if(runMode!="route" && runMode!="uniform" && runMode!="historical" && runMode!="density")throw new Exception("Unknown run mode "+runMode);
                 diagnosticSmoothing=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_SMOOTH")=="1";
                 qefDiagnostics=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_QEFDIAG")!="0";
                 continueOnFailure=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CONTINUE")=="1";
@@ -134,6 +205,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 var approachName=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_APPROACH")??"baseline";
                 approachB=approachName=="B";approachD=approachName=="D";approachE=approachName=="E";
                 qefSubdivision=Math.Max(2,qefSubdivision);
+                ParseEnvDensityField();
                 processId=System.Diagnostics.Process.GetCurrentProcess().Id;
                 output=Path.Combine(EvidenceRoot,run);
                 Directory.CreateDirectory(output);
@@ -144,6 +216,11 @@ namespace VoxelPlanetStage17.PhaseE3
                 var meshShader=Resources.Load<ComputeShader>(approachE?"ApproachE/Stage17SphereMeshE3E":approachD?"ApproachD/Stage17SphereMeshE3D":approachB?"ApproachB/Stage17SphereMeshE3B":"Stage17SphereMeshE3");
                 if(meshShader==null)throw new InvalidOperationException("Missing mesh compute shader");
                 mesh=new Stage17E3Generator(meshShader,diagnosticSmoothing,qefDiagnostics,1048576,16777216,qefSubdivision,approachB,approachD,approachE);
+                if(activeFieldSpec!=null && activeFieldSpec.components!=null && activeFieldSpec.components.Length>0)
+                    mesh.SetDensityField(ToGeneratorComponents(activeFieldSpec));
+                densityRouteMetrics=(runMode=="route" && activeFieldSpec!=null && activeFieldSpec.components!=null && activeFieldSpec.components.Length>0);
+                if(activeFieldSpec!=null && runMode=="route")
+                    File.WriteAllText(Path.Combine(output,"density-field.json"),JsonUtility.ToJson(new DensityRouteFieldFile{field=activeFieldSpec},true));
                 File.WriteAllText(Path.Combine(output,"mode.json"),"{\"mode\":\""+(diagnosticSmoothing?"QEF_WITH_DIAGNOSTIC_SMOOTHING":"PURE_QEF")+"\",\"approach\":\""+(approachE?"E":approachD?"D":approachB?"B":"baseline")+"\",\"diagnosticSmoothing\":"+(diagnosticSmoothing?"true":"false")+",\"qefDiagnostics\":"+(qefDiagnostics?"true":"false")+",\"qefSubdivision\":"+qefSubdivision+",\"continueOnFailure\":"+(continueOnFailure?"true":"false")+"}\n");
                 material=new Material(Shader.Find("Stage17/SphereDrawE3"));
                 if(material.shader==null)throw new Exception("Missing Stage17/SphereDrawE3 shader");
@@ -189,6 +266,16 @@ namespace VoxelPlanetStage17.PhaseE3
                 b.DrawProceduralIndirect(Matrix4x4.identity,material,1,MeshTopology.Triangles,args);
             }
         }
+        void DrawBuffersWire(ComputeBuffer vertices,ComputeBuffer indices,ComputeBuffer args,float wire)
+        {
+            material.SetBuffer("_Vertices",vertices);material.SetBuffer("_Indices",indices);
+            material.SetFloat("_Wire",wire);
+            foreach(var b in new[]{eyeDraw,observerDraw}){
+                b.Clear();
+                b.DrawProceduralIndirect(Matrix4x4.identity,material,0,MeshTopology.Triangles,args);
+                b.DrawProceduralIndirect(Matrix4x4.identity,material,1,MeshTopology.Triangles,args);
+            }
+        }
         void Mark(string text)
         {
             if(output!=null)try{File.AppendAllText(Path.Combine(output,"progress.log"),DateTime.UtcNow.ToString("O")+" step="+step+" "+text+"\n");}catch{}
@@ -202,7 +289,7 @@ namespace VoxelPlanetStage17.PhaseE3
         public void Begin()
         {
             if(!ready)throw new InvalidOperationException("Not ready");
-            StartCoroutine(runMode=="uniform"?RunUniform():runMode=="historical"?RunHistorical():RunRoute());
+            StartCoroutine(runMode=="uniform"?RunUniform():runMode=="historical"?RunHistorical():runMode=="density"?RunDensity():RunRoute());
         }
         static PlayerLodPolicy Uniform(int level)
         {
@@ -216,6 +303,323 @@ namespace VoxelPlanetStage17.PhaseE3
             var parts=new List<string>();
             for(int i=0;i<leaves.Length;i++)if(leaves[i]!=0)parts.Add("L"+(i+5));
             return string.Join(",",parts);
+        }
+        static float EnvFloat(string name,float def)
+        {
+            string raw=Environment.GetEnvironmentVariable(name);
+            if(string.IsNullOrEmpty(raw))return def;
+            if(!float.TryParse(raw,NumberStyles.Float,CultureInfo.InvariantCulture,out float v))
+                throw new Exception("Invalid float "+name+"="+raw);
+            return v;
+        }
+        static Vector3 EnvVector(string name,Vector3 def)
+        {
+            string raw=Environment.GetEnvironmentVariable(name);
+            if(string.IsNullOrEmpty(raw))return def;
+            var p=raw.Split(',');
+            if(p.Length!=3)throw new Exception("Invalid vector "+name+"="+raw);
+            return new Vector3(
+                float.Parse(p[0],CultureInfo.InvariantCulture),
+                float.Parse(p[1],CultureInfo.InvariantCulture),
+                float.Parse(p[2],CultureInfo.InvariantCulture));
+        }
+        static float DensityH(int level) { return Mathf.Pow(2f,12-level); }
+        static float DensityQefSampleSpacing(int level)
+        {
+            float w=Mathf.Pow(2f,13-level);
+            return Mathf.Max(1f,w/2f)*0.5f;
+        }
+        void ParseEnvDensityField()
+        {
+            string mode=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_FIELD_MODE");
+            if(string.IsNullOrEmpty(mode) || mode=="sphere")return;
+            if(mode!="noise")throw new Exception("Unknown field mode "+mode);
+            int count=Mathf.RoundToInt(EnvFloat("STAGE17_PHASE_E3_NOISE_COUNT",1f));
+            if(count<1 || count>3)throw new Exception("Noise count must be 1..3");
+            var list=new List<DensityComponentSpec>();
+            float hRef=0.5f;
+            for(int i=0;i<count;i++){
+                float amp=EnvFloat("STAGE17_PHASE_E3_NOISE_AMP"+i,0f);
+                Vector3 k=EnvVector("STAGE17_PHASE_E3_NOISE_K"+i,new Vector3(1f,0f,0f));
+                float phase=EnvFloat("STAGE17_PHASE_E3_NOISE_PHASE"+i,0f);
+                if(amp==0f)continue;
+                float kmag=k.magnitude;
+                if(kmag<1e-9f)throw new Exception("Noise K"+i+" has zero magnitude");
+                float lambda=2f*Mathf.PI/kmag;
+                list.Add(new DensityComponentSpec{amplitude=amp,wavelength=lambda,
+                    lambdaOverH=lambda/hRef,amplitudeOverH=amp/hRef,phase=phase,
+                    direction=k/kmag,k=k});
+            }
+            activeFieldSpec=new DensityFieldSpec{id="env-noise",mode="ENV",
+                description="Deterministic sinusoidal components supplied by STAGE17_PHASE_E3_NOISE_* environment variables; lambdaOverH and amplitudeOverH use L13 h=0.5 world reference",
+                level=13,h=hRef,sampleSpacing=hRef,components=list.ToArray()};
+        }
+        static Stage17E3Generator.DensityComponent[] ToGeneratorComponents(DensityFieldSpec spec)
+        {
+            var src=spec.components??new DensityComponentSpec[0];
+            var dst=new Stage17E3Generator.DensityComponent[src.Length];
+            for(int i=0;i<src.Length;i++){
+                dst[i].amplitude=src[i].amplitude;
+                dst[i].k=src[i].k;
+                dst[i].phase=src[i].phase;
+            }
+            return dst;
+        }
+        static Vector3 SweepDir(int which)
+        {
+            if(which==0)return new Vector3(1f,0.6180339f,-0.4142136f).normalized;
+            if(which==1)return new Vector3(-0.527f,1f,0.713f).normalized;
+            return new Vector3(0.31f,-0.47f,1f).normalized;
+        }
+        static DensityComponentSpec MakeComp(float levelH,float lambdaRatio,float ampRatio,int dirIndex,float phase)
+        {
+            float wavelength=lambdaRatio*levelH;
+            float amplitude=ampRatio*levelH;
+            Vector3 dir=SweepDir(dirIndex);
+            Vector3 k=dir*(2f*Mathf.PI/wavelength);
+            return new DensityComponentSpec{amplitude=amplitude,wavelength=wavelength,
+                lambdaOverH=lambdaRatio,amplitudeOverH=ampRatio,phase=phase,direction=dir,k=k};
+        }
+        static DensityFieldSpec MakeField(int level,string id,string mode,string description,DensityComponentSpec[] comps)
+        {
+            return new DensityFieldSpec{id=id,mode=mode,description=description,level=level,
+                h=DensityH(level),sampleSpacing=DensityQefSampleSpacing(level),
+                components=comps??new DensityComponentSpec[0]};
+        }
+        static string NumTag(float x){return x.ToString("0.###",CultureInfo.InvariantCulture).Replace('.','p');}
+        List<DensityFieldSpec> BuildDensityCases(int level)
+        {
+            float h=DensityH(level);
+            var list=new List<DensityFieldSpec>();
+            list.Add(MakeField(level,"mode-A-L"+level,"A","A smooth baseline sphere",new DensityComponentSpec[0]));
+            float[] ratios={8f,6f,4f,3f,2f,1.5f};
+            float[] amps={0.05f,0.2f,0.5f};
+            string[] ampNames={"small","moderate","large"};
+            for(int ri=0;ri<ratios.Length;ri++)
+                for(int ai=0;ai<amps.Length;ai++){
+                    var c=MakeComp(h,ratios[ri],amps[ai],0,0.37f);
+                    list.Add(MakeField(level,"sweep-L"+level+"-r"+NumTag(ratios[ri])+"-a"+NumTag(amps[ai]),
+                        "SWEEP_"+ampNames[ai].ToUpperInvariant(),
+                        "Single sinusoidal component lambda/h="+ratios[ri].ToString(CultureInfo.InvariantCulture)+
+                        " A/h="+amps[ai].ToString(CultureInfo.InvariantCulture)+" ("+ampNames[ai]+")",
+                        new[]{c}));
+                }
+            if(level==8){
+                list.Add(MakeField(level,"mode-B-L8","B","One low-frequency component (lambda/h=8, A/h=0.1)",
+                    new[]{MakeComp(h,8f,0.1f,0,0.37f)}));
+                list.Add(MakeField(level,"mode-C-L8","C","One medium-frequency component (lambda/h=4, A/h=0.1)",
+                    new[]{MakeComp(h,4f,0.1f,0,0.37f)}));
+                list.Add(MakeField(level,"mode-D-L8","D","One high-frequency component (lambda/h=1.5, A/h=0.05)",
+                    new[]{MakeComp(h,1.5f,0.05f,0,0.37f)}));
+                list.Add(MakeField(level,"mode-E-L8","E","Three components with similar amplitudes (lambda/h=8,4,1.5; A/h=0.1 each)",
+                    new[]{MakeComp(h,8f,0.1f,0,0.37f),MakeComp(h,4f,0.1f,1,1.13f),MakeComp(h,1.5f,0.1f,2,2.71f)}));
+                list.Add(MakeField(level,"mode-F-L8","F","Three components with strongly different amplitudes (lambda/h=8,4,1.5; A/h=0.2,0.07,0.02)",
+                    new[]{MakeComp(h,8f,0.2f,0,0.37f),MakeComp(h,4f,0.07f,1,1.13f),MakeComp(h,1.5f,0.02f,2,2.71f)}));
+                list.Add(MakeField(level,"mode-G-L8","G","Near theoretical Nyquist limit (lambda/h=2, A/h=0.1)",
+                    new[]{MakeComp(h,2f,0.1f,0,0.37f)}));
+                list.Add(MakeField(level,"mode-H-L8","H","Between Nyquist 2h and practical 4h target (lambda/h=3, A/h=0.1)",
+                    new[]{MakeComp(h,3f,0.1f,0,0.37f)}));
+                list.Add(MakeField(level,"mode-I-L8","I","Frequency above practical 4h wavelength target (lambda/h=1.5, A/h=0.1)",
+                    new[]{MakeComp(h,1.5f,0.1f,0,0.37f)}));
+            }
+            return list;
+        }
+        ResolutionModelFile MakeResolutionModel()
+        {
+            var rows=new List<ResolutionLevelRow>();
+            for(int level=5;level<=13;level++){
+                uint w=1u<<(13-level);
+                double h=w*0.5;
+                double sample=Math.Max(1.0,(double)w/Math.Max(2,qefSubdivision))*0.5;
+                rows.Add(new ResolutionLevelRow{level=level,latticeWidth=(int)w,worldCellSize=h,
+                    qefSampleSpacing=sample,nyquistMinWavelength=2.0*h,practicalTargetWavelength=4.0*h,
+                    maxTestedFrequencyForLevel=1.0/(1.5*h),maxTestedAmplitudeWorld=0.5*h,maxTestedAmplitudeOverH=0.5,
+                    expectedResolvabilityAtTestedRatios="lambda/h=8,6,4 -> expected RESOLVED (at least 4h); lambda/h=3,2 -> expected MARGINALLY_RESOLVED (2h..4h); lambda/h=1.5 -> expected UNDERSAMPLED (<2h); measured classification also depends on amplitude, tangent-plane grid alignment, domain bounds and validator topology"});
+            }
+            return new ResolutionModelFile{levels=rows.ToArray()};
+        }
+        static float FieldMinRatio(DensityFieldSpec spec)
+        {
+            if(spec.components==null || spec.components.Length==0)return 0f;
+            float m=float.MaxValue;
+            foreach(var c in spec.components)m=Mathf.Min(m,c.lambdaOverH);
+            return m;
+        }
+        static float FieldMaxAmpRatio(DensityFieldSpec spec)
+        {
+            if(spec.components==null || spec.components.Length==0)return 0f;
+            float m=0f;
+            foreach(var c in spec.components)m=Mathf.Max(m,c.amplitudeOverH);
+            return m;
+        }
+        static string TheoreticalClass(float minRatio)
+        {
+            if(minRatio<=0f)return "BASELINE_SPHERE";
+            if(minRatio<2f)return "BELOW_NYQUIST_2H";
+            if(minRatio<4f)return "TRANSITION_2H_TO_4H";
+            return "AT_OR_ABOVE_PRACTICAL_4H";
+        }
+        static string ClassifyDensity(DensityFieldSpec spec,Stage17E3Validator.Result val,DensityAccuracy acc,
+            bool gpuError,string error,out string reason)
+        {
+            if(gpuError){
+                double sumAmp=0.0;if(spec.components!=null)foreach(var c in spec.components)sumAmp+=Math.Abs(c.amplitude);
+                double maxR=500.0+sumAmp;
+                string extra=maxR>512.0?" [possible Phase B world-domain overflow: 500+sum|A|="+maxR.ToString("G5",CultureInfo.InvariantCulture)+" world > 512 world lattice half-extent]":"";
+                reason="GPU mesh error: "+(error??"unknown")+extra;return "REJECTED";
+            }
+            if(spec.components==null || spec.components.Length==0){
+                if(val!=null && val.passed && acc!=null && acc.withinTolerance){reason="Baseline sphere passes independent topology and accuracy tolerance";return "RESOLVED";}
+                reason="Baseline sphere failed topology or accuracy tolerance";
+                return "REJECTED";
+            }
+            if(val==null || !val.passed){reason="Independent topology validator failed";return "REJECTED";}
+            if(val.missingRaySamples>0 || val.rayMultipleHits>0){reason="Independent radial ray coverage/multiple-hit check failed";return "REJECTED";}
+            if(acc==null || !acc.computed){reason="Accuracy diagnostics unavailable";return "REJECTED";}
+            float minRatio=FieldMinRatio(spec),maxA=FieldMaxAmpRatio(spec);
+            bool strict=acc.withinTolerance;
+            bool loose=acc.usedVertices>0 && acc.maxRadialError<=0.5*spec.h && acc.rmsRadialError<=0.25*spec.h &&
+                acc.meanNormalErrorDeg<=30.0 && acc.maxNormalErrorDeg<=60.0;
+            if(minRatio<2f){
+                reason="Wavelength below theoretical Nyquist 2h; topology="+ val.passed+
+                    " maxRadial="+acc.maxRadialError.ToString("G4",CultureInfo.InvariantCulture)+" RMS="+acc.rmsRadialError.ToString("G4",CultureInfo.InvariantCulture);
+                return "UNDERSAMPLED";
+            }
+            if(minRatio<4f){
+                if(strict){reason="In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive";return "MARGINALLY_RESOLVED";}
+                if(maxA>=0.1f){reason="In 2h..4h transition; significant amplitude exceeds strict tolerance; finer local cells needed";return "REQUIRES_LOCAL_REFINEMENT";}
+                reason="In 2h..4h transition; small amplitude outside strict tolerance";return "UNDERSAMPLED";
+            }
+            if(strict){reason="At or above practical 4h target and within strict accuracy tolerance";return "RESOLVED";}
+            if(loose){reason="At or above 4h but only within loose tolerance";return "MARGINALLY_RESOLVED";}
+            if(maxA>=0.1f){reason="At or above 4h but geometry exceeds tolerance due to high amplitude/slope; finer local cells needed";return "REQUIRES_LOCAL_REFINEMENT";}
+            reason="At or above 4h but geometry exceeds tolerance";return "UNDERSAMPLED";
+        }
+        void CaptureDensityShots(DensityCaseResult res,Stage17E3Validator.Result val,uint[] leaves,ref int shotNumber)
+        {
+            var rec=new Record{test=res.id,utc=DateTime.UtcNow.ToString("O"),step=step,processId=processId,
+                camera=new Vector3(0,0,-1800),lodPosition=new Vector3(0,0,-1800),
+                vertices=res.vertices,triangles=res.triangles,geometryHash=res.geometryHash,
+                leaves=leaves,validation=val,growths=res.growths,nodeCapacity=res.nodeCapacity,
+                leafCapacity=res.leafCapacity,nodeHighWater=res.nodeHighWater,leafHighWater=res.leafHighWater,
+                surfaceCapacity=1048576,indexCapacity=16777216,budgetBytes=res.budgetBytes,
+                hierarchyBytes=res.hierarchyBytes,meshBytes=res.meshBytes,rootCell="0,0,0",focusPoint="0,0,-500"};
+            mesh.Publish();
+            var shots=new List<Shot>{
+                new Shot{id=res.id+"-full-shaded",title="Full planet shaded",narrative="Full planet view of density case "+res.id,mode="shaded",lookAt=Vector3.zero,fov=55f},
+                new Shot{id=res.id+"-medium-shaded",title="Medium distance shaded",narrative="Medium distance shaded view of density case "+res.id,mode="shaded",lookAt=new Vector3(0,0,-500),fov=55f},
+                new Shot{id=res.id+"-closeup-shaded",title="Close-up shaded",narrative="Close-up shaded view of density case "+res.id,mode="shaded",lookAt=new Vector3(0,0,-500),fov=50f},
+                new Shot{id=res.id+"-closeup-wire",title="Close-up triangle wireframe",narrative="Actual emitted triangle-edge wireframe of density case "+res.id,mode="shaded+wire",lookAt=new Vector3(0,0,-500),fov=50f}
+            };
+            float closeDist=res.level==10?560f:760f;
+            float mediumDist=res.level==10?700f:1200f;
+            Vector3[] camPos={new Vector3(0,0,-2000),new Vector3(0,0,-mediumDist),new Vector3(0,0,-closeDist),new Vector3(0,0,-closeDist)};
+            for(int i=0;i<shots.Count;i++){
+                shotNumber++;
+                shots[i].number=shotNumber;
+                bool wire=i==3;
+                DrawBuffersWire(mesh.Vertices,mesh.Indices,mesh.Args,wire?1f:0f);
+                CaptureShot(shots[i],rec,camPos[i],false);
+            }
+            DrawBuffersWire(mesh.Vertices,mesh.Indices,mesh.Args,1f);
+        }
+        IEnumerator RunDensity()
+        {
+                File.WriteAllText(Path.Combine(output,"resolution-model.json"),JsonUtility.ToJson(MakeResolutionModel(),true));
+                var allCases=new List<DensityFieldSpec>();
+                int[] levels={6,8,10};
+                string levelEnv=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_DENSITY_LEVEL");
+                if(!string.IsNullOrEmpty(levelEnv) && int.TryParse(levelEnv,out int singleLevel) && singleLevel>=5 && singleLevel<=10)
+                    levels=new[]{singleLevel};
+                string onlyCase=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_DENSITY_ONLY");
+                foreach(int l in levels)allCases.AddRange(BuildDensityCases(l));
+                File.WriteAllText(Path.Combine(output,"density-configs.json"),JsonUtility.ToJson(new DensityConfigList{fields=allCases.ToArray()},true));
+                string resultsPath=Path.Combine(output,"density-results.jsonl");
+                int shotNumber=0;
+                int total=allCases.Count;int doneCases=0;
+                foreach(int level in levels){
+                    if(failed)yield break;
+                    step++;Mark("density tree begin L"+level);
+                    eye.transform.position=new Vector3(10000,0,0);lodPosition=eye.transform.position;
+                    bool submitted=false;
+                    for(int guard=0;guard<600 && !submitted;guard++){
+                        submitted=tree.Begin(lodPosition,Uniform(level));
+                        if(!submitted && !string.IsNullOrEmpty(tree.Metrics.Error))break;
+                        if(!submitted)yield return null;
+                    }
+                    if(!submitted){Fail("Density L"+level+" hierarchy submit failed: "+tree.Metrics.Error);yield break;}
+                    while(tree.State==StageC4DynamicCapacity.UpdateState.Running){tree.Tick();yield return null;}
+                    if(tree.State!=StageC4DynamicCapacity.UpdateState.Published){Fail("Density L"+level+" hierarchy failed: "+tree.Metrics.Error);yield break;}
+                    uint[] leaves=null;
+                    var stats=AsyncGPUReadback.Request(tree.PublishedStats);
+                    while(!stats.done)yield return null;
+                    if(!stats.hasError){var d=stats.GetData<uint>();leaves=new uint[9];for(int i=0;i<9;i++)leaves[i]=d[i];}
+                    var tm=tree.Metrics;
+                    var cases=BuildDensityCases(level);
+                    if(!string.IsNullOrEmpty(onlyCase))cases=cases.FindAll(c=>c.id==onlyCase);
+                    foreach(var spec in cases){
+                        if(failed)yield break;
+                        step++;doneCases++;
+                        mesh.SetDensityField(spec.components.Length>0?ToGeneratorComponents(spec):null);
+                        Mark("density case "+doneCases+"/"+total+" "+spec.id);
+                        yield return mesh.Build(tree);
+                        double sumAmplitude=0.0;foreach(var c in spec.components)sumAmplitude+=Math.Abs(c.amplitude);
+                        var res=new DensityCaseResult{id=spec.id,mode=spec.mode,description=spec.description,
+                            level=level,h=spec.h,sampleSpacing=spec.sampleSpacing,field=spec,
+                            minLambdaOverH=FieldMinRatio(spec),maxAmplitudeOverH=FieldMaxAmpRatio(spec),
+                            maxPossibleRadiusWorld=500.0+sumAmplitude,
+                            possibleWorldDomainOverflow=500.0+sumAmplitude>512.0,
+                            theoreticalClass=TheoreticalClass(FieldMinRatio(spec)),
+                            leaves=leaves,growths=tm.Growths,nodeCapacity=tm.NodeCapacity,leafCapacity=tm.LeafCapacity,
+                            nodeHighWater=tm.NodeHighWater,leafHighWater=tm.LeafHighWater,
+                            hierarchyBytes=tm.AllocatedBytes,peakHierarchyBytes=tm.PeakBytes,
+                            meshBytes=mesh.AllocatedBytes,meshPeakBytes=mesh.PeakBytes,budgetBytes=tm.BudgetBytes,
+                            nearestActiveFallbackTotal=mesh.FallbackTotal,nearestActiveFallbackInternal=mesh.FallbackInternal,
+                            nearestActiveFallbackFine=mesh.FallbackFine,nearestActiveFallbackFaceRep=mesh.FallbackFaceRep,
+                            nearestActiveFallbackNoActive=mesh.FallbackNoActive};
+                        if(mesh.Error!=null){
+                            res.gpuError=true;res.error=mesh.Error+" faults=["+string.Join(" | ",mesh.FaultRecords)+"]";res.validatorPassed=false;res.accuracyWithinTolerance=false;
+                            res.classification=ClassifyDensity(spec,null,null,true,mesh.Error,out string reason);
+                            res.classificationReason=reason;
+                            File.AppendAllText(resultsPath,JsonUtility.ToJson(res)+"\n");
+                            Mark("density case "+spec.id+" GPU_REJECTED "+mesh.Error);
+                            continue;
+                        }
+                        uint V=mesh.SurfaceCount,T=mesh.TriangleCount;
+                        var vr=AsyncGPUReadback.Request(mesh.WorkVertices,checked((int)V*16),0);while(!vr.done)yield return null;
+                        if(vr.hasError){Fail("Density vertex readback "+spec.id);yield break;}
+                        var v=vr.GetData<Vector4>().ToArray();yield return null;
+                        var kr=AsyncGPUReadback.Request(mesh.WorkKeys,checked((int)V*16),0);while(!kr.done)yield return null;
+                        if(kr.hasError){Fail("Density key readback "+spec.id);yield break;}
+                        var k=kr.GetData<Stage17E3Validator.Box>().ToArray();yield return null;
+                        var ir=AsyncGPUReadback.Request(mesh.WorkIndices,checked((int)T*12),0);while(!ir.done)yield return null;
+                        if(ir.hasError){Fail("Density index readback "+spec.id);yield break;}
+                        var ix=ir.GetData<uint>().ToArray();
+                        var val=Stage17E3Validator.Validate(v,ix,k,Path.Combine(output,"rejections-density-"+spec.id+".txt"));
+                        var acc=Stage17E3DensityMetrics.Compute(v,ix,k,spec,val,spec.h);
+                        res.vertices=V;res.triangles=T;res.validation=val;res.accuracy=acc;
+                        res.geometryHash=val.geometrySHA256;res.validatorPassed=val.passed;
+                        res.accuracyWithinTolerance=acc.withinTolerance;
+                        res.classification=ClassifyDensity(spec,val,acc,false,null,out string reason2);
+                        res.classificationReason=reason2;
+                        File.AppendAllText(resultsPath,JsonUtility.ToJson(res)+"\n");
+                        Mark("density case "+spec.id+" "+res.classification+" V="+V+" T="+T+
+                            " maxErr="+acc.maxRadialError.ToString("G4",CultureInfo.InvariantCulture)+
+                            " rmsErr="+acc.rmsRadialError.ToString("G4",CultureInfo.InvariantCulture)+
+                            " topo="+val.passed);
+                        bool capture=(level==8 && (spec.id=="sweep-L8-r8-a0p2" || spec.id=="sweep-L8-r6-a0p2" ||
+                            spec.id=="sweep-L8-r4-a0p05" || spec.id=="sweep-L8-r4-a0p2" ||
+                            spec.id=="sweep-L8-r3-a0p05" || spec.id=="sweep-L8-r2-a0p05" ||
+                            spec.id=="sweep-L8-r1p5-a0p2" || spec.id=="mode-F-L8" || spec.id=="mode-E-L8")) ||
+                            (level==10 && (spec.id=="sweep-L10-r8-a0p2" || spec.id=="sweep-L10-r4-a0p05" ||
+                            spec.id=="sweep-L10-r8-a0p05"));
+                        if(capture){
+                            CaptureDensityShots(res,val,leaves,ref shotNumber);
+                        }
+                    }
+                }
+                WriteImageManifest();
+                if(!failed){step=0;done=true;}
         }
         static string RootCell(Vector3 position)
         {
@@ -436,6 +840,16 @@ namespace VoxelPlanetStage17.PhaseE3
                 out int[] transitionSignatureKeys,out int[] transitionSignatureCounts,
                 out int regularTriangles,out int transitionTriangles,out int distinctOutputLevels);
             Mark($"validated edgeMs={validation.edgeMs:F1} [v={validation.vertexMs:F1} tri={validation.triangleMs:F1} dict={validation.edgesMs:F1} roots={validation.rootsMs:F1}] rayMs={validation.rayMs:F1} hashMs={validation.hashMs:F1}");
+            if(densityRouteMetrics && activeFieldSpec!=null){
+                var acc=Stage17E3DensityMetrics.Compute(v,ix,k,activeFieldSpec,validation,activeFieldSpec.h);
+                var rr=new DensityRouteRecord{test=point.test,utc=DateTime.UtcNow.ToString("O"),
+                    geometryHash=validation.geometrySHA256,step=step,processId=processId,
+                    regularTriangles=regularTriangles,transitionTriangles=transitionTriangles,
+                    distinctOutputLevels=distinctOutputLevels,vertices=mesh.SurfaceCount,triangles=mesh.TriangleCount,
+                    field=activeFieldSpec,validation=validation,accuracy=acc};
+                File.AppendAllText(Path.Combine(output,"density-route-metrics.jsonl"),JsonUtility.ToJson(rr)+"\n");
+                Mark($"density-route step={step} {point.test} maxErr={acc.maxRadialError:F4} rms={acc.rmsRadialError:F4} transMax={acc.transitionMaxRadialError:F4} topo={validation.passed}");
+            }
             var m=tree.Metrics;
             var rec=new Record{test=point.test,utc=DateTime.UtcNow.ToString("O"),step=step,processId=processId,
                 camera=eye.transform.position,lodPosition=lodPosition,

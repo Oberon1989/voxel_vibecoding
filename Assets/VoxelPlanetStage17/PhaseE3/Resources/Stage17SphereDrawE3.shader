@@ -25,7 +25,9 @@ Shader "Stage17/SphereDrawE3"
             return colors[clamp((int)round(level)-5,0,8)];
         }
         float4 Solid(Vary i):SV_Target {
-            float3 n=normalize(i.world), light=normalize(float3(.4,.8,-.6));
+            float3 n=normalize(cross(ddy(i.world),ddx(i.world)));
+            if(dot(n,i.world)<0)n=-n;
+            float3 light=normalize(float3(.4,.8,-.6));
             float d=.24+.76*saturate(dot(n,light));
             return float4(LevelColor(i.level)*d,1);
         }

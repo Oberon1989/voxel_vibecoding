@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run,
-    [ValidateSet('route','uniform','historical')][string]$Mode='route',
+    [ValidateSet('route','uniform','historical','density')][string]$Mode='route',
     [ValidateSet('pure','smooth')][string]$Surface='pure',
     [switch]$NoQefDiagnostics,
     [switch]$Full,

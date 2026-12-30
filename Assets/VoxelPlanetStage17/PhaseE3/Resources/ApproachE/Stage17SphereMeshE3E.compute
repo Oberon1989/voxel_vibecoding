@@ -54,30 +54,104 @@ RWByteAddressBuffer _Args;
 int _NodeCapacity, _LeafCapacity, _SurfaceCapacity, _IndexCapacity;
 int _LeafGroups, _SurfaceGroups, _Base, _Pass, _QefDiagnostics, _QefSubdiv, _MaxLod;
 int _MinExtractLod, _MaxExtractLod, _ExpansionMode;
+// Procedural density-field experiment. _FieldMode==0 preserves the exact
+// Approach E spherical field and its original arithmetic/hashes.
+int _FieldMode, _NoiseCount;
+float _NoiseAmp0, _NoiseAmp1, _NoiseAmp2;
+float _NoisePhase0, _NoisePhase1, _NoisePhase2;
+float3 _NoiseK0, _NoiseK1, _NoiseK2;
 static const uint HASH_SIZE=2097152u;
 static const uint HASH_MASK=2097151u;
 static const uint NONE=0xffffffffu;
+static const float FIELD_PI=3.14159265358979323846;
 uint Width(uint l) { return 1u<<(13u-l); }
 void ErrorAt(uint bit,uint node) {
     uint ignored;InterlockedOr(_State[2],bit,ignored);
 }
 void Error(uint bit) { ErrorAt(bit,NONE); }
+// World-space density convention: D_w(pw)=length(pw)-500-displacement(pw),
+// inside when D_w<0. Centered lattice c=p-1024 maps to world pw=c*0.5.
+float FieldDispW(float3 w) {
+    float s=0.0;
+    if(_NoiseCount>0) s+=_NoiseAmp0*sin(dot(_NoiseK0,w)+_NoisePhase0);
+    if(_NoiseCount>1) s+=_NoiseAmp1*sin(dot(_NoiseK1,w)+_NoisePhase1);
+    if(_NoiseCount>2) s+=_NoiseAmp2*sin(dot(_NoiseK2,w)+_NoisePhase2);
+    return s;
+}
+float FieldDensityW(float3 w) { return length(w)-500.0-FieldDispW(w); }
+float FieldDensityCentered(float3 c) { return FieldDensityW(c*0.5); }
 bool Inside(int3 p) {
-    int3 d=p-int3(1024,1024,1024);
-    return dot(d,d)<1000000;
+    if(_FieldMode==0) {
+        int3 d=p-int3(1024,1024,1024);
+        return dot(d,d)<1000000;
+    }
+    return FieldDensityCentered((float3)p-1024.0)<0.0;
+}
+void SinRange(float lo,float hi,out float mn,out float mx) {
+    if(hi-lo>=2.0*FIELD_PI) { mn=-1.0; mx=1.0; return; }
+    float sl=sin(lo), sh=sin(hi);
+    mn=min(sl,sh); mx=max(sl,sh);
+    float p90=0.5*FIELD_PI, two=2.0*FIELD_PI;
+    float n=ceil((lo-p90)/two);
+    if(p90+two*n<=hi) mx=1.0;
+    n=ceil((lo+p90)/two);
+    if(-p90+two*n<=hi) mn=-1.0;
+}
+void AddDispRange(float3 wlo,float3 whi,float3 k,float amp,float phase,inout float mn,inout float mx) {
+    if(amp==0.0) return;
+    float argLo=min(k.x*wlo.x,k.x*whi.x)+min(k.y*wlo.y,k.y*whi.y)+min(k.z*wlo.z,k.z*whi.z);
+    float argHi=max(k.x*wlo.x,k.x*whi.x)+max(k.y*wlo.y,k.y*whi.y)+max(k.z*wlo.z,k.z*whi.z);
+    float smn,smx;
+    SinRange(argLo+phase,argHi+phase,smn,smx);
+    if(amp>0.0) { mn+=amp*smn; mx+=amp*smx; }
+    else { mn+=amp*smx; mx+=amp*smn; }
+}
+void FieldDispRange(float3 wlo,float3 whi,out float mn,out float mx) {
+    mn=0.0; mx=0.0;
+    if(_NoiseCount>0) AddDispRange(wlo,whi,_NoiseK0,_NoiseAmp0,_NoisePhase0,mn,mx);
+    if(_NoiseCount>1) AddDispRange(wlo,whi,_NoiseK1,_NoiseAmp1,_NoisePhase1,mn,mx);
+    if(_NoiseCount>2) AddDispRange(wlo,whi,_NoiseK2,_NoiseAmp2,_NoisePhase2,mn,mx);
+}
+float3 FieldNormalCentered(float3 c) {
+    float3 u=normalize(c);
+    if(_FieldMode==0) return u;
+    float3 g=u;
+    float3 w=c*0.5;
+    if(_NoiseCount>0) g-=_NoiseAmp0*cos(dot(_NoiseK0,w)+_NoisePhase0)*_NoiseK0;
+    if(_NoiseCount>1) g-=_NoiseAmp1*cos(dot(_NoiseK1,w)+_NoisePhase1)*_NoiseK1;
+    if(_NoiseCount>2) g-=_NoiseAmp2*cos(dot(_NoiseK2,w)+_NoisePhase2)*_NoiseK2;
+    float gl=length(g);
+    return gl>1e-8?g/gl:u;
+}
+bool SurfaceBoxInterval(int3 lo,int3 hi) {
+    int3 nearP=max(max(lo,-hi),0);
+    int3 farP=max(abs(lo),abs(hi));
+    float nearW=length((float3)nearP)*0.5;
+    float farW=length((float3)farP)*0.5;
+    float dmin,dmax;
+    FieldDispRange((float3)lo*0.5,(float3)hi*0.5,dmin,dmax);
+    // min D over box >= nearW-500-dmax; max D over box <= farW-500-dmin.
+    return nearW-500.0-dmax<0.0 && farW-500.0-dmin>=0.0;
 }
 bool SurfaceBox(Node n) {
     int3 lo=int3(n.box.xyz)-1024, hi=lo+(int)Width(n.box.w);
-    int3 nearP=max(max(lo,-hi),0);
-    int3 farP=max(abs(lo),abs(hi));
-    return dot(nearP,nearP)<1000000 && dot(farP,farP)>=1000000;
+    if(_FieldMode==0) {
+        int3 nearP=max(max(lo,-hi),0);
+        int3 farP=max(abs(lo),abs(hi));
+        return dot(nearP,nearP)<1000000 && dot(farP,farP)>=1000000;
+    }
+    return SurfaceBoxInterval(lo,hi);
 }
 bool SurfaceBoxKey(uint4 box) {
     int3 lo=int3(box.xyz)-1024, hi=lo+(int)Width(box.w);
-    int3 nearP=max(max(lo,-hi),0);
-    int3 farP=max(abs(lo),abs(hi));
-    return dot(nearP,nearP)<1000000 && dot(farP,farP)>=1000000;
+    if(_FieldMode==0) {
+        int3 nearP=max(max(lo,-hi),0);
+        int3 farP=max(abs(lo),abs(hi));
+        return dot(nearP,nearP)<1000000 && dot(farP,farP)>=1000000;
+    }
+    return SurfaceBoxInterval(lo,hi);
 }
+bool HasQefSamples(int3 lo,uint lv);
 // All lanes, including padded lanes, execute every barrier.
 groupshared uint Scan[256];
 void Inclusive(uint lane,uint v) {
@@ -243,7 +317,9 @@ void ClearHash(uint3 id:SV_DispatchThreadID) {
 void InsertHash(uint3 id:SV_DispatchThreadID) {
     uint i=id.x+(uint)_Base;
     if(i<_State[3] && i<(uint)_SurfaceCapacity && _State[2]==0) {
-        uint4 key=_CellKeys[i];uint h=HashKey(key);
+        uint4 key=_CellKeys[i];
+        if(_FieldMode!=0 && !HasQefSamples(int3(key.xyz),key.w)) return;
+        uint h=HashKey(key);
         for(uint p=0;p<256;p++){
             uint old=0;InterlockedCompareExchange(_HashSlots[h],0,i+1,old);
             if(old==0)return;
@@ -385,7 +461,9 @@ void ClassifyCells(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane
     uint i=id.x+(uint)_Base, mark=0;
     if(i<(uint)_SurfaceCapacity)_CellVert[i]=NONE;
     if(i<_State[3] && i<(uint)_SurfaceCapacity && _State[2]==0) {
-        if(SurfaceBoxKey(_CellKeys[i]))mark=1u;
+        uint4 key=_CellKeys[i];
+        if(_FieldMode==0) { if(SurfaceBoxKey(key)) mark=1u; }
+        else if(SurfaceBoxKey(key) && HasQefSamples(int3(key.xyz),key.w)) mark=1u;
     }
     if(i<(uint)_SurfaceCapacity)_Marks[i]=mark;
     Inclusive(lane,mark);
@@ -425,12 +503,22 @@ float Orientation(uint a,uint b,uint c,bool forward) {
 void AddPlane(int3 a,int3 b, float3 lo,float w,inout float3x3 A,
               inout float3 rhs,inout float3 mass,inout uint count) {
     bool s=Inside(a);if(s==Inside(b))return;
-    float3 l=(float3)a-1024.0, h=(float3)b-1024.0;
-    for(uint t=0;t<20;t++){
-        float3 m=(l+h)*0.5;
-        if((dot(m,m)<1000000.0)==s)l=m;else h=m;
+    float3 root,normal;
+    if(_FieldMode==0) {
+        float3 l=(float3)a-1024.0, h=(float3)b-1024.0;
+        for(uint t=0;t<20;t++){
+            float3 m=(l+h)*0.5;
+            if((dot(m,m)<1000000.0)==s)l=m;else h=m;
+        }
+        root=(l+h)*0.5; normal=normalize(root);
+    } else {
+        float3 l=(float3)a-1024.0, h=(float3)b-1024.0;
+        for(uint t=0;t<20;t++){
+            float3 m=(l+h)*0.5;
+            if((FieldDensityCentered(m)<0.0)==s)l=m;else h=m;
+        }
+        root=(l+h)*0.5; normal=FieldNormalCentered(root);
     }
-    float3 root=(l+h)*0.5, normal=normalize(root);
     float3 local=(root+1024.0-lo)/w;
     float d=dot(normal,local);
     A+=float3x3(normal.x*normal,normal.y*normal,normal.z*normal);
@@ -439,13 +527,22 @@ void AddPlane(int3 a,int3 b, float3 lo,float w,inout float3x3 A,
 // Read-only diagnostic sample. Uses the same bisection and cell-local plane as AddPlane.
 void AddPlaneValue(int3 a,int3 b,float3 lo,float w,out float3 normal,out float localD,out float3 localRoot) {
     bool s=Inside(a);
-    float3 l=(float3)a-1024.0, h=(float3)b-1024.0;
-    for(uint t=0;t<20;t++){
-        float3 m=(l+h)*0.5;
-        if((dot(m,m)<1000000.0)==s)l=m;else h=m;
+    float3 root;
+    if(_FieldMode==0) {
+        float3 l=(float3)a-1024.0, h=(float3)b-1024.0;
+        for(uint t=0;t<20;t++){
+            float3 m=(l+h)*0.5;
+            if((dot(m,m)<1000000.0)==s)l=m;else h=m;
+        }
+        root=(l+h)*0.5; normal=normalize(root);
+    } else {
+        float3 l=(float3)a-1024.0, h=(float3)b-1024.0;
+        for(uint t=0;t<20;t++){
+            float3 m=(l+h)*0.5;
+            if((FieldDensityCentered(m)<0.0)==s)l=m;else h=m;
+        }
+        root=(l+h)*0.5; normal=FieldNormalCentered(root);
     }
-    float3 root=(l+h)*0.5;
-    normal=normalize(root);
     localRoot=(root+1024.0-lo)/w;
     localD=dot(normal,localRoot);
 }
@@ -2373,8 +2470,11 @@ float3 OctCenter(int3 lo,uint lv,uint idx){
     return float3((float)o.x+h*0.5,(float)o.y+h*0.5,(float)o.z+h*0.5);
 }
 bool InsideF(float3 p){
-    float3 d=p-float3(1024.0,1024.0,1024.0);
-    return dot(d,d)<1000000.0;
+    if(_FieldMode==0) {
+        float3 d=p-float3(1024.0,1024.0,1024.0);
+        return dot(d,d)<1000000.0;
+    }
+    return FieldDensityCentered(p-float3(1024.0,1024.0,1024.0))<0.0;
 }
 bool HasQefSamples(int3 lo,uint lv){
     uint w=Width(lv);
@@ -2804,18 +2904,31 @@ uint FaceCandidate(int3 lo,uint w,uint d,uint side,uint mask){
                 int3 q=AddI3(p0,edgeAxis,(int)(sidx*half));
                 int3 qe=AddI3(q,edgeAxis,(int)half);
                 if(Inside(q)==Inside(qe))continue;
-                double3 qd=double3((double)q.x,(double)q.y,(double)q.z);
-                double3 ed=double3((double)(qe.x-q.x),(double)(qe.y-q.y),(double)(qe.z-q.z));
                 bool s0=Inside(q);
-                double loT=0.0, hiT=1.0;
-                for(uint it=0;it<24u;it++){
-                    double mid=(loT+hiT)*0.5;
-                    double3 p=qd+ed*mid;
-                    double dx=p.x-1024.0; double dy=p.y-1024.0; double dz=p.z-1024.0;
-                    bool ins=(dx*dx+dy*dy+dz*dz)<1000000.0;
-                    if(ins==s0)loT=mid; else hiT=mid;
+                double tRoot;
+                if(_FieldMode==0) {
+                    double3 qd=double3((double)q.x,(double)q.y,(double)q.z);
+                    double3 ed=double3((double)(qe.x-q.x),(double)(qe.y-q.y),(double)(qe.z-q.z));
+                    double loT=0.0, hiT=1.0;
+                    for(uint it=0;it<24u;it++){
+                        double mid=(loT+hiT)*0.5;
+                        double3 p=qd+ed*mid;
+                        double dx=p.x-1024.0; double dy=p.y-1024.0; double dz=p.z-1024.0;
+                        bool ins=(dx*dx+dy*dy+dz*dz)<1000000.0;
+                        if(ins==s0)loT=mid; else hiT=mid;
+                    }
+                    tRoot=(loT+hiT)*0.5;
+                } else {
+                    float3 qf=(float3)q, ef=(float3)(qe-q);
+                    float loT=0.0, hiT=1.0;
+                    for(uint it=0;it<24u;it++){
+                        float mid=(loT+hiT)*0.5;
+                        float3 p=qf+ef*mid;
+                        bool ins=FieldDensityCentered(p-1024.0)<0.0;
+                        if(ins==s0)loT=mid; else hiT=mid;
+                    }
+                    tRoot=(double)((loT+hiT)*0.5);
                 }
-                double tRoot=(loT+hiT)*0.5;
                 double rootLat=(double)GetI3(q,edgeAxis)+tRoot*(double)half;
                 int bx=0,by=0,bz=0;
                 if(d==0u)bx=(int)side; else if(d==1u)by=(int)side; else bz=(int)side;

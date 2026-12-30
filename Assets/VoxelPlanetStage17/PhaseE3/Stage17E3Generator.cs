@@ -59,6 +59,34 @@ namespace VoxelPlanetStage17.PhaseE3
         }
         readonly int qefSubdivision;
         readonly bool approachB,approachD,approachE;
+        public struct DensityComponent
+        {
+            public float amplitude; // world units
+            public Vector3 k;       // world-space wave vector (rad / world unit)
+            public float phase;     // radians
+        }
+        DensityComponent[] densityComponents;
+        // Diagnostic experiment hook: the same density field parameters are
+        // uploaded as shader globals for every kernel and every LOD.
+        public void SetDensityField(DensityComponent[] components)
+        {
+            if(components==null || components.Length==0){densityComponents=null;return;}
+            if(components.Length>3)throw new ArgumentException("At most 3 sinusoidal components are supported");
+            densityComponents=(DensityComponent[])components.Clone();
+        }
+        void ApplyDensityUniforms()
+        {
+            int n=densityComponents?.Length??0;
+            shader.SetInt("_FieldMode",n>0?1:0);
+            shader.SetInt("_NoiseCount",n);
+            for(int i=0;i<3;i++){
+                float amp=0,phase=0;Vector3 k=Vector3.zero;
+                if(i<n){amp=densityComponents[i].amplitude;k=densityComponents[i].k;phase=densityComponents[i].phase;}
+                shader.SetFloat("_NoiseAmp"+i,amp);
+                shader.SetFloat("_NoisePhase"+i,phase);
+                shader.SetVector("_NoiseK"+i,new Vector4(k.x,k.y,k.z,0f));
+            }
+        }
         public int QefSubdivision => qefSubdivision;
         public bool ApproachB => approachB;
         public bool ApproachD => approachD;
@@ -144,6 +172,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 shader.SetInt("_SurfaceCapacity",surfaceCapacity);shader.SetInt("_IndexCapacity",indexCapacity);
                 shader.SetInt("_LeafGroups",Groups(leafCapacity));shader.SetInt("_SurfaceGroups",Groups(surfaceCapacity));
                 shader.SetInt("_QefDiagnostics",qefDiagnostics?1:0);shader.SetInt("_QefSubdiv",qefSubdivision);
+                ApplyDensityUniforms();
                 if(approachB || approachD || approachE){
                     if(diagnosticSmoothing)throw new InvalidOperationException("Approach B/D/E does not support smoothing");
                     int clearh=K("ClearHash"),insh=K("InsertHash"),maxk=K("MaxSurfaceLevel"),exm=K("MarkExpansion"),exs=K("ScanExpansion"),exsc=K("ScatterExpansion"),excommit=K("CommitExpansion"),mu=K("MarkUnique"),mk=K("MarkLeaves"),sc=K("ScanCells"),sct=K("ScatterCells"),cc=K("ClassifyCells"),
