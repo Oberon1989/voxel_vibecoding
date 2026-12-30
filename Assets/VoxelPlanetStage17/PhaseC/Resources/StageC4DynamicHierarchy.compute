@@ -27,8 +27,11 @@ RWStructuredBuffer<uint> _BalanceStats;
 RWStructuredBuffer<StageCNode> _PreviousNodes;
 RWStructuredBuffer<uint> _PreviousState;
 StructuredBuffer<float> _Thresholds;
+StructuredBuffer<int> _ZoneHalf;
 int _Capacity, _GroupCount, _Level, _TargetLevel, _Mode, _Reverse, _Round, _Balancing, _DispatchBase;
+int _PolicyMode, _ZoneHysteresisCells;
 int3 _Focus;
+int3 _PlayerFixed;
 float4 _Player;
 float _Hysteresis;
 static const uint NONE = 0xffffffffu;
@@ -93,6 +96,34 @@ void Classify(uint3 id : SV_DispatchThreadID)
                 uint w=Width(n.box.w);
                 bool inside=all(_Focus >= int3(n.box.xyz)) && all(_Focus < int3(n.box.xyz+w));
                 if(inside) mark=1;
+            }
+            else if(_PolicyMode==1) {
+                // Nested axis-aligned cubic zones. Zone ownership is decided in
+                // integer fixed-point centered-lattice coordinates: 1 unit is
+                // 1/1024 lattice (1/2048 world). _ZoneHalf[target] is the zone
+                // half-extent in lattice units, aligned to the target cell width.
+                uint target=n.box.w+1u;
+                if(target<=13u) {
+                    int halfExtent=_ZoneHalf[target];
+                    if(halfExtent>0) {
+                        int w=(int)Width(n.box.w);
+                        int dist=0;
+                        for(uint d=0;d<3u;d++) {
+                            int lo=((int)n.box[d]-1024)*1024;
+                            int hi=lo+w*1024;
+                            int p=(d==0u)?_PlayerFixed.x:((d==1u)?_PlayerFixed.y:_PlayerFixed.z);
+                            int dd=p<lo?(lo-p):(p>hi?(p-hi):0);
+                            dist=max(dist,dd);
+                        }
+                        int reach=halfExtent*1024;
+                        if(dist<=reach) mark=1;
+                        else if(_ZoneHysteresisCells>0 && PreviousSplit(n)) {
+                            // Deterministic exit band in whole target cells.
+                            int margin=(int)Width(target)*(int)_ZoneHysteresisCells;
+                            if(dist<=(halfExtent+margin)*1024) mark=1;
+                        }
+                    }
+                }
             }
             else {
                 float radius=_Thresholds[n.box.w-5],distance=DistanceToBox(n);

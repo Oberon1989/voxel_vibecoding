@@ -26,6 +26,12 @@ namespace VoxelPlanetStage17.PhaseE3
         RenderTexture target;
         string output,runMode="route";
         bool diagnosticSmoothing,qefDiagnostics,continueOnFailure,approachB,approachD,approachE,cellDiagnostics;
+        SpatialLodPolicyMode spatialPolicy=SpatialLodPolicyMode.Radial;
+        CubeLodPolicy defaultCubePolicy,activeCubePolicy;
+        int cubeHysteresis=1,cubeCells=32;
+        bool cubeCpuValidate;
+        Stage17CubeLodGpuDiagnostics cubeDiag;
+        static readonly string CubeDiagFile="cube-lod-diagnostics.jsonl";
         int qefSubdivision=2,diagnosticRejections,cellDiagnosticsMax=24;
         int step,processId;
         bool done,failed,ready;
@@ -51,8 +57,9 @@ namespace VoxelPlanetStage17.PhaseE3
             public uint nearestActiveFallbackTotal,nearestActiveFallbackInternal,nearestActiveFallbackFine,nearestActiveFallbackFaceRep,nearestActiveFallbackNoActive;
             public uint refineCandidates,refinedCells,refineRejectedCoarser,refineRejectedMaxLevel,refineChildren,refineBalanceSplits;
             public bool localRefinement,refineCapacityRejected;
-            public int localRefinePasses;
+            public int localRefinePasses,refineRestoreCount;
             public bool outputGloballyUniform;
+            public CubeLodDiagnostics cubeLod;
             public int growths,publishedNodeCount,nodeCapacity,leafCapacity,nodeHighWater,leafHighWater,surfaceCapacity,indexCapacity;
             public long hierarchyBytes,peakHierarchyBytes,usedHierarchyBytes,meshBytes,peakMeshBytes,budgetBytes;
             public bool gpuTimestampsAvailable;
@@ -92,6 +99,7 @@ namespace VoxelPlanetStage17.PhaseE3
             public long hierarchyBytes,peakHierarchyBytes,meshBytes,meshPeakBytes,budgetBytes;
             public uint nearestActiveFallbackTotal,nearestActiveFallbackInternal,nearestActiveFallbackFine,nearestActiveFallbackFaceRep,nearestActiveFallbackNoActive;
             public Stage17E3Validator.Result validation;
+            public CubeLodDiagnostics cubeLod;
         }
         [Serializable] sealed class DensityCaseResult
         {
@@ -111,11 +119,12 @@ namespace VoxelPlanetStage17.PhaseE3
             public uint nearestActiveFallbackTotal,nearestActiveFallbackInternal,nearestActiveFallbackFine,nearestActiveFallbackFaceRep,nearestActiveFallbackNoActive;
             public uint refineCandidates,refinedCells,refineRejectedCoarser,refineRejectedMaxLevel,refineChildren,refineBalanceSplits;
             public bool localRefinement,refineCapacityRejected;
-            public int localRefinePasses;
+            public int localRefinePasses,refineRestoreCount;
             public bool validatorPassed,accuracyWithinTolerance,gpuError,capacityRejected;
             public string theoreticalClass;
             public int cellDiagnosticsCount;
             public string cellDiagnosticsFile;
+            public CubeLodDiagnostics cubeLod;
         }
         [Serializable] sealed class DensityRouteRecord
         {
@@ -190,8 +199,9 @@ namespace VoxelPlanetStage17.PhaseE3
             public PlayerLodPolicy policy;
             public float speed;
             public bool arc;
+            public CubeLodPolicy cube;
             public readonly List<Shot> shots=new List<Shot>();
-            public Point(string t,Vector3 p,PlayerLodPolicy l,float s,bool a=false){test=t;position=p;policy=l;speed=s;arc=a;}
+            public Point(string t,Vector3 p,PlayerLodPolicy l,float s,bool a=false,CubeLodPolicy c=null){test=t;position=p;policy=l;speed=s;arc=a;cube=c;}
         }
         readonly List<Point> route=new List<Point>();
         readonly List<ImageRecord> images=new List<ImageRecord>();
@@ -206,7 +216,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 foreach(char c in run)if(!char.IsLetterOrDigit(c) && c!='-' && c!='_')throw new Exception("Invalid run ID");
                 runMode=Environment.GetEnvironmentVariable(DefaultLook);
                 if(string.IsNullOrEmpty(runMode))runMode="route";
-                if(runMode!="route" && runMode!="uniform" && runMode!="historical" && runMode!="density" && runMode!="cell")throw new Exception("Unknown run mode "+runMode);
+                if(runMode!="route" && runMode!="uniform" && runMode!="historical" && runMode!="density" && runMode!="cell" && runMode!="cube")throw new Exception("Unknown run mode "+runMode);
                 diagnosticSmoothing=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_SMOOTH")=="1";
                 qefDiagnostics=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_QEFDIAG")!="0";
                 cellDiagnostics=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CELL_DIAG")=="1";
@@ -217,6 +227,18 @@ namespace VoxelPlanetStage17.PhaseE3
                 var approachName=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_APPROACH")??"baseline";
                 approachB=approachName=="B";approachD=approachName=="D";approachE=approachName=="E";
                 qefSubdivision=Math.Max(2,qefSubdivision);
+                string spatialEnv=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_SPATIAL_POLICY")??"radial";
+                if(spatialEnv!="radial" && spatialEnv!="cubic")throw new Exception("Unknown spatial policy "+spatialEnv);
+                spatialPolicy=spatialEnv=="cubic"?SpatialLodPolicyMode.Cubic:SpatialLodPolicyMode.Radial;
+                int.TryParse(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CUBE_HYSTERESIS")??"1",out cubeHysteresis);
+                int.TryParse(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CUBE_CELLS")??"32",out cubeCells);
+                cubeCpuValidate=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CUBE_CPU_VALIDATE")=="1";
+                if(spatialPolicy==SpatialLodPolicyMode.Cubic){
+                    if(cubeCells<1 || cubeCells>256)throw new Exception("CUBE_CELLS out of range");
+                    var table=new int[14];table[6]=32768;
+                    for(int l=7;l<=13;l++)table[l]=cubeCells*checked((int)(1u<<(13-l)));
+                    defaultCubePolicy=CubeLodPolicy.FromLatticeExtents(table,cubeHysteresis);
+                }
                 ParseEnvDensityField();
                 processId=System.Diagnostics.Process.GetCurrentProcess().Id;
                 output=Path.Combine(EvidenceRoot,run);
@@ -228,6 +250,13 @@ namespace VoxelPlanetStage17.PhaseE3
                 var meshShader=Resources.Load<ComputeShader>(approachE?"ApproachE/Stage17SphereMeshE3E":approachD?"ApproachD/Stage17SphereMeshE3D":approachB?"ApproachB/Stage17SphereMeshE3B":"Stage17SphereMeshE3");
                 if(meshShader==null)throw new InvalidOperationException("Missing mesh compute shader");
                 mesh=new Stage17E3Generator(meshShader,diagnosticSmoothing,qefDiagnostics,1048576,16777216,qefSubdivision,approachB,approachD,approachE);
+                if(spatialPolicy==SpatialLodPolicyMode.Cubic){
+                    // Optional override table for capacity experiments.
+                    var table=new int[14];table[6]=32768;
+                    for(int l=7;l<=13;l++)table[l]=cubeCells*checked((int)(1u<<(13-l)));
+                    defaultCubePolicy=CubeLodPolicy.FromLatticeExtents(table,cubeHysteresis);
+                    cubeDiag=new Stage17CubeLodGpuDiagnostics(Load("ApproachE/Stage17CubeLodDiagnostics"));
+                }
                 int refinePassEnv=3;int.TryParse(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_REFINE_PASSES")??"3",out refinePassEnv);
                 string refineEnv=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_REFINE");
                 bool refineEnabled=refineEnv=="1" || (refineEnv!="0" && runMode!="route");
@@ -237,7 +266,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 densityRouteMetrics=(runMode=="route" && activeFieldSpec!=null && activeFieldSpec.components!=null && activeFieldSpec.components.Length>0);
                 if(activeFieldSpec!=null && runMode=="route")
                     File.WriteAllText(Path.Combine(output,"density-field.json"),JsonUtility.ToJson(new DensityRouteFieldFile{field=activeFieldSpec},true));
-                File.WriteAllText(Path.Combine(output,"mode.json"),"{\"mode\":\""+(diagnosticSmoothing?"QEF_WITH_DIAGNOSTIC_SMOOTHING":"PURE_QEF")+"\",\"approach\":\""+(approachE?"E":approachD?"D":approachB?"B":"baseline")+"\",\"diagnosticSmoothing\":"+(diagnosticSmoothing?"true":"false")+",\"qefDiagnostics\":"+(qefDiagnostics?"true":"false")+",\"qefSubdivision\":"+qefSubdivision+",\"continueOnFailure\":"+(continueOnFailure?"true":"false")+"}\n");
+                File.WriteAllText(Path.Combine(output,"mode.json"),"{\"mode\":\""+(diagnosticSmoothing?"QEF_WITH_DIAGNOSTIC_SMOOTHING":"PURE_QEF")+"\",\"approach\":\""+(approachE?"E":approachD?"D":approachB?"B":"baseline")+"\",\"diagnosticSmoothing\":"+(diagnosticSmoothing?"true":"false")+",\"qefDiagnostics\":"+(qefDiagnostics?"true":"false")+",\"qefSubdivision\":"+qefSubdivision+",\"continueOnFailure\":"+(continueOnFailure?"true":"false")+",\"spatialPolicy\":\""+(spatialPolicy==SpatialLodPolicyMode.Cubic?"cubic":"radial")+"\",\"cubeCells\":"+cubeCells+",\"cubeHysteresis\":"+cubeHysteresis+",\"cubeCpuValidate\":"+(cubeCpuValidate?"true":"false")+"}\n");
                 material=new Material(Shader.Find("Stage17/SphereDrawE3"));
                 if(material.shader==null)throw new Exception("Missing Stage17/SphereDrawE3 shader");
                 eye=MakeCamera("LOD camera");observer=MakeCamera("Evidence camera");
@@ -305,7 +334,7 @@ namespace VoxelPlanetStage17.PhaseE3
         public void Begin()
         {
             if(!ready)throw new InvalidOperationException("Not ready");
-            StartCoroutine(runMode=="uniform"?RunUniform():runMode=="historical"?RunHistorical():runMode=="density"?RunDensity():runMode=="cell"?RunCellDiagnostics():RunRoute());
+            StartCoroutine(runMode=="uniform"?RunUniform():runMode=="historical"?RunHistorical():runMode=="density"?RunDensity():runMode=="cube"?RunCubeMovement():runMode=="cell"?RunCellDiagnostics():RunRoute());
         }
         static PlayerLodPolicy Uniform(int level)
         {
@@ -603,6 +632,7 @@ namespace VoxelPlanetStage17.PhaseE3
                     if(failed)yield break;
                     step++;Mark("density tree begin L"+level);
                     eye.transform.position=new Vector3(10000,0,0);lodPosition=eye.transform.position;
+                    SetTreeSpatialPolicy(CubeLodPolicy.Uniform(level));
                     bool submitted=false;
                     for(int guard=0;guard<600 && !submitted;guard++){
                         submitted=tree.Begin(lodPosition,Uniform(level));
@@ -612,10 +642,12 @@ namespace VoxelPlanetStage17.PhaseE3
                     if(!submitted){Fail("Density L"+level+" hierarchy submit failed: "+tree.Metrics.Error);yield break;}
                     while(tree.State==StageC4DynamicCapacity.UpdateState.Running){tree.Tick();yield return null;}
                     if(tree.State!=StageC4DynamicCapacity.UpdateState.Published){Fail("Density L"+level+" hierarchy failed: "+tree.Metrics.Error);yield break;}
-                    uint[] leaves=null;
+                    uint[] leaves=null;int publishedNodes=0,treeRefined=0,treeCoarsened=0;
                     var stats=AsyncGPUReadback.Request(tree.PublishedStats);
                     while(!stats.done)yield return null;
-                    if(!stats.hasError){var d=stats.GetData<uint>();leaves=new uint[9];for(int i=0;i<9;i++)leaves[i]=d[i];}
+                    if(!stats.hasError){var d=stats.GetData<uint>();leaves=new uint[9];for(int i=0;i<9;i++)leaves[i]=d[i];
+                        if(d.Length>13){treeRefined=checked((int)d[12]);treeCoarsened=checked((int)d[13]);}
+                        if(d.Length>14)publishedNodes=checked((int)d[14]);}
                     var tm=tree.Metrics;
                     var cases=BuildDensityCases(level);
                     if(!string.IsNullOrEmpty(onlyCase))cases=cases.FindAll(c=>c.id==onlyCase);
@@ -641,7 +673,7 @@ namespace VoxelPlanetStage17.PhaseE3
                             nearestActiveFallbackNoActive=mesh.FallbackNoActive,
                             refineCandidates=mesh.RefineCandidates,refinedCells=mesh.RefinedCells,
                             refineRejectedCoarser=mesh.RefineRejectedCoarser,refineRejectedMaxLevel=mesh.RefineRejectedMaxLevel,
-                            refineChildren=mesh.RefineChildren,refineBalanceSplits=mesh.RefineBalanceSplits,localRefinement=mesh.LocalRefinement,localRefinePasses=mesh.LocalRefinePasses,refineCapacityRejected=mesh.RefineCapacityRejected};
+                            refineChildren=mesh.RefineChildren,refineBalanceSplits=mesh.RefineBalanceSplits,localRefinement=mesh.LocalRefinement,localRefinePasses=mesh.LocalRefinePasses,refineCapacityRejected=mesh.RefineCapacityRejected,refineRestoreCount=mesh.RefineRestoreCount};
                         if(mesh.Error!=null){
                             if(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_DUMP_CELLS")=="1" && mesh.WorkCellKeys!=null && mesh.CellKeyCount>0){
                                 var ckr=AsyncGPUReadback.Request(mesh.WorkCellKeys,checked((int)Math.Min(mesh.CellKeyCount,1048576u)*16),0);
@@ -651,6 +683,10 @@ namespace VoxelPlanetStage17.PhaseE3
                             res.gpuError=true;res.error=mesh.Error+" faults=["+string.Join(" | ",mesh.FaultRecords)+"]";res.validatorPassed=false;res.accuracyWithinTolerance=false;
                             res.classification=ClassifyDensity(spec,null,null,true,mesh.Error,out string reason);
                             res.classificationReason=reason;
+                            CubeLodDiagnostics clde=null;
+                            yield return CollectCubeDiagnostics(spec.id,step,publishedNodes,treeRefined,treeCoarsened,null,
+                                new Vector4[0],new uint[0],new Stage17E3Validator.Box[0],x=>{clde=x;});
+                            res.cubeLod=clde;
                             File.AppendAllText(resultsPath,JsonUtility.ToJson(res)+"\n");
                             Mark("density case "+spec.id+" GPU_REJECTED "+mesh.Error);
                             continue;
@@ -677,6 +713,9 @@ namespace VoxelPlanetStage17.PhaseE3
                         res.accuracyWithinTolerance=acc.withinTolerance;
                         res.classification=ClassifyDensity(spec,val,acc,false,null,out string reason2);
                         res.classificationReason=reason2;
+                        CubeLodDiagnostics cldn=null;
+                        yield return CollectCubeDiagnostics(spec.id,step,publishedNodes,treeRefined,treeCoarsened,val,v,ix,k,x=>{cldn=x;});
+                        res.cubeLod=cldn;
                         if(cellDiagnostics){
                             var failRefs=ParseFailureCells(Path.Combine(output,"rejections-density-"+spec.id+".txt"),cellDiagnosticsMax);
                             if(failRefs.Count>0){
@@ -878,12 +917,84 @@ namespace VoxelPlanetStage17.PhaseE3
             for(int i=0;i<sigKeys.Length;i++)sigCounts[i]=counts[sigKeys[i]];
             distinct=0;for(int i=0;i<vertexLevels.Length;i++)if(vertexLevels[i]>0)distinct++;
         }
+        void SetTreeSpatialPolicy(CubeLodPolicy cube)
+        {
+            activeCubePolicy=null;
+            if(spatialPolicy==SpatialLodPolicyMode.Cubic){
+                activeCubePolicy=cube??defaultCubePolicy;
+                tree.SetCubeLodPolicy(activeCubePolicy);
+            } else tree.SetCubeLodPolicy(null);
+        }
+        static CubeSurfaceStats ComputeCubeSurface(Stage17E3Validator.Box[] keys,uint[] ix)
+        {
+            ComputeLodStats(keys,ix,out int[] vertexLevels,out int[] minLevels,out int[] maxLevels,
+                out int[] sigKeys,out int[] sigCounts,out int regular,out int transition,out int distinct);
+            var s=new CubeSurfaceStats{vertexCountPerLod=vertexLevels,triangleMinLevelCounts=minLevels,
+                triangleMaxLevelCounts=maxLevels,regularTriangles=regular,transitionTriangles=transition,
+                distinctOutputLevels=distinct,transitionSignatureKeys=sigKeys,transitionSignatureCounts=sigCounts,
+                vertices=keys.Length,triangles=ix.Length/3,minOutputLod=255,maxOutputLod=0};
+            for(int i=0;i<9;i++)if(vertexLevels[i]>0){if(i+5<s.minOutputLod)s.minOutputLod=i+5;if(i+5>s.maxOutputLod)s.maxOutputLod=i+5;}
+            if(s.maxOutputLod==0)s.minOutputLod=0;
+            return s;
+        }
+        IEnumerator CollectCubeDiagnostics(string test,int diagStep,int nodeCount,int refined,int coarsened,
+            Stage17E3Validator.Result val,Vector4[] verts,uint[] ix,Stage17E3Validator.Box[] keys,Action<CubeLodDiagnostics> done)
+        {
+            if(spatialPolicy!=SpatialLodPolicyMode.Cubic || cubeDiag==null || activeCubePolicy==null ||
+               nodeCount<=0 || tree.PublishedNodes==null){done(null);yield break;}
+            uint[] words=null;bool finished=false;
+            yield return cubeDiag.Run(tree.PublishedNodes,tree.PublishedState,tree.PublishedNodeCapacity,nodeCount,
+                spatialPolicy,activeCubePolicy,lodPosition,w=>{words=w;finished=true;});
+            if(!finished || words==null){done(null);yield break;}
+            var tm=tree.Metrics;
+            var d=new CubeLodDiagnostics{test=test,runMode=runMode,step=diagStep,processId=processId,
+                spatialPolicy="cubic",playerPosition=lodPosition,uniformControl=activeCubePolicy.UniformControl,
+                cubicHysteresisCells=activeCubePolicy.HysteresisCells,refinementCount=refined,coarseningCount=coarsened,
+                zones=Stage17CubeLodDiagnostics.BuildZones(activeCubePolicy,lodPosition,words),
+                surface=ComputeCubeSurface(keys,ix),validation=val};
+            Stage17CubeLodDiagnostics.ApplyGpuWords(d,words,nodeCount);
+            int balanceSplits=0;
+            try{var bs=tree.ReadPublishedBalanceStats();for(int i=0;i<bs.Length;i++)balanceSplits+=checked((int)bs[i]);}catch{}
+            d.balancePropagationCount=balanceSplits;
+            if(val!=null){d.inwardFacingTriangles=val.flippedTriangles;d.degenerateTriangles=val.degenerateTriangles;
+                d.duplicateTriangles=val.duplicateTriangles;d.invalidVertexIndices=val.invalidVertexIndices;}
+            Stage17CubeLodDiagnostics.FillCapacity(d,tm.NodeCapacity,tm.LeafCapacity,1048576,16777216,
+                nodeCount,tm.NodeHighWater,tm.LeafHighWater,(uint)verts.Length,(uint)(ix.Length/3),
+                tm.AllocatedBytes,tm.PeakBytes,mesh.AllocatedBytes,mesh.PeakBytes,tm.BudgetBytes,tm.Growths,
+                mesh.RefineCapacityRejected,mesh.RefineRestoreCount);
+            if(cubeCpuValidate || (runMode=="cube" && diagStep%4==0)){
+                var nr=AsyncGPUReadback.Request(tree.PublishedNodes,checked(nodeCount*32),0);
+                while(!nr.done)yield return null;
+                if(!nr.hasError){var nodes=nr.GetData<StageCNode>().ToArray();
+                    Stage17CubeLodDiagnostics.CpuValidate(d,nodes,nodeCount,tree.PublishedNodeCapacity);}
+            }
+            File.AppendAllText(Path.Combine(output,CubeDiagFile),JsonUtility.ToJson(d)+"\n");
+            done(d);
+        }
+        IEnumerator ReadLeafHash(int leafCount,int nodeCount,Action<string> done)
+        {
+            if(leafCount<=0 || tree.PublishedLeaves==null){done(null);yield break;}
+            var request=AsyncGPUReadback.Request(tree.PublishedLeaves,checked(leafCount*4),0);
+            while(!request.done)yield return null;
+            if(request.hasError){done(null);yield break;}
+            var data=request.GetData<uint>();
+            byte[] raw=new byte[8+data.Length*4];
+            Buffer.BlockCopy(BitConverter.GetBytes(nodeCount),0,raw,0,4);
+            Buffer.BlockCopy(BitConverter.GetBytes(data.Length),0,raw,4,4);
+            for(int i=0;i<data.Length;i++){uint x=data[i];int o=8+i*4;
+                raw[o]=(byte)(x&255);raw[o+1]=(byte)((x>>8)&255);raw[o+2]=(byte)((x>>16)&255);raw[o+3]=(byte)((x>>24)&255);}
+            string hash;using(var sha=SHA256.Create()){
+                var h=sha.ComputeHash(raw);var sb=new System.Text.StringBuilder(h.Length*2);
+                foreach(byte b in h)sb.Append(b.ToString("x2"));hash=sb.ToString();}
+            done(hash);
+        }
         IEnumerator WaitPublished(Point point,double cameraMs,Stopwatch totalWatch,Vector3 previousPos)
         {
             Mark($"tree-begin camera={lodPosition}");
             bool submitted=false;
             double waitSubmit=0;
             var sw=Stopwatch.StartNew();
+            SetTreeSpatialPolicy(point.cube);
             while(!submitted){
                 submitted=tree.Begin(lodPosition,point.policy);
                 if(!submitted){
@@ -975,7 +1086,17 @@ namespace VoxelPlanetStage17.PhaseE3
                 treeTotalMs=m.TotalMs,validationMs=valWatch.Elapsed.TotalMilliseconds,
                 rootCell=RootCell(lodPosition),focusPoint=(lodPosition.sqrMagnitude>0?lodPosition.normalized*500f:Vector3.zero).ToString("F2")};
             rec.segments=currentSegments;rec.segment=currentSegment;
+            rec.refineRestoreCount=mesh.RefineRestoreCount;
             yield return ReadHierarchyStats(rec);
+            if(spatialPolicy==SpatialLodPolicyMode.Cubic || Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_HASH_HIERARCHY")=="1"){
+                int leafTotal=0;if(rec.leaves!=null)for(int li=0;li<rec.leaves.Length;li++)leafTotal=checked(leafTotal+(int)rec.leaves[li]);
+                string lh=null;yield return ReadLeafHash(leafTotal,rec.publishedNodeCount,h=>{lh=h;});
+                if(lh!=null)rec.hierarchySHA256=lh;
+            }
+            CubeLodDiagnostics cld=null;
+            yield return CollectCubeDiagnostics(point.test,step,rec.publishedNodeCount,(int)rec.refined,(int)rec.coarsened,
+                validation,v,ix,k,d=>{cld=d;});
+            rec.cubeLod=cld;
             if(m.GrowthEvents.Count>0){
                 foreach(var g in m.GrowthEvents)try{File.AppendAllText(Path.Combine(output,"growth-events.jsonl"),
                     JsonUtility.ToJson(new GrowthRecord{step=step,test=point.test,oldNodes=g.OldNodes,oldLeaves=g.OldLeaves,
@@ -1094,8 +1215,8 @@ namespace VoxelPlanetStage17.PhaseE3
             // (uniform L5/L6, A-far x4, then B-approach to z=-737.5).
             var def=PlayerLodPolicy.Default();
             var pts=new List<Point>{
-                new Point("uniform-L5",new Vector3(10000,0,0),Uniform(5),0),
-                new Point("uniform-L6",new Vector3(10000,0,0),Uniform(6),0),
+                new Point("uniform-L5",new Vector3(10000,0,0),Uniform(5),0,false,CubeLodPolicy.Uniform(5)),
+                new Point("uniform-L6",new Vector3(10000,0,0),Uniform(6),0,false,CubeLodPolicy.Uniform(6)),
                 new Point("A-far",new Vector3(7500,0,-550),def,0),
                 new Point("A-far",new Vector3(5000,0,-1100),def,0),
                 new Point("A-far",new Vector3(2500,0,-1650),def,0),
@@ -1238,6 +1359,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 eye.transform.position=new Vector3(10000,0,0);lodPosition=eye.transform.position;
                 var point=new Point("uniform-L"+level,eye.transform.position,Uniform(level),0);
                 var probe=new UniformProbe{level=level,step=step};
+                SetTreeSpatialPolicy(CubeLodPolicy.Uniform(level));
                 bool submitted=false;var sw=Stopwatch.StartNew();
                 while(!submitted){submitted=tree.Begin(lodPosition,point.policy);if(!submitted){if(!string.IsNullOrEmpty(tree.Metrics.Error))break;yield return null;}}
                 if(!submitted){probe.status="FAILED_SUBMIT";probe.error=tree.Metrics.Error;observations.Add(probe);Fail($"Uniform L{level} rejected: {tree.Metrics.Error}");yield break;}
@@ -1261,9 +1383,11 @@ namespace VoxelPlanetStage17.PhaseE3
                 if(ir.hasError){probe.status="READBACK_INDEX_ERROR";observations.Add(probe);Fail($"Uniform L{level} index readback");yield break;}
                 var ix=ir.GetData<uint>().ToArray();
                 var val=Stage17E3Validator.Validate(v,ix,k,Path.Combine(output,$"rejections-uniform-L{level}.txt"));
-                var m=tree.Metrics;uint[] leaves=null;
+                var m=tree.Metrics;uint[] leaves=null;int publishedNodes=0,refined=0,coarsened=0;
                 var stats=AsyncGPUReadback.Request(tree.PublishedStats);while(!stats.done)yield return null;
-                if(!stats.hasError){var d=stats.GetData<uint>();leaves=new uint[9];for(int i=0;i<9;i++)leaves[i]=d[i];}
+                if(!stats.hasError){var d=stats.GetData<uint>();leaves=new uint[9];for(int i=0;i<9;i++)leaves[i]=d[i];
+                    if(d.Length>13){refined=checked((int)d[12]);coarsened=checked((int)d[13]);}
+                    if(d.Length>14)publishedNodes=checked((int)d[14]);}
                 probe.status=val.passed?"VALIDATED":"VALIDATION_FAILED";
                 probe.error=val.passed?null:"independent validation";
                 probe.validation=val;probe.geometryHash=val.geometrySHA256;probe.activeLevels=ActiveLevels(leaves);
@@ -1272,6 +1396,9 @@ namespace VoxelPlanetStage17.PhaseE3
                 probe.nodeHighWater=m.NodeHighWater;probe.leafHighWater=m.LeafHighWater;
                 probe.hierarchyBytes=m.AllocatedBytes;probe.peakHierarchyBytes=m.PeakBytes;
                 probe.meshBytes=mesh.AllocatedBytes;probe.meshPeakBytes=mesh.PeakBytes;probe.budgetBytes=m.BudgetBytes;
+                CubeLodDiagnostics cldu=null;
+                yield return CollectCubeDiagnostics(point.test,step,publishedNodes,refined,coarsened,val,v,ix,k,x=>{cldu=x;});
+                probe.cubeLod=cldu;
                 observations.Add(probe);
                 File.AppendAllText(Path.Combine(output,"uniform-probes.jsonl"),JsonUtility.ToJson(probe)+"\n");
                 Mark($"uniform-L{level} {probe.status} V={mesh.SurfaceCount} T={mesh.TriangleCount} leaves={m.LeafHighWater}");
@@ -1298,6 +1425,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 step++;Mark($"uniform-L{level} unsupported probe begin");
                 eye.transform.position=new Vector3(10000,0,0);lodPosition=eye.transform.position;
                 var probe=new UniformProbe{level=level,step=step};
+                SetTreeSpatialPolicy(CubeLodPolicy.Uniform(level));
                 bool submitted=false;
                 for(int guard=0;guard<600 && !submitted;guard++){
                     submitted=tree.Begin(lodPosition,Uniform(level));
@@ -1335,6 +1463,132 @@ namespace VoxelPlanetStage17.PhaseE3
                 }
             }
             if(!failed){step=originalStep;done=true;}
+        }
+        [Serializable] sealed class MovementRecord
+        {
+            public string test,phase,spatialPolicy,utc,error,geometryHash,hierarchySHA256;
+            public int step,index,repeat,processId,refined,coarsened,growths;
+            public Vector3 position,previousPosition;
+            public float moveDistance;
+            public uint vertices,triangles;
+            public uint[] leaves;
+            public bool meshValidationPassed;
+            public int inwardFacingTriangles,boundaryEdges,nonManifoldEdges,windingConflicts,degenerateTriangles,
+                duplicateTriangles,invalidVertexIndices,components,euler;
+            public Stage17E3Validator.Result validation;
+            public CubeLodDiagnostics cubeLod;
+            public int nodeCapacity,leafCapacity,nodeHighWater,leafHighWater;
+            public long hierarchyBytes,meshBytes;
+        }
+        sealed class MovePoint
+        {
+            public string test,phase;
+            public Vector3 position;
+            public int repeat,repeatCount;
+        }
+        IEnumerator RunCubeMovement()
+        {
+            var moves=new List<MovePoint>();
+            var bottom=new Vector3(0,0,-515);
+            float[] alts={15,17,31,33,63,65,127,129,255,257,511,513,1023,1025,2047,2049};
+            for(int i=0;i<alts.Length;i++)moves.Add(new MovePoint{test="radial-negative-Z-alt"+alts[i].ToString("0",CultureInfo.InvariantCulture),phase="radial-out",position=new Vector3(0,0,-(500+alts[i]))});
+            for(int i=alts.Length-1;i>=0;i--)moves.Add(new MovePoint{test="radial-negative-Z-alt"+alts[i].ToString("0",CultureInfo.InvariantCulture),phase="radial-in-reverse",position=new Vector3(0,0,-(500+alts[i]))});
+            float[] xo={-33,-32,-17,-16,-8,0,8,16,17,32,33};
+            for(int i=0;i<xo.Length;i++)moves.Add(new MovePoint{test="lateral-X-offset"+xo[i].ToString("0",CultureInfo.InvariantCulture),phase="lateral-X",position=bottom+new Vector3(xo[i],0,0)});
+            float[] yo={-33,-16,0,16,33};
+            for(int i=0;i<yo.Length;i++)moves.Add(new MovePoint{test="lateral-Y-offset"+yo[i].ToString("0",CultureInfo.InvariantCulture),phase="lateral-Y",position=bottom+new Vector3(0,yo[i],0)});
+            float[] eo={0,22,23,24,44,45,46};
+            Vector3 edgeDir=new Vector3(1,1,0).normalized;
+            for(int i=0;i<eo.Length;i++)moves.Add(new MovePoint{test="edge-XY-offset"+eo[i].ToString("0",CultureInfo.InvariantCulture),phase="edge-XY",position=bottom+edgeDir*eo[i]});
+            float[] co={0,27,28,29,54,55,56};
+            Vector3 cornerDir=new Vector3(1,1,-1).normalized;
+            for(int i=0;i<co.Length;i++)moves.Add(new MovePoint{test="corner-XYZ-offset"+co[i].ToString("0",CultureInfo.InvariantCulture),phase="corner-XYZ",position=bottom+cornerDir*co[i]});
+            // Repeated updates at identical positions.
+            Vector3[] repeatPos={bottom,new Vector3(0,0,-517),new Vector3(17,0,-515)};
+            for(int r=0;r<repeatPos.Length;r++)
+                for(int k=0;k<3;k++)moves.Add(new MovePoint{test="repeated-position-"+r,phase="repeated",position=repeatPos[r],repeat=k,repeatCount=3});
+            var defaultPolicy=PlayerLodPolicy.Default();
+            var records=new List<MovementRecord>();
+            Vector3 previous=moves[0].position;
+            int index=0;
+            foreach(var mp in moves){
+                yield return null;
+                step++;index++;
+                var totalWatch=Stopwatch.StartNew();
+                eye.transform.position=mp.position;lodPosition=mp.position;
+                SetTreeSpatialPolicy(null);
+                bool submitted=false;
+                while(!submitted){
+                    submitted=tree.Begin(lodPosition,defaultPolicy);
+                    if(!submitted){if(!string.IsNullOrEmpty(tree.Metrics.Error))break;yield return null;}
+                }
+                var rec=new MovementRecord{test=mp.test,phase=mp.phase,index=index,step=step,repeat=mp.repeat,processId=processId,
+                    spatialPolicy=spatialPolicy==SpatialLodPolicyMode.Cubic?"cubic":"radial",utc=DateTime.UtcNow.ToString("O"),
+                    position=mp.position,previousPosition=previous,moveDistance=Vector3.Distance(previous,mp.position)};
+                previous=mp.position;
+                if(!submitted){
+                    rec.error="hierarchy submit rejected: "+tree.Metrics.Error;
+                } else {
+                    while(tree.State==StageC4DynamicCapacity.UpdateState.Running){tree.Tick();yield return null;}
+                    if(tree.State!=StageC4DynamicCapacity.UpdateState.Published){
+                        rec.error="hierarchy rejected: "+tree.Metrics.Error;
+                    } else {
+                        var tm=tree.Metrics;
+                        rec.growths=tm.Growths;rec.nodeCapacity=tm.NodeCapacity;rec.leafCapacity=tm.LeafCapacity;
+                        rec.nodeHighWater=tm.NodeHighWater;rec.leafHighWater=tm.LeafHighWater;
+                        rec.hierarchyBytes=tm.AllocatedBytes;rec.meshBytes=mesh.AllocatedBytes;
+                        yield return mesh.Build(tree);
+                        if(mesh.Error!=null){
+                            rec.error="mesh rejected: "+mesh.Error;
+                        } else {
+                            uint V=mesh.SurfaceCount,T=mesh.TriangleCount;
+                            // This device requires one readback per frame with a frame gap.
+                            yield return null;
+                            var vr=AsyncGPUReadback.Request(mesh.WorkVertices,checked((int)V*16),0);while(!vr.done)yield return null;
+                            bool evr=vr.hasError;var v=evr?new Vector4[0]:vr.GetData<Vector4>().ToArray();
+                            yield return null;
+                            var kr=AsyncGPUReadback.Request(mesh.WorkKeys,checked((int)V*16),0);while(!kr.done)yield return null;
+                            bool ekr=kr.hasError;var kk=ekr?new Stage17E3Validator.Box[0]:kr.GetData<Stage17E3Validator.Box>().ToArray();
+                            yield return null;
+                            var ir=AsyncGPUReadback.Request(mesh.WorkIndices,checked((int)T*12),0);while(!ir.done)yield return null;
+                            bool eir=ir.hasError;var ix=eir?new uint[0]:ir.GetData<uint>().ToArray();
+                            if(evr || ekr || eir){
+                                rec.error="diagnostic readback failed v="+evr+" k="+ekr+" i="+eir+" V="+V+" T="+T;
+                            } else {
+                                var val=Stage17E3Validator.Validate(v,ix,kk,Path.Combine(output,$"rejections-cube-move-{index:D3}.txt"));
+                                rec.vertices=V;rec.triangles=T;rec.geometryHash=val.geometrySHA256;
+                                rec.meshValidationPassed=val.passed;rec.validation=val;
+                                rec.inwardFacingTriangles=val.flippedTriangles;rec.boundaryEdges=val.boundaryEdges;
+                                rec.nonManifoldEdges=val.nonManifoldEdges;rec.windingConflicts=val.windingConflicts;
+                                rec.degenerateTriangles=val.degenerateTriangles;rec.duplicateTriangles=val.duplicateTriangles;
+                                rec.invalidVertexIndices=val.invalidVertexIndices;rec.components=val.components;rec.euler=val.euler;
+                                int pubNodes=0;
+                                yield return null;
+                                var stats=AsyncGPUReadback.Request(tree.PublishedStats);while(!stats.done)yield return null;
+                                if(!stats.hasError){var dd=stats.GetData<uint>();rec.leaves=new uint[9];for(int i=0;i<9;i++)rec.leaves[i]=dd[i];
+                                    if(dd.Length>13){rec.refined=checked((int)dd[12]);rec.coarsened=checked((int)dd[13]);}
+                                    if(dd.Length>14)pubNodes=checked((int)dd[14]);}
+                                int leafTotal=0;if(rec.leaves!=null)for(int li=0;li<rec.leaves.Length;li++)leafTotal=checked(leafTotal+(int)rec.leaves[li]);
+                                string lh=null;yield return null;yield return ReadLeafHash(leafTotal,pubNodes,h=>{lh=h;});
+                                rec.hierarchySHA256=lh;
+                                CubeLodDiagnostics cdm=null;yield return null;
+                                yield return CollectCubeDiagnostics(mp.test+"#"+mp.repeat,step,pubNodes,rec.refined,rec.coarsened,
+                                    val,v,ix,kk,x=>{cdm=x;});
+                                rec.cubeLod=cdm;
+                                mesh.Publish();
+                            }
+                        }
+                    }
+                }
+                records.Add(rec);
+                File.AppendAllText(Path.Combine(output,"cube-movement.jsonl"),JsonUtility.ToJson(rec)+"\n");
+                Mark($"cube-move {index}/{moves.Count} {mp.test} {mp.phase} pass={rec.meshValidationPassed} err={rec.error}");
+            }
+            if(records.Count>0){
+                int passed=0,failedV=0,errors=0;foreach(var r in records){if(r.error!=null)errors++;else if(r.meshValidationPassed)passed++;else failedV++;}
+                File.WriteAllText(Path.Combine(output,"cube-movement-summary.json"),"{\"samples\":"+records.Count+",\"meshValidationPassed\":"+passed+",\"meshValidationFailed\":"+failedV+",\"errors\":"+errors+",\"spatialPolicy\":\""+records[0].spatialPolicy+"\"}\n");
+            }
+            done=true;
         }
         void pulseUniformMesh(Record rec)
         {

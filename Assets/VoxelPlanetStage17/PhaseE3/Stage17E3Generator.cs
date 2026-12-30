@@ -108,6 +108,7 @@ namespace VoxelPlanetStage17.PhaseE3
         public uint RefineChildren { get; private set; }
         public uint RefineBalanceSplits { get; private set; }
         public bool RefineCapacityRejected { get; private set; }
+        public int RefineRestoreCount { get; private set; }
         public bool LocalRefinement { get => localRefinement; }
         public int LocalRefinePasses { get => localRefinePasses; }
         public void SetLocalRefinement(bool enabled,int passes=3) { localRefinement=enabled;localRefinePasses=Math.Max(1,Math.Min(8,passes)); }
@@ -183,7 +184,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 state.SetData(new uint[16]);
                 if(approachB)maxLevel.SetData(new uint[1]{0});
                 if(refineStats!=null)refineStats.SetData(new uint[8]);
-                RefineCandidates=RefinedCells=RefineRejectedCoarser=RefineRejectedMaxLevel=RefineChildren=RefineBalanceSplits=0;RefineCapacityRejected=false;refineTrace="";
+                RefineCandidates=RefinedCells=RefineRejectedCoarser=RefineRejectedMaxLevel=RefineChildren=RefineBalanceSplits=0;RefineCapacityRejected=false;RefineRestoreCount=0;refineTrace="";
                 var initialFaults=new uint[16];for(int i=8;i<16;i++)initialFaults[i]=uint.MaxValue;
                 faults.SetData(initialFaults);
                 shader.SetInt("_NodeCapacity",nodeCapacity);shader.SetInt("_LeafCapacity",leafCapacity);
@@ -299,6 +300,7 @@ namespace VoxelPlanetStage17.PhaseE3
                             shader.SetInt("_RestoreCellCount",checked((int)refineOriginalCount));
                             B(rst,"_State",state);shader.Dispatch(rst,1,1,1);
                             B(insh,"_CellKeys",cellKeys);Linear(clearh,1<<21);Linear(insh,surfaceCapacity);
+                            RefineRestoreCount++;
                         }
                     }
                     B(cc,"_CellKeys",cellKeys);B(vertices,"_CellKeys",cellKeys);B(count,"_CellKeys",cellKeys);B(emit,"_CellKeys",cellKeys);

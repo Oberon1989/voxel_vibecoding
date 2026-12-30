@@ -30,7 +30,8 @@ namespace VoxelPlanetStage17.PhaseC
         readonly long budget;
         readonly int initialNodes,initialLeaves,initialPairs;
         readonly Func<string,int,int,bool> rejectAllocation;
-        readonly ComputeBuffer emptyNodes,emptyState;
+        readonly ComputeBuffer emptyNodes,emptyState,zoneHalf;
+        CubeLodPolicy cubePolicy;
         Bank published,work;
         AsyncGPUReadbackRequest diagnosticRead,retirement;
         sealed class Packet
@@ -55,9 +56,20 @@ namespace VoxelPlanetStage17.PhaseC
         public ComputeBuffer PublishedPairState { get { return published?.NeighborState; } }
         public ComputeBuffer PublishedStats { get { return published?.Stats; } }
         public ComputeBuffer PublishedValidation { get { return published?.Validation; } }
+        // Diagnostic readback of the published balance-round split counts.
+        public uint[] ReadPublishedBalanceStats()
+        {
+            if(published==null || published.BalanceStats==null)return new uint[0];
+            var result=new uint[8];published.BalanceStats.GetData(result);return result;
+        }
         public int PublishedNodeCapacity { get { return published?.N??0; } }
         public int PublishedLeafCapacity { get { return published?.L??0; } }
         public int PublishedPairCapacity { get { return published?.P??0; } }
+        public SpatialLodPolicyMode SpatialPolicy { get { return cubePolicy!=null?SpatialLodPolicyMode.Cubic:SpatialLodPolicyMode.Radial; } }
+        public CubeLodPolicy CubePolicy { get { return cubePolicy; } }
+        // Selects the spatial LOD policy used by the GPU hierarchy classifier.
+        // null keeps the original radial PlayerLodPolicy regression control.
+        public void SetCubeLodPolicy(CubeLodPolicy policy) { cubePolicy=policy; }
 
         sealed class Bank : IDisposable
         {
@@ -121,7 +133,7 @@ namespace VoxelPlanetStage17.PhaseC
             this.initialNodes=initialNodes;this.initialLeaves=initialLeaves;this.initialPairs=initialPairs;
             budget=budgetBytes;this.rejectAllocation=rejectAllocation;Metrics.BudgetBytes=budget;
             emptyNodes=new ComputeBuffer(1,32);
-            try {emptyState=new ComputeBuffer(8,4);emptyState.SetData(new uint[8]);}
+            try {emptyState=new ComputeBuffer(8,4);emptyState.SetData(new uint[8]);zoneHalf=new ComputeBuffer(14,4);zoneHalf.SetData(new int[14]);}
             catch {emptyNodes.Dispose();throw;}
             UpdateMemory();
         }
@@ -173,12 +185,18 @@ namespace VoxelPlanetStage17.PhaseC
             s.SetInt("_Capacity",b.N);s.SetInt("_GroupCount",b.G);s.SetInt("_TargetLevel",13);
             s.SetInt("_Mode",2);s.SetInt("_Balancing",0);s.SetInt("_Reverse",reverse?1:0);
             s.SetInt("_DispatchBase",0);s.SetVector("_Player",new Vector4(player.x,player.y,player.z,0));
+            s.SetInt("_PolicyMode",cubePolicy!=null?1:0);
+            s.SetInt("_ZoneHysteresisCells",cubePolicy!=null?cubePolicy.HysteresisCells:0);
+            if(cubePolicy!=null){
+                zoneHalf.SetData(cubePolicy.HalfExtentTable());
+                s.SetInts("_PlayerFixed",CubeLodPolicy.PlayerFixed(player));
+            } else s.SetInts("_PlayerFixed",0,0,0);
             s.SetFloat("_Hysteresis",policy.Hysteresis);b.Thresholds.SetData(policy.CopyThresholds());
             var prev=published?.Nodes??emptyNodes;var prevState=published?.State??emptyState;
             Bind(s,K("Reset"),"_State",b.State);Bind(s,K("Roots"),"_State",b.State,"_Nodes",b.Nodes);
             Bind(s,K("Begin"),"_State",b.State);
             Bind(s,K("Classify"),"_State",b.State,"_Nodes",b.Nodes,"_Marks",b.Marks,
-                "_PreviousNodes",prev,"_PreviousState",prevState,"_Thresholds",b.Thresholds);
+                "_PreviousNodes",prev,"_PreviousState",prevState,"_Thresholds",b.Thresholds,"_ZoneHalf",zoneHalf);
             Bind(s,K("ScanBlocks"),"_Marks",b.Marks,"_Offsets",b.Offsets,"_Groups",b.Groups,"_State",b.State);
             Bind(s,K("ScanGroups"),"_Groups",b.Groups,"_State",b.State);
             Bind(s,K("Reserve"),"_State",b.State);
@@ -341,7 +359,7 @@ namespace VoxelPlanetStage17.PhaseC
             if(pending)diagnosticRead.WaitForCompletion();
             if(retiring)retirement.WaitForCompletion();
             if(published!=null){var barrier=AsyncGPUReadback.Request(published.State);barrier.WaitForCompletion();}
-            work?.Dispose();published?.Dispose();emptyNodes.Dispose();emptyState.Dispose();
+            work?.Dispose();published?.Dispose();emptyNodes.Dispose();emptyState.Dispose();zoneHalf.Dispose();
         }
     }
 }

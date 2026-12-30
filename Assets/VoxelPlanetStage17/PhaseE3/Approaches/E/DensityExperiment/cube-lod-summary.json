@@ -1,0 +1,3290 @@
+{
+  "document": "Cube-based adaptive LOD management for the Stage17 PhaseE3 Approach E voxel octree",
+  "branch": "feature/stage17-local-mixed-lod",
+  "generatedUtc": "2026-12-30T23:21:34.410344+00:00",
+  "baseCommit": "03dccbd",
+  "policy": {
+    "radialControl": "PlayerLodPolicy Euclidean distance thresholds with hysteresis; selected with STAGE17_PHASE_E3_SPATIAL_POLICY=radial (default).",
+    "cubicPolicy": "Nested axis-aligned cubic zones with Chebyshev distance; selected with STAGE17_PHASE_E3_SPATIAL_POLICY=cubic.",
+    "decisionRule": "A node at level L splits to L+1 when its box intersects the fixed-point cubic zone of level L+1 (max axis distance from player to box <= halfExtent[L+1]); hysteresis keeps a previously split node while distance <= (halfExtent + one target cell * hysteresisCells).",
+    "fixedPointScale": "1/1024 lattice (1/2048 world); all ownership tests are integer arithmetic on centered-lattice coordinates",
+    "hysteresisCellsDefault": 1,
+    "zoneTableDefault": [
+      {
+        "level": 6,
+        "latticeCellWidth": 128,
+        "worldCellSize": 64.0,
+        "halfExtentLattice": 32768,
+        "halfExtentWorld": 16384.0,
+        "cellsPerHalfExtent": 256,
+        "zoneSideWorld": 32768.0
+      },
+      {
+        "level": 7,
+        "latticeCellWidth": 64,
+        "worldCellSize": 32.0,
+        "halfExtentLattice": 2048,
+        "halfExtentWorld": 1024.0,
+        "cellsPerHalfExtent": 32,
+        "zoneSideWorld": 2048.0
+      },
+      {
+        "level": 8,
+        "latticeCellWidth": 32,
+        "worldCellSize": 16.0,
+        "halfExtentLattice": 1024,
+        "halfExtentWorld": 512.0,
+        "cellsPerHalfExtent": 32,
+        "zoneSideWorld": 1024.0
+      },
+      {
+        "level": 9,
+        "latticeCellWidth": 16,
+        "worldCellSize": 8.0,
+        "halfExtentLattice": 512,
+        "halfExtentWorld": 256.0,
+        "cellsPerHalfExtent": 32,
+        "zoneSideWorld": 512.0
+      },
+      {
+        "level": 10,
+        "latticeCellWidth": 8,
+        "worldCellSize": 4.0,
+        "halfExtentLattice": 256,
+        "halfExtentWorld": 128.0,
+        "cellsPerHalfExtent": 32,
+        "zoneSideWorld": 256.0
+      },
+      {
+        "level": 11,
+        "latticeCellWidth": 4,
+        "worldCellSize": 2.0,
+        "halfExtentLattice": 128,
+        "halfExtentWorld": 64.0,
+        "cellsPerHalfExtent": 32,
+        "zoneSideWorld": 128.0
+      },
+      {
+        "level": 12,
+        "latticeCellWidth": 2,
+        "worldCellSize": 1.0,
+        "halfExtentLattice": 64,
+        "halfExtentWorld": 32.0,
+        "cellsPerHalfExtent": 32,
+        "zoneSideWorld": 64.0
+      },
+      {
+        "level": 13,
+        "latticeCellWidth": 1,
+        "worldCellSize": 0.5,
+        "halfExtentLattice": 32,
+        "halfExtentWorld": 16.0,
+        "cellsPerHalfExtent": 32,
+        "zoneSideWorld": 32.0
+      }
+    ],
+    "uniformControlMapping": "CubeLodPolicy.Uniform(level) sets half extents that cover the whole domain for levels 6..level and 0 above; used for uniform probes and density sweeps.",
+    "integratedStages": [
+      "desired LOD selection (StageC4DynamicHierarchy.compute Classify, _PolicyMode=1)",
+      "octree refinement and coarsening (the same per-level classify loop; coarsening occurs when previous-split hysteresis no longer holds)",
+      "2:1 balance propagation (existing StageC4DynamicNeighbors MarkBalance rounds unchanged; applied after cubic classification)",
+      "neighbor discovery and pairs (existing StageC4DynamicNeighbors FindLeaf/Contact/FeatureOwner unchanged)",
+      "surface extraction cell selection (Approach E MarkLeaves/expansion consumes the same published octree)",
+      "transition handling (same Approach E seam/cap kernels; sees cubic octree levels through the shared cells)",
+      "capacity guard and restoration (unchanged; mesh refinement restore counter added for diagnostics)"
+    ]
+  },
+  "historical": {
+    "radialControl": {
+      "baselineRun": "e3-E-hist-25",
+      "previousRun": "e3-E-refine6-historical-01",
+      "newRun": "cube-historical-radial-01",
+      "samples": 11,
+      "passed": 11,
+      "baselineVsPrevious": {
+        "sameGeometryHashes": true,
+        "sameHierarchyHashes": true,
+        "sameCounts": true,
+        "sameValidation": true
+      },
+      "baselineVsNew": {
+        "sameGeometryHashes": true,
+        "sameHierarchyHashes": true,
+        "sameCounts": true,
+        "sameValidation": true
+      },
+      "hashes": [
+        "cbd9c0ba5560f070aa02a57af9f89e88a71fded618e99242db978b810e7a0062",
+        "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+        "cbd9c0ba5560f070aa02a57af9f89e88a71fded618e99242db978b810e7a0062",
+        "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+        "5f3cb567cbbbe8af229cb4370102d403a89c2411ffcb4363acc3ba7e4a4ececa",
+        "dcfd4dcb4005ab76daf15305f8061927a417b8167fb31fb01a4b38e9315caf36",
+        "19918b58359e4a60a2a6ff724352a521b95becf55cfa5c6b1433d9bac6f058d4",
+        "c5cdb465aa156ea4ba7728cdb2db2831062e4dac852a56554d32a56c540f551a",
+        "c70d7d667534873e4a5fb7c0b17e14a70cb69dece65679ffd03d5ce27fc6cf9f",
+        "504210f33639c525895bb813d60552e785a43c94fdb4711d4ecf35505b3a6942",
+        "14557e88baf26b2912fc71a900905395d38c213dcd68148d902ec1a70cc355a1"
+      ]
+    },
+    "cubic": {
+      "runs": [
+        "cube-historical-cubic-09",
+        "cube-historical-cubic-10"
+      ],
+      "samples": 11,
+      "passed": 11,
+      "geometryHashes": [
+        "cbd9c0ba5560f070aa02a57af9f89e88a71fded618e99242db978b810e7a0062",
+        "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+        "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+        "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+        "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+        "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+        "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+        "4b4e876b9aa569d7b51b345620af0414fa250b06fe3dd5a0663f08dd7ac14701",
+        "7fa92afafe701acf48843a76855a44a3d75de4a6419a301ba1fd24c58ef037bc",
+        "14b8467d4fd0babea088d0df8a6abde79b4416aba5103383064dd374cfcca221",
+        "27d86f251eb02a844fc7d82438f87b106bb43aeec36e453d729451b452d93ac6"
+      ],
+      "hierarchyHashes": [
+        "b4cd2ab9df6642dd3dedec8c4ec3ddf721c85afef65849d2244e51e6391d2167",
+        "0721463124d82fa213b8a2aedc85f15b54ab38632fbaa9bb0e358d179551a5de",
+        "0721463124d82fa213b8a2aedc85f15b54ab38632fbaa9bb0e358d179551a5de",
+        "0721463124d82fa213b8a2aedc85f15b54ab38632fbaa9bb0e358d179551a5de",
+        "0721463124d82fa213b8a2aedc85f15b54ab38632fbaa9bb0e358d179551a5de",
+        "0721463124d82fa213b8a2aedc85f15b54ab38632fbaa9bb0e358d179551a5de",
+        "0721463124d82fa213b8a2aedc85f15b54ab38632fbaa9bb0e358d179551a5de",
+        "547b0fce6df00e9d53b39a0d00cb2cbc48d5da33e5aa9f10487f3315024ad680",
+        "08d545dfa05c08c1e3c5cd05432a22faeb9cd7519eca2452d0c759e1c5a1a89d",
+        "308d27cb7b90076b630b87e78d43b8c4029ed42377657e9ac77a36a04dda0b22",
+        "6008ccb985eaf9682644c2a32976ba2de58284c6345cf64ab2fb73654387beaf"
+      ],
+      "freshProcessDeterminism09vs10": {
+        "sameGeometryHashes": true,
+        "sameHierarchyHashes": true,
+        "sameCounts": true,
+        "sameValidation": true
+      },
+      "sameAsEarlierRun03Geometry": true
+    }
+  },
+  "uniformControl": {
+    "radialRun": "cube-uniform-radial-01",
+    "cubicRun": "cube-uniform-01",
+    "baselineRun": "e3-E-refine6-uniform-01",
+    "radialVsCubic": {
+      "sameStatuses": true,
+      "sameHashes": true,
+      "sameCounts": true,
+      "statuses": [
+        {
+          "level": 5,
+          "status": "VALIDATED",
+          "geometryHash": "cbd9c0ba5560f070aa02a57af9f89e88a71fded618e99242db978b810e7a0062",
+          "vertices": 272,
+          "triangles": 540,
+          "leaves": [
+            512,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 6,
+          "status": "VALIDATED",
+          "geometryHash": "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+          "vertices": 1160,
+          "triangles": 2316,
+          "leaves": [
+            0,
+            4096,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 7,
+          "status": "VALIDATED",
+          "geometryHash": "dcfd4dcb4005ab76daf15305f8061927a417b8167fb31fb01a4b38e9315caf36",
+          "vertices": 4616,
+          "triangles": 9228,
+          "leaves": [
+            0,
+            0,
+            32768,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 8,
+          "status": "VALIDATED",
+          "geometryHash": "1b3c8cc74f79a9e06f801b9b12dbcde4e9bc163516cb3208c767b7ac317fa543",
+          "vertices": 18416,
+          "triangles": 36828,
+          "leaves": [
+            0,
+            0,
+            0,
+            262144,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 9,
+          "status": "VALIDATED",
+          "geometryHash": "858dea971f72db8916ce02f7c58a8025ae602781479833c9fc968cf89de11071",
+          "vertices": 73688,
+          "triangles": 147372,
+          "leaves": [
+            0,
+            0,
+            0,
+            0,
+            2097152,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 10,
+          "status": "VALIDATED",
+          "geometryHash": "475a635bb2631fed38f16c3309f69baa25f93da3493b8621a201229ec9727bd9",
+          "vertices": 294296,
+          "triangles": 588588,
+          "leaves": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            16777216,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 11,
+          "status": "UNSUPPORTED_CAPACITY_REJECTED",
+          "geometryHash": "",
+          "vertices": 0,
+          "triangles": 0,
+          "leaves": []
+        },
+        {
+          "level": 12,
+          "status": "UNSUPPORTED_CAPACITY_REJECTED",
+          "geometryHash": "",
+          "vertices": 0,
+          "triangles": 0,
+          "leaves": []
+        },
+        {
+          "level": 13,
+          "status": "UNSUPPORTED_CAPACITY_REJECTED",
+          "geometryHash": "",
+          "vertices": 0,
+          "triangles": 0,
+          "leaves": []
+        }
+      ]
+    },
+    "baselineVsCubic": {
+      "sameStatuses": true,
+      "sameHashes": true,
+      "sameCounts": true,
+      "statuses": [
+        {
+          "level": 5,
+          "status": "VALIDATED",
+          "geometryHash": "cbd9c0ba5560f070aa02a57af9f89e88a71fded618e99242db978b810e7a0062",
+          "vertices": 272,
+          "triangles": 540,
+          "leaves": [
+            512,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 6,
+          "status": "VALIDATED",
+          "geometryHash": "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+          "vertices": 1160,
+          "triangles": 2316,
+          "leaves": [
+            0,
+            4096,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 7,
+          "status": "VALIDATED",
+          "geometryHash": "dcfd4dcb4005ab76daf15305f8061927a417b8167fb31fb01a4b38e9315caf36",
+          "vertices": 4616,
+          "triangles": 9228,
+          "leaves": [
+            0,
+            0,
+            32768,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 8,
+          "status": "VALIDATED",
+          "geometryHash": "1b3c8cc74f79a9e06f801b9b12dbcde4e9bc163516cb3208c767b7ac317fa543",
+          "vertices": 18416,
+          "triangles": 36828,
+          "leaves": [
+            0,
+            0,
+            0,
+            262144,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 9,
+          "status": "VALIDATED",
+          "geometryHash": "858dea971f72db8916ce02f7c58a8025ae602781479833c9fc968cf89de11071",
+          "vertices": 73688,
+          "triangles": 147372,
+          "leaves": [
+            0,
+            0,
+            0,
+            0,
+            2097152,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 10,
+          "status": "VALIDATED",
+          "geometryHash": "475a635bb2631fed38f16c3309f69baa25f93da3493b8621a201229ec9727bd9",
+          "vertices": 294296,
+          "triangles": 588588,
+          "leaves": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            16777216,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "level": 11,
+          "status": "UNSUPPORTED_CAPACITY_REJECTED",
+          "geometryHash": "",
+          "vertices": 0,
+          "triangles": 0,
+          "leaves": []
+        },
+        {
+          "level": 12,
+          "status": "UNSUPPORTED_CAPACITY_REJECTED",
+          "geometryHash": "",
+          "vertices": 0,
+          "triangles": 0,
+          "leaves": []
+        },
+        {
+          "level": 13,
+          "status": "UNSUPPORTED_CAPACITY_REJECTED",
+          "geometryHash": "",
+          "vertices": 0,
+          "triangles": 0,
+          "leaves": []
+        }
+      ]
+    },
+    "cubicDiagnostics": {
+      "samples": 6,
+      "balanced2to1": 6,
+      "maxObservedLodDifference": 0
+    }
+  },
+  "route05": {
+    "field": "route-05 noise field (A 0.15/0.05/0.015, same k/phases as prior evidence)",
+    "radialOffNewRun": {
+      "run": "cube-radial-route-05-field-01",
+      "samples": 59,
+      "passed": 59,
+      "failed": 0,
+      "failedSteps": [],
+      "failedStepDetails": [],
+      "maxNodeHighWater": 17467936,
+      "maxLeafHighWater": 15284508,
+      "maxHierarchyAllocatedBytes": 1647184512,
+      "maxHierarchyPeakBytes": 1647184512,
+      "maxMeshAllocatedBytes": 497569936,
+      "maxVertices": 213108,
+      "maxTriangles": 420096,
+      "maxDistinctOutputLevels": 6,
+      "totalTransitionTriangles": 147552,
+      "totalRefinedCells": 0,
+      "refineCapacityRejectedSamples": 0,
+      "refineRestoreCount": 0,
+      "exitCode": 0,
+      "processId": 5216
+    },
+    "radialOffBaseline": {
+      "run": "e3-E-refine-final-route-05-default",
+      "samples": 59,
+      "passed": 59,
+      "failed": 0,
+      "failedSteps": [],
+      "failedStepDetails": [],
+      "maxNodeHighWater": 17467936,
+      "maxLeafHighWater": 15284508,
+      "maxHierarchyAllocatedBytes": 1647184512,
+      "maxHierarchyPeakBytes": 1647184512,
+      "maxMeshAllocatedBytes": 497569936,
+      "maxVertices": 213108,
+      "maxTriangles": 420096,
+      "maxDistinctOutputLevels": 6,
+      "totalTransitionTriangles": 147552,
+      "totalRefinedCells": 0,
+      "refineCapacityRejectedSamples": 0,
+      "refineRestoreCount": 0,
+      "exitCode": 0,
+      "processId": 24624
+    },
+    "radialOnBaseline": {
+      "run": "e3-E-refine6-route-05",
+      "samples": 59,
+      "passed": 59,
+      "failed": 0,
+      "failedSteps": [],
+      "failedStepDetails": [],
+      "maxNodeHighWater": 17467936,
+      "maxLeafHighWater": 15284508,
+      "maxHierarchyAllocatedBytes": 1647184512,
+      "maxHierarchyPeakBytes": 1647184512,
+      "maxMeshAllocatedBytes": 497569936,
+      "maxVertices": 213188,
+      "maxTriangles": 420220,
+      "maxDistinctOutputLevels": 6,
+      "totalTransitionTriangles": 152596,
+      "totalRefinedCells": 594,
+      "refineCapacityRejectedSamples": 0,
+      "refineRestoreCount": 0,
+      "exitCode": 0,
+      "processId": 26292
+    },
+    "cubicOff": {
+      "run": "cube-route-05-field-off-01",
+      "samples": 59,
+      "passed": 59,
+      "failed": 0,
+      "failedSteps": [],
+      "failedStepDetails": [],
+      "maxNodeHighWater": 1540416,
+      "maxLeafHighWater": 1347928,
+      "maxHierarchyAllocatedBytes": 138510976,
+      "maxHierarchyPeakBytes": 138510976,
+      "maxMeshAllocatedBytes": 365716624,
+      "maxVertices": 43721,
+      "maxTriangles": 83638,
+      "maxDistinctOutputLevels": 7,
+      "totalTransitionTriangles": 67366,
+      "totalRefinedCells": 0,
+      "refineCapacityRejectedSamples": 0,
+      "refineRestoreCount": 0,
+      "exitCode": 0,
+      "processId": 26664,
+      "diagnostics": {
+        "samples": 59,
+        "balanced2to1": 59,
+        "maxObservedLodDifference": 1,
+        "totalNeighborPairsFace": 63389196,
+        "totalNeighborPairsEdge": 124611072,
+        "totalNeighborPairsCorner": 81651316,
+        "cpuValidationExecuted": 0,
+        "cpuMatchesGpu": 0,
+        "cpuBalanced": 0
+      },
+      "maxNodeSnapshot": {
+        "step": 29,
+        "test": "D-surface",
+        "player": {
+          "x": 364.159912109375,
+          "y": 0.0,
+          "z": -364.1600341796875
+        },
+        "leafCountPerLod": [
+          0,
+          0,
+          18016,
+          95032,
+          145928,
+          265778,
+          264792,
+          262174,
+          296208
+        ],
+        "internalCountPerLod": [
+          512,
+          4096,
+          14752,
+          22984,
+          37944,
+          37774,
+          37400,
+          37026,
+          0
+        ],
+        "refinementCount": 109064,
+        "coarseningCount": 103864,
+        "balancePropagationCount": 0,
+        "zones": [
+          {
+            "level": 6,
+            "desiredLod": 6,
+            "halfExtentLattice": 32768.0,
+            "halfExtentWorld": 16384.0,
+            "cellsPerHalfExtent": 256.0,
+            "worldCellSize": 64.0,
+            "minWorld": [
+              -16019.840087890625,
+              -16384.0,
+              -16748.160034179688
+            ],
+            "maxWorld": [
+              16748.159912109375,
+              16384.0,
+              16019.839965820312
+            ],
+            "nodesIntersecting": 1540416,
+            "nodesFullyInside": 1540416,
+            "nodesCrossingBoundary": 0
+          },
+          {
+            "level": 7,
+            "desiredLod": 7,
+            "halfExtentLattice": 2048.0,
+            "halfExtentWorld": 1024.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 32.0,
+            "minWorld": [
+              -659.840087890625,
+              -1024.0,
+              -1388.1600341796875
+            ],
+            "maxWorld": [
+              1388.159912109375,
+              1024.0,
+              659.8399658203125
+            ],
+            "nodesIntersecting": 1540416,
+            "nodesFullyInside": 1540416,
+            "nodesCrossingBoundary": 0
+          },
+          {
+            "level": 8,
+            "desiredLod": 8,
+            "halfExtentLattice": 1024.0,
+            "halfExtentWorld": 512.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 16.0,
+            "minWorld": [
+              -147.840087890625,
+              -512.0,
+              -876.1600341796875
+            ],
+            "maxWorld": [
+              876.159912109375,
+              512.0,
+              147.8399658203125
+            ],
+            "nodesIntersecting": 1514256,
+            "nodesFullyInside": 1507208,
+            "nodesCrossingBoundary": 7048
+          },
+          {
+            "level": 9,
+            "desiredLod": 9,
+            "halfExtentLattice": 512.0,
+            "halfExtentWorld": 256.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 8.0,
+            "minWorld": [
+              108.159912109375,
+              -256.0,
+              -620.1600341796875
+            ],
+            "maxWorld": [
+              620.159912109375,
+              256.0,
+              -108.1600341796875
+            ],
+            "nodesIntersecting": 1399430,
+            "nodesFullyInside": 1383780,
+            "nodesCrossingBoundary": 15650
+          },
+          {
+            "level": 10,
+            "desiredLod": 10,
+            "halfExtentLattice": 256.0,
+            "halfExtentWorld": 128.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 4.0,
+            "minWorld": [
+              236.159912109375,
+              -128.0,
+              -492.1600341796875
+            ],
+            "maxWorld": [
+              492.159912109375,
+              128.0,
+              -236.1600341796875
+            ],
+            "nodesIntersecting": 1219674,
+            "nodesFullyInside": 1186398,
+            "nodesCrossingBoundary": 33276
+          },
+          {
+            "level": 11,
+            "desiredLod": 11,
+            "halfExtentLattice": 128.0,
+            "halfExtentWorld": 64.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 2.0,
+            "minWorld": [
+              300.159912109375,
+              -64.0,
+              -428.1600341796875
+            ],
+            "maxWorld": [
+              428.159912109375,
+              64.0,
+              -300.1600341796875
+            ],
+            "nodesIntersecting": 917490,
+            "nodesFullyInside": 884206,
+            "nodesCrossingBoundary": 33284
+          },
+          {
+            "level": 12,
+            "desiredLod": 12,
+            "halfExtentLattice": 64.0,
+            "halfExtentWorld": 32.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 1.0,
+            "minWorld": [
+              332.159912109375,
+              -32.0,
+              -396.1600341796875
+            ],
+            "maxWorld": [
+              396.159912109375,
+              32.0,
+              -332.1600341796875
+            ],
+            "nodesIntersecting": 618298,
+            "nodesFullyInside": 585006,
+            "nodesCrossingBoundary": 33292
+          },
+          {
+            "level": 13,
+            "desiredLod": 13,
+            "halfExtentLattice": 32.0,
+            "halfExtentWorld": 16.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 0.5,
+            "minWorld": [
+              348.159912109375,
+              -16.0,
+              -380.1600341796875
+            ],
+            "maxWorld": [
+              380.159912109375,
+              16.0,
+              -348.1600341796875
+            ],
+            "nodesIntersecting": 322086,
+            "nodesFullyInside": 288798,
+            "nodesCrossingBoundary": 33288
+          }
+        ],
+        "surface": {
+          "vertexCountPerLod": [
+            0,
+            0,
+            2422,
+            7289,
+            7122,
+            7294,
+            7264,
+            6683,
+            4071
+          ],
+          "triangleMinLevelCounts": [
+            0,
+            0,
+            4828,
+            13949,
+            13476,
+            13775,
+            13807,
+            12769,
+            7840
+          ],
+          "triangleMaxLevelCounts": [
+            0,
+            0,
+            4359,
+            13866,
+            13500,
+            13774,
+            13848,
+            12895,
+            8202
+          ],
+          "regularTriangles": 77516,
+          "transitionTriangles": 2928,
+          "distinctOutputLevels": 7,
+          "minOutputLod": 7,
+          "maxOutputLod": 13,
+          "transitionSignatureKeys": [
+            777,
+            778,
+            788,
+            888,
+            889,
+            899,
+            999,
+            1000,
+            1010,
+            1110,
+            1111,
+            1121,
+            1221,
+            1222,
+            1232,
+            1332,
+            1333,
+            1343,
+            1443
+          ],
+          "transitionSignatureCounts": [
+            4359,
+            207,
+            262,
+            13397,
+            225,
+            327,
+            12948,
+            215,
+            313,
+            13246,
+            211,
+            318,
+            13319,
+            189,
+            299,
+            12407,
+            132,
+            230,
+            7840
+          ],
+          "vertices": 42145,
+          "triangles": 80444
+        },
+        "capacity": {
+          "nodeBufferUsage": 49293312,
+          "publishedNodeCount": 1540416,
+          "nodeCapacity": 1572864,
+          "nodeHighWater": 1540416,
+          "nodeHeadroom": 32448,
+          "leafBufferUsage": 5391712,
+          "leafHighWater": 1347928,
+          "leafCapacity": 1572864,
+          "leafHeadroom": 224936,
+          "surfaceBufferUsage": 42145,
+          "indexBufferUsage": 241332,
+          "surfaceCapacity": 1048576,
+          "indexCapacity": 16777216,
+          "hierarchyAllocatedBytes": 138510976,
+          "hierarchyPeakBytes": 138510976,
+          "meshAllocatedBytes": 365716624,
+          "meshPeakBytes": 365716624,
+          "totalPeakBytes": 504227600,
+          "budgetBytes": 5368709120,
+          "budgetHeadroomBytes": 5230198144,
+          "growthEvents": 0,
+          "refineCapacityRejected": false,
+          "refineRestoreCount": 0,
+          "capacityRejections": "none;restores=0"
+        },
+        "neighbors": {
+          "facePairs": 3987387,
+          "edgePairs": 7863434,
+          "cornerPairs": 5169028,
+          "faceBalanceViolations": 0,
+          "edgeBalanceViolations": 0,
+          "cornerBalanceViolations": 0,
+          "totalBalanceViolations": 0,
+          "totalUnorderedPairs": 17019849,
+          "directedContacts": 34257714,
+          "directedContactMismatch": 0,
+          "maxObservedLodDifference": 1,
+          "balanced2to1": true,
+          "source": "GPU diagnostic pass over published nodes"
+        }
+      }
+    },
+    "cubicOn": {
+      "run": "cube-route-05-field-on-01",
+      "samples": 59,
+      "passed": 59,
+      "failed": 0,
+      "failedSteps": [],
+      "failedStepDetails": [],
+      "maxNodeHighWater": 1540416,
+      "maxLeafHighWater": 1347928,
+      "maxHierarchyAllocatedBytes": 138510976,
+      "maxHierarchyPeakBytes": 138510976,
+      "maxMeshAllocatedBytes": 365716624,
+      "maxVertices": 43952,
+      "maxTriangles": 83982,
+      "maxDistinctOutputLevels": 7,
+      "totalTransitionTriangles": 72107,
+      "totalRefinedCells": 618,
+      "refineCapacityRejectedSamples": 0,
+      "refineRestoreCount": 0,
+      "exitCode": 0,
+      "processId": 20580,
+      "diagnostics": {
+        "samples": 59,
+        "balanced2to1": 59,
+        "maxObservedLodDifference": 1,
+        "totalNeighborPairsFace": 63389196,
+        "totalNeighborPairsEdge": 124611072,
+        "totalNeighborPairsCorner": 81651316,
+        "cpuValidationExecuted": 0,
+        "cpuMatchesGpu": 0,
+        "cpuBalanced": 0
+      },
+      "maxNodeSnapshot": {
+        "step": 29,
+        "test": "D-surface",
+        "player": {
+          "x": 364.159912109375,
+          "y": 0.0,
+          "z": -364.1600341796875
+        },
+        "leafCountPerLod": [
+          0,
+          0,
+          18016,
+          95032,
+          145928,
+          265778,
+          264792,
+          262174,
+          296208
+        ],
+        "internalCountPerLod": [
+          512,
+          4096,
+          14752,
+          22984,
+          37944,
+          37774,
+          37400,
+          37026,
+          0
+        ],
+        "refinementCount": 109064,
+        "coarseningCount": 103864,
+        "balancePropagationCount": 0,
+        "zones": [
+          {
+            "level": 6,
+            "desiredLod": 6,
+            "halfExtentLattice": 32768.0,
+            "halfExtentWorld": 16384.0,
+            "cellsPerHalfExtent": 256.0,
+            "worldCellSize": 64.0,
+            "minWorld": [
+              -16019.840087890625,
+              -16384.0,
+              -16748.160034179688
+            ],
+            "maxWorld": [
+              16748.159912109375,
+              16384.0,
+              16019.839965820312
+            ],
+            "nodesIntersecting": 1540416,
+            "nodesFullyInside": 1540416,
+            "nodesCrossingBoundary": 0
+          },
+          {
+            "level": 7,
+            "desiredLod": 7,
+            "halfExtentLattice": 2048.0,
+            "halfExtentWorld": 1024.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 32.0,
+            "minWorld": [
+              -659.840087890625,
+              -1024.0,
+              -1388.1600341796875
+            ],
+            "maxWorld": [
+              1388.159912109375,
+              1024.0,
+              659.8399658203125
+            ],
+            "nodesIntersecting": 1540416,
+            "nodesFullyInside": 1540416,
+            "nodesCrossingBoundary": 0
+          },
+          {
+            "level": 8,
+            "desiredLod": 8,
+            "halfExtentLattice": 1024.0,
+            "halfExtentWorld": 512.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 16.0,
+            "minWorld": [
+              -147.840087890625,
+              -512.0,
+              -876.1600341796875
+            ],
+            "maxWorld": [
+              876.159912109375,
+              512.0,
+              147.8399658203125
+            ],
+            "nodesIntersecting": 1514256,
+            "nodesFullyInside": 1507208,
+            "nodesCrossingBoundary": 7048
+          },
+          {
+            "level": 9,
+            "desiredLod": 9,
+            "halfExtentLattice": 512.0,
+            "halfExtentWorld": 256.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 8.0,
+            "minWorld": [
+              108.159912109375,
+              -256.0,
+              -620.1600341796875
+            ],
+            "maxWorld": [
+              620.159912109375,
+              256.0,
+              -108.1600341796875
+            ],
+            "nodesIntersecting": 1399430,
+            "nodesFullyInside": 1383780,
+            "nodesCrossingBoundary": 15650
+          },
+          {
+            "level": 10,
+            "desiredLod": 10,
+            "halfExtentLattice": 256.0,
+            "halfExtentWorld": 128.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 4.0,
+            "minWorld": [
+              236.159912109375,
+              -128.0,
+              -492.1600341796875
+            ],
+            "maxWorld": [
+              492.159912109375,
+              128.0,
+              -236.1600341796875
+            ],
+            "nodesIntersecting": 1219674,
+            "nodesFullyInside": 1186398,
+            "nodesCrossingBoundary": 33276
+          },
+          {
+            "level": 11,
+            "desiredLod": 11,
+            "halfExtentLattice": 128.0,
+            "halfExtentWorld": 64.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 2.0,
+            "minWorld": [
+              300.159912109375,
+              -64.0,
+              -428.1600341796875
+            ],
+            "maxWorld": [
+              428.159912109375,
+              64.0,
+              -300.1600341796875
+            ],
+            "nodesIntersecting": 917490,
+            "nodesFullyInside": 884206,
+            "nodesCrossingBoundary": 33284
+          },
+          {
+            "level": 12,
+            "desiredLod": 12,
+            "halfExtentLattice": 64.0,
+            "halfExtentWorld": 32.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 1.0,
+            "minWorld": [
+              332.159912109375,
+              -32.0,
+              -396.1600341796875
+            ],
+            "maxWorld": [
+              396.159912109375,
+              32.0,
+              -332.1600341796875
+            ],
+            "nodesIntersecting": 618298,
+            "nodesFullyInside": 585006,
+            "nodesCrossingBoundary": 33292
+          },
+          {
+            "level": 13,
+            "desiredLod": 13,
+            "halfExtentLattice": 32.0,
+            "halfExtentWorld": 16.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 0.5,
+            "minWorld": [
+              348.159912109375,
+              -16.0,
+              -380.1600341796875
+            ],
+            "maxWorld": [
+              380.159912109375,
+              16.0,
+              -348.1600341796875
+            ],
+            "nodesIntersecting": 322086,
+            "nodesFullyInside": 288798,
+            "nodesCrossingBoundary": 33288
+          }
+        ],
+        "surface": {
+          "vertexCountPerLod": [
+            0,
+            0,
+            2422,
+            7273,
+            7281,
+            7382,
+            7264,
+            6683,
+            4071
+          ],
+          "triangleMinLevelCounts": [
+            0,
+            0,
+            4828,
+            13945,
+            13705,
+            13894,
+            13807,
+            12769,
+            7840
+          ],
+          "triangleMaxLevelCounts": [
+            0,
+            0,
+            4359,
+            13730,
+            13776,
+            13978,
+            13848,
+            12895,
+            8202
+          ],
+          "regularTriangles": 77643,
+          "transitionTriangles": 3145,
+          "distinctOutputLevels": 7,
+          "minOutputLod": 7,
+          "maxOutputLod": 13,
+          "transitionSignatureKeys": [
+            777,
+            778,
+            788,
+            888,
+            889,
+            899,
+            999,
+            1000,
+            1010,
+            1110,
+            1111,
+            1121,
+            1221,
+            1222,
+            1232,
+            1332,
+            1333,
+            1343,
+            1443
+          ],
+          "transitionSignatureCounts": [
+            4359,
+            207,
+            262,
+            13261,
+            281,
+            403,
+            13092,
+            255,
+            358,
+            13365,
+            211,
+            318,
+            13319,
+            189,
+            299,
+            12407,
+            132,
+            230,
+            7840
+          ],
+          "vertices": 42376,
+          "triangles": 80788
+        },
+        "capacity": {
+          "nodeBufferUsage": 49293312,
+          "publishedNodeCount": 1540416,
+          "nodeCapacity": 1572864,
+          "nodeHighWater": 1540416,
+          "nodeHeadroom": 32448,
+          "leafBufferUsage": 5391712,
+          "leafHighWater": 1347928,
+          "leafCapacity": 1572864,
+          "leafHeadroom": 224936,
+          "surfaceBufferUsage": 42376,
+          "indexBufferUsage": 242364,
+          "surfaceCapacity": 1048576,
+          "indexCapacity": 16777216,
+          "hierarchyAllocatedBytes": 138510976,
+          "hierarchyPeakBytes": 138510976,
+          "meshAllocatedBytes": 365716624,
+          "meshPeakBytes": 365716624,
+          "totalPeakBytes": 504227600,
+          "budgetBytes": 5368709120,
+          "budgetHeadroomBytes": 5230198144,
+          "growthEvents": 0,
+          "refineCapacityRejected": false,
+          "refineRestoreCount": 0,
+          "capacityRejections": "none;restores=0"
+        },
+        "neighbors": {
+          "facePairs": 3987387,
+          "edgePairs": 7863434,
+          "cornerPairs": 5169028,
+          "faceBalanceViolations": 0,
+          "edgeBalanceViolations": 0,
+          "cornerBalanceViolations": 0,
+          "totalBalanceViolations": 0,
+          "totalUnorderedPairs": 17019849,
+          "directedContacts": 34257714,
+          "directedContactMismatch": 0,
+          "maxObservedLodDifference": 1,
+          "balanced2to1": true,
+          "source": "GPU diagnostic pass over published nodes"
+        }
+      }
+    },
+    "radialControlExactMatchBaseline": true,
+    "cubicOffOnGeometryIdentical": false,
+    "cubicOffOnNote": "With the route-05 field, cubic refine-on found complex cells and refined 618 cells; both runs pass 59/59 and hierarchy bytes are unchanged. Geometry hashes differ only where cells were refined (max vertices 43952 vs 43721)."
+  },
+  "route03": {
+    "field": "route-03 noise field (A 0.8/0.35/0.12, same k/phases as prior evidence)",
+    "radialOffBaseline": {
+      "run": "e3-E-refine-final-route-03-default",
+      "samples": 59,
+      "passed": 49,
+      "failed": 10,
+      "failedSteps": [
+        13,
+        14,
+        15,
+        20,
+        27,
+        28,
+        29,
+        32,
+        33,
+        34
+      ],
+      "failedStepDetails": [
+        {
+          "step": 13,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -900.0
+          },
+          "activeLevels": "L8,L9,L10",
+          "nonManifoldEdges": 1,
+          "flippedTriangles": 1,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 14,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -800.0
+          },
+          "activeLevels": "L8,L9,L10",
+          "nonManifoldEdges": 1,
+          "flippedTriangles": 1,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 15,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -725.0
+          },
+          "activeLevels": "L8,L9,L10",
+          "nonManifoldEdges": 1,
+          "flippedTriangles": 1,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 20,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -535.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 2,
+          "flippedTriangles": 3,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 27,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 257.49993896484375,
+            "y": 0.0,
+            "z": -446.0031433105469
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 1,
+          "flippedTriangles": 1,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 28,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 313.5121154785156,
+            "y": 0.0,
+            "z": -408.5770263671875
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 1,
+          "flippedTriangles": 1,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 29,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 364.159912109375,
+            "y": 0.0,
+            "z": -364.1600341796875
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 1,
+          "flippedTriangles": 1,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 32,
+          "test": "F-roots",
+          "lodPosition": {
+            "x": 497.4518127441406,
+            "y": 0.0,
+            "z": -133.291748046875
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 2,
+          "flippedTriangles": 3,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 33,
+          "test": "F-roots",
+          "lodPosition": {
+            "x": 515.0,
+            "y": 0.0,
+            "z": 1.5348196029663086e-05
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 4,
+          "flippedTriangles": 5,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 2,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 34,
+          "test": "F-roots",
+          "lodPosition": {
+            "x": 497.4518127441406,
+            "y": 0.0,
+            "z": 133.29173278808594
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 2,
+          "flippedTriangles": 4,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        }
+      ],
+      "maxNodeHighWater": 17467936,
+      "maxLeafHighWater": 15284508,
+      "maxHierarchyAllocatedBytes": 1647184512,
+      "maxHierarchyPeakBytes": 1647184512,
+      "maxMeshAllocatedBytes": 497569936,
+      "maxVertices": 214233,
+      "maxTriangles": 422126,
+      "maxDistinctOutputLevels": 6,
+      "totalTransitionTriangles": 148539,
+      "totalRefinedCells": 0,
+      "refineCapacityRejectedSamples": 0,
+      "refineRestoreCount": 0,
+      "exitCode": 1,
+      "processId": 20500
+    },
+    "radialOnBaseline": {
+      "run": "e3-E-refine6-route-03",
+      "samples": 59,
+      "passed": 39,
+      "failed": 20,
+      "failedSteps": [
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        36,
+        46,
+        47,
+        52,
+        56
+      ],
+      "failedStepDetails": [
+        {
+          "step": 16,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -650.0
+          },
+          "activeLevels": "L8,L9,L10,L11",
+          "nonManifoldEdges": 2,
+          "flippedTriangles": 3,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 327
+        },
+        {
+          "step": 17,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -600.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 331
+        },
+        {
+          "step": 18,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -570.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 328
+        },
+        {
+          "step": 19,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -550.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 326
+        },
+        {
+          "step": 20,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -535.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 324
+        },
+        {
+          "step": 21,
+          "test": "C-close",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -515.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 319
+        },
+        {
+          "step": 22,
+          "test": "C-close",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -505.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 319
+        },
+        {
+          "step": 23,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -515.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 319
+        },
+        {
+          "step": 24,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 67.220947265625,
+            "y": 0.0,
+            "z": -510.5941162109375
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 323
+        },
+        {
+          "step": 25,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 133.29171752929688,
+            "y": 0.0,
+            "z": -497.4518127441406
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 319
+        },
+        {
+          "step": 26,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 197.08192443847656,
+            "y": 0.0,
+            "z": -475.7979431152344
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 289
+        },
+        {
+          "step": 27,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 257.49993896484375,
+            "y": 0.0,
+            "z": -446.0031433105469
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 255
+        },
+        {
+          "step": 28,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 313.5121154785156,
+            "y": 0.0,
+            "z": -408.5770263671875
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 260
+        },
+        {
+          "step": 29,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 364.159912109375,
+            "y": 0.0,
+            "z": -364.1600341796875
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 234
+        },
+        {
+          "step": 30,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 408.57696533203125,
+            "y": 0.0,
+            "z": -313.51220703125
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 255
+        },
+        {
+          "step": 36,
+          "test": "G-retreat",
+          "lodPosition": {
+            "x": 779.4228515625,
+            "y": 0.0,
+            "z": 450.00006103515625
+          },
+          "activeLevels": "L7,L8,L9,L10",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 224
+        },
+        {
+          "step": 46,
+          "test": "H-after-refinement",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -515.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 319
+        },
+        {
+          "step": 47,
+          "test": "H-stationary-refined",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -515.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 319
+        },
+        {
+          "step": 52,
+          "test": "H-repeat-approach-cycle1",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -515.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 319
+        },
+        {
+          "step": 56,
+          "test": "H-repeat-approach-cycle2",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -515.0
+          },
+          "activeLevels": "L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 319
+        }
+      ],
+      "maxNodeHighWater": 17467936,
+      "maxLeafHighWater": 15284508,
+      "maxHierarchyAllocatedBytes": 1647184512,
+      "maxHierarchyPeakBytes": 1647184512,
+      "maxMeshAllocatedBytes": 497569936,
+      "maxVertices": 216195,
+      "maxTriangles": 425036,
+      "maxDistinctOutputLevels": 6,
+      "totalTransitionTriangles": 220874,
+      "totalRefinedCells": 9294,
+      "refineCapacityRejectedSamples": 0,
+      "refineRestoreCount": 0,
+      "exitCode": 1,
+      "processId": 24880
+    },
+    "cubicOff": {
+      "run": "cube-route-03-off-01",
+      "samples": 59,
+      "passed": 53,
+      "failed": 6,
+      "failedSteps": [
+        7,
+        17,
+        18,
+        25,
+        30,
+        33
+      ],
+      "failedStepDetails": [
+        {
+          "step": 7,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -1500.0
+          },
+          "activeLevels": "L6,L7",
+          "nonManifoldEdges": 2,
+          "flippedTriangles": 3,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 17,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -600.0
+          },
+          "activeLevels": "L6,L7,L8,L9,L10",
+          "nonManifoldEdges": 1,
+          "flippedTriangles": 1,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 18,
+          "test": "B-approach",
+          "lodPosition": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": -570.0
+          },
+          "activeLevels": "L7,L8,L9,L10,L11",
+          "nonManifoldEdges": 1,
+          "flippedTriangles": 1,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 25,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 133.29171752929688,
+            "y": 0.0,
+            "z": -497.4518127441406
+          },
+          "activeLevels": "L7,L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 1,
+          "flippedTriangles": 1,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 30,
+          "test": "D-surface",
+          "lodPosition": {
+            "x": 408.57696533203125,
+            "y": 0.0,
+            "z": -313.51220703125
+          },
+          "activeLevels": "L7,L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 2,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        },
+        {
+          "step": 33,
+          "test": "F-roots",
+          "lodPosition": {
+            "x": 515.0,
+            "y": 0.0,
+            "z": 1.5348196029663086e-05
+          },
+          "activeLevels": "L7,L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 1,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 0,
+          "degenerateTriangles": 0,
+          "refinedCells": 0
+        }
+      ],
+      "maxNodeHighWater": 1540416,
+      "maxLeafHighWater": 1347928,
+      "maxHierarchyAllocatedBytes": 138510976,
+      "maxHierarchyPeakBytes": 138510976,
+      "maxMeshAllocatedBytes": 365716624,
+      "maxVertices": 44278,
+      "maxTriangles": 84564,
+      "maxDistinctOutputLevels": 7,
+      "totalTransitionTriangles": 68504,
+      "totalRefinedCells": 0,
+      "refineCapacityRejectedSamples": 0,
+      "refineRestoreCount": 0,
+      "exitCode": 1,
+      "processId": 24036,
+      "diagnostics": {
+        "samples": 59,
+        "balanced2to1": 59,
+        "maxObservedLodDifference": 1,
+        "totalNeighborPairsFace": 63389196,
+        "totalNeighborPairsEdge": 124611072,
+        "totalNeighborPairsCorner": 81651316,
+        "cpuValidationExecuted": 0,
+        "cpuMatchesGpu": 0,
+        "cpuBalanced": 0
+      },
+      "maxNodeSnapshot": {
+        "step": 29,
+        "test": "D-surface",
+        "player": {
+          "x": 364.159912109375,
+          "y": 0.0,
+          "z": -364.1600341796875
+        },
+        "leafCountPerLod": [
+          0,
+          0,
+          18016,
+          95032,
+          145928,
+          265778,
+          264792,
+          262174,
+          296208
+        ],
+        "internalCountPerLod": [
+          512,
+          4096,
+          14752,
+          22984,
+          37944,
+          37774,
+          37400,
+          37026,
+          0
+        ],
+        "refinementCount": 109064,
+        "coarseningCount": 103864,
+        "balancePropagationCount": 0,
+        "zones": [
+          {
+            "level": 6,
+            "desiredLod": 6,
+            "halfExtentLattice": 32768.0,
+            "halfExtentWorld": 16384.0,
+            "cellsPerHalfExtent": 256.0,
+            "worldCellSize": 64.0,
+            "minWorld": [
+              -16019.840087890625,
+              -16384.0,
+              -16748.160034179688
+            ],
+            "maxWorld": [
+              16748.159912109375,
+              16384.0,
+              16019.839965820312
+            ],
+            "nodesIntersecting": 1540416,
+            "nodesFullyInside": 1540416,
+            "nodesCrossingBoundary": 0
+          },
+          {
+            "level": 7,
+            "desiredLod": 7,
+            "halfExtentLattice": 2048.0,
+            "halfExtentWorld": 1024.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 32.0,
+            "minWorld": [
+              -659.840087890625,
+              -1024.0,
+              -1388.1600341796875
+            ],
+            "maxWorld": [
+              1388.159912109375,
+              1024.0,
+              659.8399658203125
+            ],
+            "nodesIntersecting": 1540416,
+            "nodesFullyInside": 1540416,
+            "nodesCrossingBoundary": 0
+          },
+          {
+            "level": 8,
+            "desiredLod": 8,
+            "halfExtentLattice": 1024.0,
+            "halfExtentWorld": 512.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 16.0,
+            "minWorld": [
+              -147.840087890625,
+              -512.0,
+              -876.1600341796875
+            ],
+            "maxWorld": [
+              876.159912109375,
+              512.0,
+              147.8399658203125
+            ],
+            "nodesIntersecting": 1514256,
+            "nodesFullyInside": 1507208,
+            "nodesCrossingBoundary": 7048
+          },
+          {
+            "level": 9,
+            "desiredLod": 9,
+            "halfExtentLattice": 512.0,
+            "halfExtentWorld": 256.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 8.0,
+            "minWorld": [
+              108.159912109375,
+              -256.0,
+              -620.1600341796875
+            ],
+            "maxWorld": [
+              620.159912109375,
+              256.0,
+              -108.1600341796875
+            ],
+            "nodesIntersecting": 1399430,
+            "nodesFullyInside": 1383780,
+            "nodesCrossingBoundary": 15650
+          },
+          {
+            "level": 10,
+            "desiredLod": 10,
+            "halfExtentLattice": 256.0,
+            "halfExtentWorld": 128.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 4.0,
+            "minWorld": [
+              236.159912109375,
+              -128.0,
+              -492.1600341796875
+            ],
+            "maxWorld": [
+              492.159912109375,
+              128.0,
+              -236.1600341796875
+            ],
+            "nodesIntersecting": 1219674,
+            "nodesFullyInside": 1186398,
+            "nodesCrossingBoundary": 33276
+          },
+          {
+            "level": 11,
+            "desiredLod": 11,
+            "halfExtentLattice": 128.0,
+            "halfExtentWorld": 64.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 2.0,
+            "minWorld": [
+              300.159912109375,
+              -64.0,
+              -428.1600341796875
+            ],
+            "maxWorld": [
+              428.159912109375,
+              64.0,
+              -300.1600341796875
+            ],
+            "nodesIntersecting": 917490,
+            "nodesFullyInside": 884206,
+            "nodesCrossingBoundary": 33284
+          },
+          {
+            "level": 12,
+            "desiredLod": 12,
+            "halfExtentLattice": 64.0,
+            "halfExtentWorld": 32.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 1.0,
+            "minWorld": [
+              332.159912109375,
+              -32.0,
+              -396.1600341796875
+            ],
+            "maxWorld": [
+              396.159912109375,
+              32.0,
+              -332.1600341796875
+            ],
+            "nodesIntersecting": 618298,
+            "nodesFullyInside": 585006,
+            "nodesCrossingBoundary": 33292
+          },
+          {
+            "level": 13,
+            "desiredLod": 13,
+            "halfExtentLattice": 32.0,
+            "halfExtentWorld": 16.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 0.5,
+            "minWorld": [
+              348.159912109375,
+              -16.0,
+              -380.1600341796875
+            ],
+            "maxWorld": [
+              380.159912109375,
+              16.0,
+              -348.1600341796875
+            ],
+            "nodesIntersecting": 322086,
+            "nodesFullyInside": 288798,
+            "nodesCrossingBoundary": 33288
+          }
+        ],
+        "surface": {
+          "vertexCountPerLod": [
+            0,
+            0,
+            2421,
+            7299,
+            7135,
+            7330,
+            7294,
+            6756,
+            4212
+          ],
+          "triangleMinLevelCounts": [
+            0,
+            0,
+            4821,
+            13951,
+            13516,
+            13874,
+            13832,
+            12896,
+            7962
+          ],
+          "triangleMaxLevelCounts": [
+            0,
+            0,
+            4353,
+            13873,
+            13522,
+            13849,
+            13883,
+            13026,
+            8346
+          ],
+          "regularTriangles": 77835,
+          "transitionTriangles": 3017,
+          "distinctOutputLevels": 7,
+          "minOutputLod": 7,
+          "maxOutputLod": 13,
+          "transitionSignatureKeys": [
+            777,
+            778,
+            788,
+            888,
+            889,
+            899,
+            999,
+            1000,
+            1010,
+            1110,
+            1111,
+            1121,
+            1221,
+            1222,
+            1232,
+            1332,
+            1333,
+            1343,
+            1443
+          ],
+          "transitionSignatureCounts": [
+            4353,
+            205,
+            263,
+            13405,
+            230,
+            316,
+            12976,
+            222,
+            318,
+            13309,
+            221,
+            344,
+            13318,
+            202,
+            312,
+            12512,
+            144,
+            240,
+            7962
+          ],
+          "vertices": 42447,
+          "triangles": 80852
+        },
+        "capacity": {
+          "nodeBufferUsage": 49293312,
+          "publishedNodeCount": 1540416,
+          "nodeCapacity": 1572864,
+          "nodeHighWater": 1540416,
+          "nodeHeadroom": 32448,
+          "leafBufferUsage": 5391712,
+          "leafHighWater": 1347928,
+          "leafCapacity": 1572864,
+          "leafHeadroom": 224936,
+          "surfaceBufferUsage": 42447,
+          "indexBufferUsage": 242556,
+          "surfaceCapacity": 1048576,
+          "indexCapacity": 16777216,
+          "hierarchyAllocatedBytes": 138510976,
+          "hierarchyPeakBytes": 138510976,
+          "meshAllocatedBytes": 365716624,
+          "meshPeakBytes": 365716624,
+          "totalPeakBytes": 504227600,
+          "budgetBytes": 5368709120,
+          "budgetHeadroomBytes": 5230198144,
+          "growthEvents": 0,
+          "refineCapacityRejected": false,
+          "refineRestoreCount": 0,
+          "capacityRejections": "none;restores=0"
+        },
+        "neighbors": {
+          "facePairs": 3987387,
+          "edgePairs": 7863434,
+          "cornerPairs": 5169028,
+          "faceBalanceViolations": 0,
+          "edgeBalanceViolations": 0,
+          "cornerBalanceViolations": 0,
+          "totalBalanceViolations": 0,
+          "totalUnorderedPairs": 17019849,
+          "directedContacts": 34257714,
+          "directedContactMismatch": 0,
+          "maxObservedLodDifference": 1,
+          "balanced2to1": true,
+          "source": "GPU diagnostic pass over published nodes"
+        }
+      }
+    },
+    "cubicOn": {
+      "run": "cube-route-03-on-01",
+      "samples": 59,
+      "passed": 55,
+      "failed": 4,
+      "failedSteps": [
+        32,
+        33,
+        34,
+        35
+      ],
+      "failedStepDetails": [
+        {
+          "step": 32,
+          "test": "F-roots",
+          "lodPosition": {
+            "x": 497.4518127441406,
+            "y": 0.0,
+            "z": -133.291748046875
+          },
+          "activeLevels": "L7,L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 137
+        },
+        {
+          "step": 33,
+          "test": "F-roots",
+          "lodPosition": {
+            "x": 515.0,
+            "y": 0.0,
+            "z": 1.5348196029663086e-05
+          },
+          "activeLevels": "L7,L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 117
+        },
+        {
+          "step": 34,
+          "test": "F-roots",
+          "lodPosition": {
+            "x": 497.4518127441406,
+            "y": 0.0,
+            "z": 133.29173278808594
+          },
+          "activeLevels": "L7,L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 100
+        },
+        {
+          "step": 35,
+          "test": "F-roots",
+          "lodPosition": {
+            "x": 446.0031433105469,
+            "y": 0.0,
+            "z": 257.49993896484375
+          },
+          "activeLevels": "L7,L8,L9,L10,L11,L12,L13",
+          "nonManifoldEdges": 3,
+          "flippedTriangles": 2,
+          "boundaryEdges": 0,
+          "windingConflicts": 0,
+          "missingRaySamples": 0,
+          "duplicateTriangles": 1,
+          "degenerateTriangles": 0,
+          "refinedCells": 82
+        }
+      ],
+      "maxNodeHighWater": 1540416,
+      "maxLeafHighWater": 1347928,
+      "maxHierarchyAllocatedBytes": 138510976,
+      "maxHierarchyPeakBytes": 138510976,
+      "maxMeshAllocatedBytes": 365716624,
+      "maxVertices": 45028,
+      "maxTriangles": 85624,
+      "maxDistinctOutputLevels": 7,
+      "totalTransitionTriangles": 94912,
+      "totalRefinedCells": 3420,
+      "refineCapacityRejectedSamples": 0,
+      "refineRestoreCount": 0,
+      "exitCode": 1,
+      "processId": 26600,
+      "diagnostics": {
+        "samples": 59,
+        "balanced2to1": 59,
+        "maxObservedLodDifference": 1,
+        "totalNeighborPairsFace": 63389196,
+        "totalNeighborPairsEdge": 124611072,
+        "totalNeighborPairsCorner": 81651316,
+        "cpuValidationExecuted": 0,
+        "cpuMatchesGpu": 0,
+        "cpuBalanced": 0
+      },
+      "maxNodeSnapshot": {
+        "step": 29,
+        "test": "D-surface",
+        "player": {
+          "x": 364.159912109375,
+          "y": 0.0,
+          "z": -364.1600341796875
+        },
+        "leafCountPerLod": [
+          0,
+          0,
+          18016,
+          95032,
+          145928,
+          265778,
+          264792,
+          262174,
+          296208
+        ],
+        "internalCountPerLod": [
+          512,
+          4096,
+          14752,
+          22984,
+          37944,
+          37774,
+          37400,
+          37026,
+          0
+        ],
+        "refinementCount": 109064,
+        "coarseningCount": 103864,
+        "balancePropagationCount": 0,
+        "zones": [
+          {
+            "level": 6,
+            "desiredLod": 6,
+            "halfExtentLattice": 32768.0,
+            "halfExtentWorld": 16384.0,
+            "cellsPerHalfExtent": 256.0,
+            "worldCellSize": 64.0,
+            "minWorld": [
+              -16019.840087890625,
+              -16384.0,
+              -16748.160034179688
+            ],
+            "maxWorld": [
+              16748.159912109375,
+              16384.0,
+              16019.839965820312
+            ],
+            "nodesIntersecting": 1540416,
+            "nodesFullyInside": 1540416,
+            "nodesCrossingBoundary": 0
+          },
+          {
+            "level": 7,
+            "desiredLod": 7,
+            "halfExtentLattice": 2048.0,
+            "halfExtentWorld": 1024.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 32.0,
+            "minWorld": [
+              -659.840087890625,
+              -1024.0,
+              -1388.1600341796875
+            ],
+            "maxWorld": [
+              1388.159912109375,
+              1024.0,
+              659.8399658203125
+            ],
+            "nodesIntersecting": 1540416,
+            "nodesFullyInside": 1540416,
+            "nodesCrossingBoundary": 0
+          },
+          {
+            "level": 8,
+            "desiredLod": 8,
+            "halfExtentLattice": 1024.0,
+            "halfExtentWorld": 512.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 16.0,
+            "minWorld": [
+              -147.840087890625,
+              -512.0,
+              -876.1600341796875
+            ],
+            "maxWorld": [
+              876.159912109375,
+              512.0,
+              147.8399658203125
+            ],
+            "nodesIntersecting": 1514256,
+            "nodesFullyInside": 1507208,
+            "nodesCrossingBoundary": 7048
+          },
+          {
+            "level": 9,
+            "desiredLod": 9,
+            "halfExtentLattice": 512.0,
+            "halfExtentWorld": 256.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 8.0,
+            "minWorld": [
+              108.159912109375,
+              -256.0,
+              -620.1600341796875
+            ],
+            "maxWorld": [
+              620.159912109375,
+              256.0,
+              -108.1600341796875
+            ],
+            "nodesIntersecting": 1399430,
+            "nodesFullyInside": 1383780,
+            "nodesCrossingBoundary": 15650
+          },
+          {
+            "level": 10,
+            "desiredLod": 10,
+            "halfExtentLattice": 256.0,
+            "halfExtentWorld": 128.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 4.0,
+            "minWorld": [
+              236.159912109375,
+              -128.0,
+              -492.1600341796875
+            ],
+            "maxWorld": [
+              492.159912109375,
+              128.0,
+              -236.1600341796875
+            ],
+            "nodesIntersecting": 1219674,
+            "nodesFullyInside": 1186398,
+            "nodesCrossingBoundary": 33276
+          },
+          {
+            "level": 11,
+            "desiredLod": 11,
+            "halfExtentLattice": 128.0,
+            "halfExtentWorld": 64.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 2.0,
+            "minWorld": [
+              300.159912109375,
+              -64.0,
+              -428.1600341796875
+            ],
+            "maxWorld": [
+              428.159912109375,
+              64.0,
+              -300.1600341796875
+            ],
+            "nodesIntersecting": 917490,
+            "nodesFullyInside": 884206,
+            "nodesCrossingBoundary": 33284
+          },
+          {
+            "level": 12,
+            "desiredLod": 12,
+            "halfExtentLattice": 64.0,
+            "halfExtentWorld": 32.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 1.0,
+            "minWorld": [
+              332.159912109375,
+              -32.0,
+              -396.1600341796875
+            ],
+            "maxWorld": [
+              396.159912109375,
+              32.0,
+              -332.1600341796875
+            ],
+            "nodesIntersecting": 618298,
+            "nodesFullyInside": 585006,
+            "nodesCrossingBoundary": 33292
+          },
+          {
+            "level": 13,
+            "desiredLod": 13,
+            "halfExtentLattice": 32.0,
+            "halfExtentWorld": 16.0,
+            "cellsPerHalfExtent": 32.0,
+            "worldCellSize": 0.5,
+            "minWorld": [
+              348.159912109375,
+              -16.0,
+              -380.1600341796875
+            ],
+            "maxWorld": [
+              380.159912109375,
+              16.0,
+              -348.1600341796875
+            ],
+            "nodesIntersecting": 322086,
+            "nodesFullyInside": 288798,
+            "nodesCrossingBoundary": 33288
+          }
+        ],
+        "surface": {
+          "vertexCountPerLod": [
+            0,
+            0,
+            2403,
+            7498,
+            7312,
+            7350,
+            7337,
+            6792,
+            4212
+          ],
+          "triangleMinLevelCounts": [
+            0,
+            0,
+            4824,
+            14259,
+            13730,
+            13922,
+            13881,
+            12958,
+            7962
+          ],
+          "triangleMaxLevelCounts": [
+            0,
+            0,
+            4187,
+            14166,
+            13917,
+            13851,
+            13970,
+            13099,
+            8346
+          ],
+          "regularTriangles": 78103,
+          "transitionTriangles": 3433,
+          "distinctOutputLevels": 7,
+          "minOutputLod": 7,
+          "maxOutputLod": 13,
+          "transitionSignatureKeys": [
+            777,
+            778,
+            788,
+            888,
+            889,
+            899,
+            999,
+            1000,
+            1010,
+            1110,
+            1111,
+            1121,
+            1221,
+            1222,
+            1232,
+            1332,
+            1333,
+            1343,
+            1443
+          ],
+          "transitionSignatureCounts": [
+            4187,
+            279,
+            358,
+            13529,
+            311,
+            419,
+            13187,
+            224,
+            319,
+            13308,
+            243,
+            371,
+            13356,
+            203,
+            322,
+            12574,
+            144,
+            240,
+            7962
+          ],
+          "vertices": 42904,
+          "triangles": 81536
+        },
+        "capacity": {
+          "nodeBufferUsage": 49293312,
+          "publishedNodeCount": 1540416,
+          "nodeCapacity": 1572864,
+          "nodeHighWater": 1540416,
+          "nodeHeadroom": 32448,
+          "leafBufferUsage": 5391712,
+          "leafHighWater": 1347928,
+          "leafCapacity": 1572864,
+          "leafHeadroom": 224936,
+          "surfaceBufferUsage": 42904,
+          "indexBufferUsage": 244608,
+          "surfaceCapacity": 1048576,
+          "indexCapacity": 16777216,
+          "hierarchyAllocatedBytes": 138510976,
+          "hierarchyPeakBytes": 138510976,
+          "meshAllocatedBytes": 365716624,
+          "meshPeakBytes": 365716624,
+          "totalPeakBytes": 504227600,
+          "budgetBytes": 5368709120,
+          "budgetHeadroomBytes": 5230198144,
+          "growthEvents": 0,
+          "refineCapacityRejected": false,
+          "refineRestoreCount": 0,
+          "capacityRejections": "none;restores=0"
+        },
+        "neighbors": {
+          "facePairs": 3987387,
+          "edgePairs": 7863434,
+          "cornerPairs": 5169028,
+          "faceBalanceViolations": 0,
+          "edgeBalanceViolations": 0,
+          "cornerBalanceViolations": 0,
+          "totalBalanceViolations": 0,
+          "totalUnorderedPairs": 17019849,
+          "directedContacts": 34257714,
+          "directedContactMismatch": 0,
+          "maxObservedLodDifference": 1,
+          "balanced2to1": true,
+          "source": "GPU diagnostic pass over published nodes"
+        }
+      }
+    },
+    "comparison": {
+      "radialOffVsCubicOff": {
+        "repairedByB": [
+          13,
+          14,
+          15,
+          20,
+          27,
+          28,
+          29,
+          32,
+          34
+        ],
+        "common": [
+          33
+        ],
+        "newInB": [
+          7,
+          17,
+          18,
+          25,
+          30
+        ]
+      },
+      "radialOnVsCubicOn": {
+        "repairedByB": [
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          36,
+          46,
+          47,
+          52,
+          56
+        ],
+        "common": [],
+        "newInB": [
+          32,
+          33,
+          34,
+          35
+        ]
+      },
+      "cubicOffVsCubicOn": {
+        "repairedByB": [
+          7,
+          17,
+          18,
+          25,
+          30
+        ],
+        "common": [
+          33
+        ],
+        "newInB": [
+          32,
+          34,
+          35
+        ]
+      }
+    }
+  },
+  "densitySweep": {
+    "baselineRun": "e3-E-refine6-sweep-01",
+    "cubicRuns": [
+      "cube-density-sweep-01",
+      "cube-density-lastcase-01"
+    ],
+    "cases": 65,
+    "baselineCases": 65,
+    "sameGeometryHash": 65,
+    "sameClassification": 65,
+    "sameCounts": 65,
+    "cubicClasses": {
+      "RESOLVED": 24,
+      "REJECTED": 31,
+      "MARGINALLY_RESOLVED": 7,
+      "UNDERSAMPLED": 3
+    },
+    "radialClasses": {
+      "RESOLVED": 24,
+      "REJECTED": 31,
+      "MARGINALLY_RESOLVED": 7,
+      "UNDERSAMPLED": 3
+    },
+    "diagnostics": {
+      "samples": 65,
+      "balanced2to1": 65,
+      "maxObservedLodDifference": 0
+    }
+  },
+  "movement": {
+    "run": "cube-move-03",
+    "samples": 71,
+    "errors": 0,
+    "meshValidationPassed": 71,
+    "meshValidationFailed": 0,
+    "hierarchy2to1Balanced": 71,
+    "maxObservedLodDifference": 1,
+    "cpuIndependentValidatedSamples": 17,
+    "cpuGpuDiagMatchSamples": 17,
+    "cpuBalancedSamples": 17,
+    "maxNodeHighWater": 880544,
+    "maxHierarchyAllocatedBytes": 92340864,
+    "uniqueHierarchyHashes": 43,
+    "repeatedPositions": {
+      "repeated-position-0": {
+        "updates": 3,
+        "hierarchyHashes": [
+          "a37fbd28f5dbc64f0972b915935322bb540dbb04f4b93d612d3e577de6dc1cc3",
+          "a37fbd28f5dbc64f0972b915935322bb540dbb04f4b93d612d3e577de6dc1cc3",
+          "a37fbd28f5dbc64f0972b915935322bb540dbb04f4b93d612d3e577de6dc1cc3"
+        ],
+        "geometryHashes": [
+          "11f3d0988624151fbb2a7c775eb5bfca076feff146078cb2690c6c4d6b9b13d2",
+          "11f3d0988624151fbb2a7c775eb5bfca076feff146078cb2690c6c4d6b9b13d2",
+          "11f3d0988624151fbb2a7c775eb5bfca076feff146078cb2690c6c4d6b9b13d2"
+        ],
+        "identicalHierarchy": true,
+        "identicalGeometry": true
+      },
+      "repeated-position-1": {
+        "updates": 3,
+        "hierarchyHashes": [
+          "2836f45d2f873be27830206a0799938f9f0640a8bbbd8acfa8f97e352cc46fa2",
+          "2836f45d2f873be27830206a0799938f9f0640a8bbbd8acfa8f97e352cc46fa2",
+          "2836f45d2f873be27830206a0799938f9f0640a8bbbd8acfa8f97e352cc46fa2"
+        ],
+        "geometryHashes": [
+          "0bb4c34b9fcbf6420ab1e842902a6399150a0eabf7d4f00b06b9e0c9b63c2721",
+          "0bb4c34b9fcbf6420ab1e842902a6399150a0eabf7d4f00b06b9e0c9b63c2721",
+          "0bb4c34b9fcbf6420ab1e842902a6399150a0eabf7d4f00b06b9e0c9b63c2721"
+        ],
+        "identicalHierarchy": true,
+        "identicalGeometry": true
+      },
+      "repeated-position-2": {
+        "updates": 3,
+        "hierarchyHashes": [
+          "75cfac5f87033bcf3320633336086a99356a99860e9bc1a70e63969821dea93f",
+          "75cfac5f87033bcf3320633336086a99356a99860e9bc1a70e63969821dea93f",
+          "75cfac5f87033bcf3320633336086a99356a99860e9bc1a70e63969821dea93f"
+        ],
+        "geometryHashes": [
+          "301c06accb1b45d2b859a60c21c0724294d7a57abd55c3fc7f94b68c253d741b",
+          "301c06accb1b45d2b859a60c21c0724294d7a57abd55c3fc7f94b68c253d741b",
+          "301c06accb1b45d2b859a60c21c0724294d7a57abd55c3fc7f94b68c253d741b"
+        ],
+        "identicalHierarchy": true,
+        "identicalGeometry": true
+      }
+    },
+    "radialForwardReverse": {
+      "sameWithinExitBand": [
+        "radial-negative-Z-alt15",
+        "radial-negative-Z-alt511",
+        "radial-negative-Z-alt513",
+        "radial-negative-Z-alt1023",
+        "radial-negative-Z-alt1025",
+        "radial-negative-Z-alt2047",
+        "radial-negative-Z-alt2049"
+      ],
+      "differentInsideHysteresisBand": [
+        {
+          "test": "radial-negative-Z-alt17",
+          "altitude": 17.0,
+          "outLeaves": 754356,
+          "backLeaves": 738172,
+          "outHash": "2836f45d2f873be27830206a0799938f9f0640a8bbbd8acfa8f97e352cc46fa2",
+          "backHash": "72286aade93eee72dc4cbbd87f7629725523d79321b363a396846a502ff1aeb3"
+        },
+        {
+          "test": "radial-negative-Z-alt31",
+          "altitude": 31.0,
+          "outLeaves": 560148,
+          "backLeaves": 535872,
+          "outHash": "7ddd3a9c2c603df0b53b4540fb498fa41e8223af3f592ee6779f1aca8c53d979",
+          "backHash": "52fdb390427d1147b1c6794c8956c9a3c5051a5a1751962aa65f0a960b216e66"
+        },
+        {
+          "test": "radial-negative-Z-alt33",
+          "altitude": 33.0,
+          "outLeaves": 543964,
+          "backLeaves": 519688,
+          "outHash": "16278a3aaa757c4748265d3d1cecbd4afd7eb618d6381f581f9b23c8205791e8",
+          "backHash": "3bf350385cf66b8b13f85b6be50c050756afb306cb6da7ef61de6ab9ea4338e5"
+        },
+        {
+          "test": "radial-negative-Z-alt63",
+          "altitude": 63.0,
+          "outLeaves": 374956,
+          "backLeaves": 358772,
+          "outHash": "a1f28990b58b33ab98d092d28f98e8a128aa674a57cbbffc37b906704737bde5",
+          "backHash": "175d953bea8310349937d04b376033db9a0177a39aa26ebde52afdec6a7f2da9"
+        },
+        {
+          "test": "radial-negative-Z-alt65",
+          "altitude": 65.0,
+          "outLeaves": 366864,
+          "backLeaves": 350680,
+          "outHash": "84e58e6ba6d7c6356559d24e2b488009d735ffe9e137bb9d17e1d8744a0e92e1",
+          "backHash": "c5c3119a556efc2cccdab3825614a4eaf364504bc08fa5109e36f77c629d8354"
+        },
+        {
+          "test": "radial-negative-Z-alt127",
+          "altitude": 127.0,
+          "outLeaves": 229356,
+          "backLeaves": 213172,
+          "outHash": "b4df22f6f1740fa9ab79353cdabb83ea48527bd794baa4f012a11328770bbd68",
+          "backHash": "bb429d4b1779aa24c52b37512d2c290bfdf48b3401b030ab62aeeeca2cf80224"
+        },
+        {
+          "test": "radial-negative-Z-alt129",
+          "altitude": 129.0,
+          "outLeaves": 221264,
+          "backLeaves": 213172,
+          "outHash": "fa1ed440885e8a27a97668a872b54587a5b8bba54058217494d720d6884e08f9",
+          "backHash": "bb429d4b1779aa24c52b37512d2c290bfdf48b3401b030ab62aeeeca2cf80224"
+        },
+        {
+          "test": "radial-negative-Z-alt255",
+          "altitude": 255.0,
+          "outLeaves": 108088,
+          "backLeaves": 99996,
+          "outHash": "6008ccb985eaf9682644c2a32976ba2de58284c6345cf64ab2fb73654387beaf",
+          "backHash": "ee9e05787a236453f148e79e6b6f780902da638fe1706fe2b7ba6a67313d0b3a"
+        },
+        {
+          "test": "radial-negative-Z-alt257",
+          "altitude": 257.0,
+          "outLeaves": 108088,
+          "backLeaves": 99996,
+          "outHash": "6008ccb985eaf9682644c2a32976ba2de58284c6345cf64ab2fb73654387beaf",
+          "backHash": "ee9e05787a236453f148e79e6b6f780902da638fe1706fe2b7ba6a67313d0b3a"
+        }
+      ]
+    },
+    "outwardLeafTotals": [
+      {
+        "altitude": 15.0,
+        "leaves": 770540,
+        "hash": "a37fbd28f5dbc64f0972b915935322bb540dbb04f4b93d612d3e577de6dc1cc3"
+      },
+      {
+        "altitude": 17.0,
+        "leaves": 754356,
+        "hash": "2836f45d2f873be27830206a0799938f9f0640a8bbbd8acfa8f97e352cc46fa2"
+      },
+      {
+        "altitude": 31.0,
+        "leaves": 560148,
+        "hash": "7ddd3a9c2c603df0b53b4540fb498fa41e8223af3f592ee6779f1aca8c53d979"
+      },
+      {
+        "altitude": 33.0,
+        "leaves": 543964,
+        "hash": "16278a3aaa757c4748265d3d1cecbd4afd7eb618d6381f581f9b23c8205791e8"
+      },
+      {
+        "altitude": 63.0,
+        "leaves": 374956,
+        "hash": "a1f28990b58b33ab98d092d28f98e8a128aa674a57cbbffc37b906704737bde5"
+      },
+      {
+        "altitude": 65.0,
+        "leaves": 366864,
+        "hash": "84e58e6ba6d7c6356559d24e2b488009d735ffe9e137bb9d17e1d8744a0e92e1"
+      },
+      {
+        "altitude": 127.0,
+        "leaves": 229356,
+        "hash": "b4df22f6f1740fa9ab79353cdabb83ea48527bd794baa4f012a11328770bbd68"
+      },
+      {
+        "altitude": 129.0,
+        "leaves": 221264,
+        "hash": "fa1ed440885e8a27a97668a872b54587a5b8bba54058217494d720d6884e08f9"
+      },
+      {
+        "altitude": 255.0,
+        "leaves": 108088,
+        "hash": "6008ccb985eaf9682644c2a32976ba2de58284c6345cf64ab2fb73654387beaf"
+      },
+      {
+        "altitude": 257.0,
+        "leaves": 108088,
+        "hash": "6008ccb985eaf9682644c2a32976ba2de58284c6345cf64ab2fb73654387beaf"
+      },
+      {
+        "altitude": 511.0,
+        "leaves": 27392,
+        "hash": "e286dc749aa80218d49d05133c39dd7d0996a5156b80e5a8936c5f0afbd44084"
+      },
+      {
+        "altitude": 513.0,
+        "leaves": 27392,
+        "hash": "e286dc749aa80218d49d05133c39dd7d0996a5156b80e5a8936c5f0afbd44084"
+      },
+      {
+        "altitude": 1023.0,
+        "leaves": 5888,
+        "hash": "547b0fce6df00e9d53b39a0d00cb2cbc48d5da33e5aa9f10487f3315024ad680"
+      },
+      {
+        "altitude": 1025.0,
+        "leaves": 5888,
+        "hash": "547b0fce6df00e9d53b39a0d00cb2cbc48d5da33e5aa9f10487f3315024ad680"
+      },
+      {
+        "altitude": 2047.0,
+        "leaves": 4096,
+        "hash": "0721463124d82fa213b8a2aedc85f15b54ab38632fbaa9bb0e358d179551a5de"
+      },
+      {
+        "altitude": 2049.0,
+        "leaves": 4096,
+        "hash": "0721463124d82fa213b8a2aedc85f15b54ab38632fbaa9bb0e358d179551a5de"
+      }
+    ],
+    "phases": {
+      "radial-out": 16,
+      "radial-in-reverse": 16,
+      "lateral-X": 11,
+      "lateral-Y": 5,
+      "edge-XY": 7,
+      "corner-XYZ": 7,
+      "repeated": 9
+    },
+    "hysteresisCells": 1,
+    "meshValidation": "all 71 samples validated by unchanged Stage17E3Validator (PURE QEF, Approach E)"
+  },
+  "capacity": {
+    "route05RadialOff": {
+      "run": "e3-E-refine-final-route-05-default",
+      "maxNodeHighWater": 17467936,
+      "maxLeafHighWater": 15284508,
+      "maxHierarchyAllocatedBytes": 1647184512,
+      "maxMeshAllocatedBytes": 497569936,
+      "maxVertices": 213108,
+      "maxTriangles": 420096,
+      "maxHierarchyPeakBytes": 1647184512
+    },
+    "route05CubicOff": {
+      "run": "cube-route-05-field-off-01",
+      "maxNodeHighWater": 1540416,
+      "maxLeafHighWater": 1347928,
+      "maxHierarchyAllocatedBytes": 138510976,
+      "maxMeshAllocatedBytes": 365716624,
+      "maxVertices": 43721,
+      "maxTriangles": 83638,
+      "maxHierarchyPeakBytes": 138510976
+    },
+    "route05CubicOn": {
+      "run": "cube-route-05-field-on-01",
+      "maxNodeHighWater": 1540416,
+      "maxLeafHighWater": 1347928,
+      "maxHierarchyAllocatedBytes": 138510976,
+      "maxMeshAllocatedBytes": 365716624,
+      "maxVertices": 43952,
+      "maxTriangles": 83982,
+      "maxHierarchyPeakBytes": 138510976
+    },
+    "route03CubicOff": {
+      "maxNodeHighWater": 1540416,
+      "maxHierarchyAllocatedBytes": 138510976,
+      "maxVertices": 44278,
+      "maxTriangles": 84564,
+      "maxDistinctOutputLevels": 7
+    },
+    "route03CubicOn": {
+      "maxNodeHighWater": 1540416,
+      "maxHierarchyAllocatedBytes": 138510976,
+      "maxVertices": 45028,
+      "maxTriangles": 85624,
+      "maxDistinctOutputLevels": 7,
+      "totalRefinedCells": 3420
+    },
+    "movementCubic": {
+      "maxNodeHighWater": 880544,
+      "maxHierarchyAllocatedBytes": 92340864
+    },
+    "uniformCapacity": {
+      "radialRun": "cube-uniform-radial-01",
+      "cubicRun": "cube-uniform-01",
+      "identicalStatuses": true,
+      "rejectedLevels": [
+        11,
+        12,
+        13
+      ],
+      "validatedLevels": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ]
+    },
+    "nodeReductionFactorRoute05": 11.34,
+    "hierarchyByteReductionFactorRoute05": 11.89,
+    "note": "Cubic route-05 hierarchy allocated bytes drop from 1,647,184,512 to 138,510,976 (about 11.9x). Mesh buffers are fixed-capacity; mesh allocated bytes are dominated by the fixed surface/index capacities and QEF diagnostic buffers. No global capacity was increased."
+  },
+  "visual": {
+    "screenshots": {
+      "cubicRoute05On": {
+        "count": 13,
+        "files": [
+          "01-entire-planet.png",
+          "02-medium-distance-surface.png",
+          "08-camera-approaching-surface.png",
+          "05-l13-l12-transition.png",
+          "06-l12-l11-transition.png",
+          "07-mixed-lod-boundary.png",
+          "03-closeup-shaded-wire.png",
+          "04-fine-l13-mesh.png",
+          "09-camera-moving-across-lod-boundary.png",
+          "10-registered-before-refinement.png",
+          "11-registered-after-refinement.png",
+          "12-registered-before-coarsening.png",
+          "13-registered-after-coarsening.png"
+        ],
+        "allValidationPassed": true,
+        "contactSheetIncluded": true
+      },
+      "cubicRoute03On": {
+        "count": 13,
+        "files": [
+          "01-entire-planet.png",
+          "02-medium-distance-surface.png",
+          "08-camera-approaching-surface.png",
+          "05-l13-l12-transition.png",
+          "06-l12-l11-transition.png",
+          "07-mixed-lod-boundary.png",
+          "03-closeup-shaded-wire.png",
+          "04-fine-l13-mesh.png",
+          "09-camera-moving-across-lod-boundary.png",
+          "10-registered-before-refinement.png",
+          "11-registered-after-refinement.png",
+          "12-registered-before-coarsening.png",
+          "13-registered-after-coarsening.png"
+        ],
+        "allValidationPassed": true,
+        "contactSheetIncluded": true
+      }
+    },
+    "contactSheetsGenerated": [
+      "cube-route-05-field-on-01/contact-sheet-route.png",
+      "cube-route-03-on-01/contact-sheet-route.png"
+    ],
+    "inspected": [
+      "cube-route-05-field-on-01 contact sheet (13 shots)",
+      "cube-route-03-on-01 contact sheet (13 shots)",
+      "cube-route-05-field-on-01 04-fine-l13-mesh.png (900x506)",
+      "cube-route-05-field-on-01 07-mixed-lod-boundary.png (900x506)"
+    ],
+    "findings": [
+      "Full-planet and medium-distance views keep a spherical silhouette; only the surface detail distribution changes.",
+      "The wire overlay is the actual emitted triangle-edge pass over the same shaded GPU mesh.",
+      "Nested axis-aligned square zone footprints are visible in the near-surface views (registered after-refinement/before-coarsening shots), consistent with cubic Chebyshev zones.",
+      "No holes, boundary edges, non-manifold edges, flipped or duplicate triangles are reported by the unchanged validator for any inspected shot (TOPO B0 NM0 W0 FLIP0 DEG0 DUP0; PASS TRUE).",
+      "At the 35 m altitude transition shot the cubic zone contains L7-L12 (max output L11); L13 appears only when the player box is within the 16 m L13 zone (route close-ups at <=15 m altitude)."
+    ]
+  },
+  "highestValidatedLocalLod": {
+    "level": 13,
+    "worldCellSize": 0.5,
+    "validatedAt": "cube-route-03/05 close positions (altitude <= 15 m), movement samples and uniform L10 controls; L13 emits and validates in route and movement meshes.",
+    "L14L15": "Not supported by the current Phase B dyadic lattice: Width(13)=1 lattice unit, so levels 14 and 15 do not exist. They were not configured, generated or validated and are not claimed."
+  },
+  "limitations": [
+    "Mixed-LOD transition topology defects remain on route-03. Cubic refine-off passes 53/59 (6 failures: steps 7,17,18,25,30,33) and cubic refine-on passes 55/59 (4 failures: steps 32,33,34,35). Relative to the radial refine-off baseline (49/59) the cubic policy repairs 9 failing steps but has new failures at 5 steps (7,17,18,25,30), plus common step 33 rolling; overall failure count is lower, but criterion 10 (no new topology defects) is not met at per-step level.",
+    "Relative to radial refine-on (39/59, 20 failures) cubic refine-on passes 55/59 (4 failures), but the 4 failing steps are different from the radial refine-on failure set (radial refine-on repaired 32-34; cubic fails 32-35). The cubic policy changes where the existing Approach E transition defect appears; it does not remove it.",
+    "Cubic zone half extents are 32 cells per level (L13 half extent 16 m world). L13 surface detail appears near the player only when the player box is within 16 m Chebyshev distance of the surface; at 35 m altitude the transition shot has output L7-L11. L14/L15 are outside the current dyadic lattice.",
+    "Hysteresis keeps a previously split node within halfExtent + one target cell. Forward and reverse radial traversals differ at 9 of 16 matched altitudes inside that band; repeated updates at identical positions are identical. This is deterministic hysteresis, not oscillation, but a forward pass and reverse pass can have different topology inside the band.",
+    "Cubic density sweep and uniform controls are identical to radial because those modes use CubeLodPolicy.Uniform(level), which reproduces the same uniform octree. They do not test adaptive cubic zones; adaptive coverage is only in route-03/05 and movement runs.",
+    "The route-03 field is the established rejection test; no camera route, field parameter, validator threshold or test configuration was changed."
+  ],
+  "decision": {
+    "lodManagementArchitecture": "ACCEPTED for the LOD-management criteria it implements: GPU-native cubic zone selection feeds the shared octree, refinement/coarsening are local and deterministic, hierarchy is 2:1 balanced in every instrumented sample, neighbor pairs match independent CPU validation, surface extraction remains mixed-LOD and spherical, radial control is selectable and exact, memory use drops about 11.9x on route-05, and determinism holds across fresh processes.",
+    "geometryTransitionTopology": "NOT RESOLVED (REJECTED for route-03 geometry acceptance): 4-6 of 59 route-03 samples fail the unchanged validator with small non-manifold edge and flipped triangle defects, at relocated steps. The existing Approach E transition defect remains.",
+    "overallAcceptance": "REJECTED for full acceptance against all listed criteria: criterion 10 (no new topology defects) is not met at per-step level versus the radial baseline, and target L14/L15 are not supported/validated (highest validated local LOD is L13). The LOD-management result and the geometry-transition result are reported separately as required.",
+    "recommendedDefault": "Keep radial as the default regression control and keep cubic selectable; do not claim the transition-topology problem is solved."
+  }
+}
