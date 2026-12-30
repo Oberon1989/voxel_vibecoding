@@ -1,10 +1,10 @@
 {
   "source": "D3DCompiler_47 D3DCompile cs_5_0 + D3DReflect (compiled shader reflection)",
   "shader": "Assets/VoxelPlanetStage17/PhaseE3/Resources/ApproachE/Stage17SphereMeshE3E.compute",
-  "note": "No new compute kernels were added; existing kernels received noise-field branches and uniforms. Reflected bindings for all 35 kernels recorded.",
+  "note": "Each #pragma kernel entry point compiled separately as cs_5_0 and reflected with D3DReflect. Includes the seven local-refinement kernels (MarkRefine, PropagateRefine, RecountRefine, CopyRefineBackup, RestoreRefineState, ScanRefine, ScatterRefine); max 7 UAVs (BuildVertices, SmoothVertices), highest slot u6, all within limit 8.",
   "limitUAV": 8,
   "maxUAV": 7,
-  "kernelCount": 35,
+  "kernelCount": 42,
   "allKernelsWithinUAVLimit": true,
   "uavSlotMax": 6,
   "kernels": [
@@ -72,10 +72,10 @@
       ],
       "srvCount": 4,
       "srvSlots": [
-        "s0",
-        "s1",
-        "s2",
-        "s3"
+        "t0",
+        "t1",
+        "t2",
+        "t3"
       ],
       "srv": [
         {
@@ -83,28 +83,28 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_SurfaceRO",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         },
         {
           "name": "_HashSlotsRO",
           "slot": 2,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s2"
+          "register": "t2"
         },
         {
           "name": "_VerticesRO",
           "slot": 3,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s3"
+          "register": "t3"
         }
       ],
       "cbCount": 1,
@@ -147,7 +147,7 @@
       ],
       "srvCount": 1,
       "srvSlots": [
-        "s0"
+        "t0"
       ],
       "srv": [
         {
@@ -155,7 +155,7 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         }
       ],
       "cbCount": 1,
@@ -222,9 +222,9 @@
       ],
       "srvCount": 3,
       "srvSlots": [
-        "s0",
-        "s1",
-        "s2"
+        "t0",
+        "t1",
+        "t2"
       ],
       "srv": [
         {
@@ -232,21 +232,21 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_SurfaceRO",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         },
         {
           "name": "_CountsRO",
           "slot": 2,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s2"
+          "register": "t2"
         }
       ],
       "cbCount": 1,
@@ -297,7 +297,7 @@
       ],
       "srvCount": 1,
       "srvSlots": [
-        "s0"
+        "t0"
       ],
       "srv": [
         {
@@ -305,7 +305,7 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         }
       ],
       "cbCount": 1,
@@ -348,7 +348,7 @@
       ],
       "srvCount": 1,
       "srvSlots": [
-        "s0"
+        "t0"
       ],
       "srv": [
         {
@@ -356,7 +356,7 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         }
       ],
       "cbCount": 1,
@@ -407,7 +407,7 @@
       ],
       "srvCount": 1,
       "srvSlots": [
-        "s0"
+        "t0"
       ],
       "srv": [
         {
@@ -415,7 +415,7 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         }
       ],
       "cbCount": 1,
@@ -515,12 +515,12 @@
       ],
       "srvCount": 6,
       "srvSlots": [
-        "s0",
-        "s1",
-        "s2",
-        "s3",
-        "s4",
-        "s5"
+        "t0",
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+        "t5"
       ],
       "srv": [
         {
@@ -528,42 +528,42 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_CellKeysRO",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         },
         {
           "name": "_SurfaceRO",
           "slot": 2,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s2"
+          "register": "t2"
         },
         {
           "name": "_CellVertRO",
           "slot": 3,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s3"
+          "register": "t3"
         },
         {
           "name": "_VertexOwnerRO",
           "slot": 4,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s4"
+          "register": "t4"
         },
         {
           "name": "_HashSlotsRO",
           "slot": 5,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s5"
+          "register": "t5"
         }
       ],
       "cbCount": 1,
@@ -622,11 +622,11 @@
       ],
       "srvCount": 5,
       "srvSlots": [
-        "s0",
-        "s1",
-        "s2",
-        "s3",
-        "s4"
+        "t0",
+        "t1",
+        "t2",
+        "t3",
+        "t4"
       ],
       "srv": [
         {
@@ -634,35 +634,35 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_CellKeysRO",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         },
         {
           "name": "_SurfaceRO",
           "slot": 2,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s2"
+          "register": "t2"
         },
         {
           "name": "_CellVertRO",
           "slot": 3,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s3"
+          "register": "t3"
         },
         {
           "name": "_HashSlotsRO",
           "slot": 4,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s4"
+          "register": "t4"
         }
       ],
       "cbCount": 1,
@@ -705,7 +705,7 @@
       ],
       "srvCount": 1,
       "srvSlots": [
-        "s0"
+        "t0"
       ],
       "srv": [
         {
@@ -713,7 +713,7 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         }
       ],
       "cbCount": 1,
@@ -764,13 +764,13 @@
       ],
       "srvCount": 7,
       "srvSlots": [
-        "s0",
-        "s1",
-        "s2",
-        "s3",
-        "s4",
-        "s5",
-        "s6"
+        "t0",
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+        "t5",
+        "t6"
       ],
       "srv": [
         {
@@ -778,49 +778,49 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_CellKeysRO",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         },
         {
           "name": "_SurfaceRO",
           "slot": 2,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s2"
+          "register": "t2"
         },
         {
           "name": "_CellVertRO",
           "slot": 3,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s3"
+          "register": "t3"
         },
         {
           "name": "_HashSlotsRO",
           "slot": 4,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s4"
+          "register": "t4"
         },
         {
           "name": "_CountsRO",
           "slot": 5,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s5"
+          "register": "t5"
         },
         {
           "name": "_VerticesRO",
           "slot": 6,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s6"
+          "register": "t6"
         }
       ],
       "cbCount": 1,
@@ -879,8 +879,8 @@
       ],
       "srvCount": 2,
       "srvSlots": [
-        "s0",
-        "s1"
+        "t0",
+        "t1"
       ],
       "srv": [
         {
@@ -888,14 +888,14 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_TransEdgesRO",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         }
       ],
       "cbCount": 1,
@@ -938,7 +938,7 @@
       ],
       "srvCount": 1,
       "srvSlots": [
-        "s0"
+        "t0"
       ],
       "srv": [
         {
@@ -946,7 +946,7 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         }
       ],
       "cbCount": 1,
@@ -989,10 +989,10 @@
       ],
       "srvCount": 4,
       "srvSlots": [
-        "s0",
-        "s1",
-        "s2",
-        "s3"
+        "t0",
+        "t1",
+        "t2",
+        "t3"
       ],
       "srv": [
         {
@@ -1000,28 +1000,28 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_CapCountsRO",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         },
         {
           "name": "_CapWorkRO",
           "slot": 2,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s2"
+          "register": "t2"
         },
         {
           "name": "_VerticesRO",
           "slot": 3,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s3"
+          "register": "t3"
         }
       ],
       "cbCount": 1,
@@ -1111,10 +1111,10 @@
       ],
       "srvCount": 4,
       "srvSlots": [
-        "s0",
-        "s1",
-        "s2",
-        "s3"
+        "t0",
+        "t1",
+        "t2",
+        "t3"
       ],
       "srv": [
         {
@@ -1122,28 +1122,28 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_TreeState",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         },
         {
           "name": "_Leaves",
           "slot": 2,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s2"
+          "register": "t2"
         },
         {
           "name": "_LeafState",
           "slot": 3,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s3"
+          "register": "t3"
         }
       ],
       "cbCount": 1,
@@ -1478,8 +1478,8 @@
       ],
       "srvCount": 2,
       "srvSlots": [
-        "s0",
-        "s1"
+        "t0",
+        "t1"
       ],
       "srv": [
         {
@@ -1487,14 +1487,14 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_TreeState",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         }
       ],
       "cbCount": 1,
@@ -1611,10 +1611,10 @@
       ],
       "srvCount": 4,
       "srvSlots": [
-        "s0",
-        "s1",
-        "s2",
-        "s3"
+        "t0",
+        "t1",
+        "t2",
+        "t3"
       ],
       "srv": [
         {
@@ -1622,28 +1622,28 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_TreeState",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         },
         {
           "name": "_Leaves",
           "slot": 2,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s2"
+          "register": "t2"
         },
         {
           "name": "_LeafState",
           "slot": 3,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s3"
+          "register": "t3"
         }
       ],
       "cbCount": 1,
@@ -1702,8 +1702,8 @@
       ],
       "srvCount": 2,
       "srvSlots": [
-        "s0",
-        "s1"
+        "t0",
+        "t1"
       ],
       "srv": [
         {
@@ -1711,16 +1711,385 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_TreeState",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         }
       ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "totalBindings": 7
+    },
+    {
+      "kernel": "MarkRefine",
+      "uavCount": 5,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4"
+      ],
+      "uav": [
+        {
+          "name": "_Marks",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Groups",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_RefineStats",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "totalBindings": 6
+    },
+    {
+      "kernel": "PropagateRefine",
+      "uavCount": 3,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2"
+      ],
+      "uav": [
+        {
+          "name": "_Marks",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_RefineStats",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        }
+      ],
+      "srvCount": 2,
+      "srvSlots": [
+        "t0",
+        "t1"
+      ],
+      "srv": [
+        {
+          "name": "_CellKeysRO",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t0"
+        },
+        {
+          "name": "_HashSlotsRO",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 5,
+          "register": "t1"
+        }
+      ],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "totalBindings": 6
+    },
+    {
+      "kernel": "RecountRefine",
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_Marks",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Groups",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "totalBindings": 3
+    },
+    {
+      "kernel": "CopyRefineBackup",
+      "uavCount": 3,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_CellKeysOut",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "totalBindings": 4
+    },
+    {
+      "kernel": "RestoreRefineState",
+      "uavCount": 1,
+      "uavSlots": [
+        "u0"
+      ],
+      "uav": [
+        {
+          "name": "_State",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "totalBindings": 2
+    },
+    {
+      "kernel": "ScanRefine",
+      "uavCount": 2,
+      "uavSlots": [
+        "u0",
+        "u1"
+      ],
+      "uav": [
+        {
+          "name": "_Groups",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_State",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
+      "cbCount": 1,
+      "cbSlots": [
+        "b0"
+      ],
+      "cb": [
+        {
+          "name": "$Globals",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 0,
+          "register": "b0"
+        }
+      ],
+      "totalBindings": 3
+    },
+    {
+      "kernel": "ScatterRefine",
+      "uavCount": 6,
+      "uavSlots": [
+        "u0",
+        "u1",
+        "u2",
+        "u3",
+        "u4",
+        "u5"
+      ],
+      "uav": [
+        {
+          "name": "_Marks",
+          "slot": 0,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u0"
+        },
+        {
+          "name": "_Groups",
+          "slot": 1,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u1"
+        },
+        {
+          "name": "_State",
+          "slot": 2,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u2"
+        },
+        {
+          "name": "_CellKeys",
+          "slot": 3,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u3"
+        },
+        {
+          "name": "_CellKeysOut",
+          "slot": 4,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u4"
+        },
+        {
+          "name": "_RefineStats",
+          "slot": 5,
+          "bindCount": 1,
+          "typeCode": 6,
+          "register": "u5"
+        }
+      ],
+      "srvCount": 0,
+      "srvSlots": [],
+      "srv": [],
       "cbCount": 1,
       "cbSlots": [
         "b0"
@@ -1963,10 +2332,10 @@
       ],
       "srvCount": 4,
       "srvSlots": [
-        "s0",
-        "s1",
-        "s2",
-        "s3"
+        "t0",
+        "t1",
+        "t2",
+        "t3"
       ],
       "srv": [
         {
@@ -1974,28 +2343,28 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_TreeState",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         },
         {
           "name": "_Leaves",
           "slot": 2,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s2"
+          "register": "t2"
         },
         {
           "name": "_LeafState",
           "slot": 3,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s3"
+          "register": "t3"
         }
       ],
       "cbCount": 1,
@@ -2103,9 +2472,9 @@
       ],
       "srvCount": 3,
       "srvSlots": [
-        "s0",
-        "s1",
-        "s2"
+        "t0",
+        "t1",
+        "t2"
       ],
       "srv": [
         {
@@ -2113,21 +2482,21 @@
           "slot": 0,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s0"
+          "register": "t0"
         },
         {
           "name": "_TreeState",
           "slot": 1,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s1"
+          "register": "t1"
         },
         {
           "name": "_Leaves",
           "slot": 2,
           "bindCount": 1,
           "typeCode": 5,
-          "register": "s2"
+          "register": "t2"
         }
       ],
       "cbCount": 1,

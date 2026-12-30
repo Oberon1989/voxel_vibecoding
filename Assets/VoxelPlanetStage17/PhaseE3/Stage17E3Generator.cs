@@ -28,7 +28,10 @@ namespace VoxelPlanetStage17.PhaseE3
         readonly int surfaceCapacity,indexCapacity;
         readonly bool diagnosticSmoothing,qefDiagnostics;
         Bank published,work;
-        ComputeBuffer map,marks,groups,surface,counts,state,keys,faults,baseVertices,qefDiag;
+        ComputeBuffer map,marks,groups,surface,counts,state,keys,faults,baseVertices,qefDiag,refineStats;
+        bool localRefinement=true;
+        int localRefinePasses=3;
+        string refineTrace="";
         int nodeCapacity,leafCapacity;
         bool busy,valid;
         public string Error { get; private set; }
@@ -86,6 +89,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 shader.SetFloat("_NoisePhase"+i,phase);
                 shader.SetVector("_NoiseK"+i,new Vector4(k.x,k.y,k.z,0f));
             }
+            shader.SetInt("_RefineMode",(approachE && localRefinement && n>0)?1:0);
         }
         public int QefSubdivision => qefSubdivision;
         public bool ApproachB => approachB;
@@ -97,7 +101,17 @@ namespace VoxelPlanetStage17.PhaseE3
         public uint FallbackFine { get; private set; }
         public uint FallbackFaceRep { get; private set; }
         public uint FallbackNoActive { get; private set; }
-        ComputeBuffer cellKeys,cellKeys2,cellVert,maxLevel,hashSlots;
+        public uint RefineCandidates { get; private set; }
+        public uint RefinedCells { get; private set; }
+        public uint RefineRejectedCoarser { get; private set; }
+        public uint RefineRejectedMaxLevel { get; private set; }
+        public uint RefineChildren { get; private set; }
+        public uint RefineBalanceSplits { get; private set; }
+        public bool RefineCapacityRejected { get; private set; }
+        public bool LocalRefinement { get => localRefinement; }
+        public int LocalRefinePasses { get => localRefinePasses; }
+        public void SetLocalRefinement(bool enabled,int passes=3) { localRefinement=enabled;localRefinePasses=Math.Max(1,Math.Min(8,passes)); }
+        ComputeBuffer cellKeys,cellKeys2,cellVert,maxLevel,hashSlots,refineBackup;
         ComputeBuffer meta,vertexOwner,transCells,transCounts,transEdges,capCounts,capWork,polyBuf;
         const int TransCapacity=65536, EdgeStride=32;
         public bool DiagnosticSmoothing => diagnosticSmoothing;
@@ -113,10 +127,10 @@ namespace VoxelPlanetStage17.PhaseE3
         void FreeScratch()
         {
             map?.Dispose();marks?.Dispose();groups?.Dispose();surface?.Dispose();counts?.Dispose();state?.Dispose();
-            keys?.Dispose();faults?.Dispose();baseVertices?.Dispose();qefDiag?.Dispose();
-            cellKeys?.Dispose();cellKeys2?.Dispose();cellVert?.Dispose();maxLevel?.Dispose();hashSlots?.Dispose();
+            keys?.Dispose();faults?.Dispose();baseVertices?.Dispose();qefDiag?.Dispose();refineStats?.Dispose();
+            cellKeys?.Dispose();cellKeys2?.Dispose();cellVert?.Dispose();maxLevel?.Dispose();hashSlots?.Dispose();refineBackup?.Dispose();
             meta?.Dispose();vertexOwner?.Dispose();transCells?.Dispose();transCounts?.Dispose();transEdges?.Dispose();capCounts?.Dispose();capWork?.Dispose();polyBuf?.Dispose();
-            map=marks=groups=surface=counts=state=keys=faults=baseVertices=qefDiag=cellKeys=cellKeys2=cellVert=maxLevel=hashSlots=null;
+            map=marks=groups=surface=counts=state=keys=faults=baseVertices=qefDiag=refineStats=cellKeys=cellKeys2=cellVert=maxLevel=hashSlots=refineBackup=null;
             meta=vertexOwner=transCells=transCounts=transEdges=capCounts=capWork=polyBuf=null;
         }
         void Ensure(int nodes,int leaves)
@@ -132,6 +146,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 if(qefDiagnostics)qefDiag=Make(checked(surfaceCapacity*4),16);
                 if(approachB || approachD || approachE){cellKeys=Make(surfaceCapacity,16);cellKeys2=Make(surfaceCapacity,16);cellVert=Make(surfaceCapacity,4);maxLevel=Make(1,4);hashSlots=Make(1<<21,4);}
                 if(approachE){
+                    refineStats=Make(8,4);refineBackup=Make(surfaceCapacity,16);
                     meta=Make(surfaceCapacity,16);vertexOwner=Make(surfaceCapacity,4);
                     transCells=Make(TransCapacity,4);transCounts=Make(TransCapacity,4);
                     transEdges=Make(checked(TransCapacity*EdgeStride),8);
@@ -141,8 +156,8 @@ namespace VoxelPlanetStage17.PhaseE3
                 }
             }
             AllocatedBytes=checked(4L*nodes+4L*leaves+4L*Math.Max(Groups(leaves),Groups(surfaceCapacity))+
-                40L*surfaceCapacity+80L+2L*(16L*surfaceCapacity+4L*indexCapacity+16)+(qefDiagnostics?64L*surfaceCapacity:0L)+((approachB||approachD||approachE)?36L*surfaceCapacity:0L)+
-                (approachE?checked(52L*surfaceCapacity+12L*TransCapacity+16L*TransCapacity*EdgeStride+4L*Groups(TransCapacity)):0L));
+                40L*surfaceCapacity+80L+2L*(16L*surfaceCapacity+4L*indexCapacity+16)+(qefDiagnostics?64L*surfaceCapacity:0L)+((approachB||approachD||approachE)?36L*surfaceCapacity:0L)+(approachE?16L*surfaceCapacity:0L)+
+                (approachE?checked(52L*surfaceCapacity+32L+12L*TransCapacity+16L*TransCapacity*EdgeStride+4L*Groups(TransCapacity)):0L));
             PeakBytes=Math.Max(PeakBytes,AllocatedBytes);
         }
         int K(string name) => shader.FindKernel(name);
@@ -161,11 +176,14 @@ namespace VoxelPlanetStage17.PhaseE3
             if(tree==null || tree.PublishedNodes==null)throw new ArgumentException("No published hierarchy");
             busy=true;Error=null;FaultRecords=Array.Empty<string>();
             var watch=System.Diagnostics.Stopwatch.StartNew();
+            bool refEligible=false;
             try {
                 Ensure(tree.PublishedNodeCapacity,tree.PublishedLeafCapacity);
                 AllocationMs=watch.Elapsed.TotalMilliseconds;watch.Restart();
                 state.SetData(new uint[16]);
                 if(approachB)maxLevel.SetData(new uint[1]{0});
+                if(refineStats!=null)refineStats.SetData(new uint[8]);
+                RefineCandidates=RefinedCells=RefineRejectedCoarser=RefineRejectedMaxLevel=RefineChildren=RefineBalanceSplits=0;RefineCapacityRejected=false;refineTrace="";
                 var initialFaults=new uint[16];for(int i=8;i<16;i++)initialFaults[i]=uint.MaxValue;
                 faults.SetData(initialFaults);
                 shader.SetInt("_NodeCapacity",nodeCapacity);shader.SetInt("_LeafCapacity",leafCapacity);
@@ -218,7 +236,9 @@ namespace VoxelPlanetStage17.PhaseE3
                     if(maxLod<5 || maxLod>13){Error="Invalid max surface LOD "+maxLod;yield break;}
                     if(maxLod>10 && !approachE)maxLod=10;
                     shader.SetInt("_MaxLod",maxLod);
-                    if(approachD || approachE){shader.SetInt("_ExpansionMode",1);shader.SetInt("_MinExtractLod",5);shader.SetInt("_MaxExtractLod",maxLod);}
+                    refEligible=approachE && localRefinement && densityComponents!=null && densityComponents.Length>0;
+                    int extractMax=refEligible?Math.Min(13,maxLod+Math.Max(1,localRefinePasses)):maxLod;
+                    if(approachD || approachE){shader.SetInt("_ExpansionMode",1);shader.SetInt("_MinExtractLod",5);shader.SetInt("_MaxExtractLod",extractMax);}
                     else {shader.SetInt("_ExpansionMode",0);shader.SetInt("_MinExtractLod",maxLod);shader.SetInt("_MaxExtractLod",maxLod);}
                     Linear(mk,leafCapacity);shader.Dispatch(sc,1,1,1);Linear(sct,leafCapacity);
                     B(clearh,"_HashSlots",hashSlots);B(insh,"_HashSlots",hashSlots);B(insh,"_State",state);
@@ -237,6 +257,50 @@ namespace VoxelPlanetStage17.PhaseE3
                     var uswap=cellKeys;cellKeys=cellKeys2;cellKeys2=uswap;
                     B(insh,"_CellKeys",cellKeys);
                     Linear(clearh,1<<21);Linear(insh,surfaceCapacity);
+                    if(refEligible){
+                        int mr=K("MarkRefine"), pr=K("PropagateRefine"), rc=K("RecountRefine"), cp=K("CopyRefineBackup"), rst=K("RestoreRefineState"), scr=K("ScanRefine"), sr=K("ScatterRefine");
+                        var oread=AsyncGPUReadback.Request(state,16,0);while(!oread.done)yield return null;
+                        if(oread.hasError){Error="GPU refinement original-count readback failed";yield break;}
+                        uint refineOriginalCount=oread.GetData<uint>()[3];
+                        int refineKeyLimit=Math.Max(1,surfaceCapacity*3/4);
+                        B(cp,"_CellKeys",cellKeys);B(cp,"_CellKeysOut",refineBackup);Linear(cp,surfaceCapacity);
+                        bool refineAborted=false;
+                        for(int rp=0;rp<localRefinePasses;rp++){
+                            B(mr,"_CellKeys",cellKeys);
+                            B(mr,"_Marks",marks);B(mr,"_Groups",groups);B(mr,"_State",state);B(mr,"_RefineStats",refineStats);
+                            Linear(mr,surfaceCapacity);
+                            B(scr,"_Groups",groups);B(scr,"_State",state);shader.Dispatch(scr,1,1,1);
+                            var preRead=AsyncGPUReadback.Request(state,16,0);
+                            while(!preRead.done)yield return null;
+                            if(preRead.hasError){Error="GPU refinement capacity readback failed";yield break;}
+                            uint preCellCount=preRead.GetData<uint>()[1];
+                            if(preCellCount>(uint)refineKeyLimit){RefineCapacityRejected=true;refineAborted=true;refineTrace+="p"+rp+":"+preCellCount+">lim(pre) ";break;}
+                            B(pr,"_CellKeysRO",cellKeys);B(pr,"_HashSlotsRO",hashSlots);
+                            B(pr,"_Marks",marks);B(pr,"_State",state);B(pr,"_RefineStats",refineStats);
+                            for(int pi=0;pi<8;pi++){shader.SetInt("_RefineIteration",pi);Linear(pr,surfaceCapacity);}
+                            B(rc,"_Marks",marks);B(rc,"_Groups",groups);B(rc,"_State",state);
+                            Linear(rc,surfaceCapacity);
+                            B(scr,"_Groups",groups);B(scr,"_State",state);shader.Dispatch(scr,1,1,1);
+                            var capRead=AsyncGPUReadback.Request(state,16,0);
+                            while(!capRead.done)yield return null;
+                            if(capRead.hasError){Error="GPU refinement capacity readback failed";yield break;}
+                            uint newCellCount=capRead.GetData<uint>()[1];
+                            refineTrace+="p"+rp+":"+newCellCount+"/s"+capRead.GetData<uint>()[3]+" ";
+                            if(newCellCount>(uint)refineKeyLimit){RefineCapacityRejected=true;refineAborted=true;break;}
+                            B(sr,"_CellKeys",cellKeys);B(sr,"_CellKeysOut",cellKeys2);
+                            B(sr,"_Marks",marks);B(sr,"_Groups",groups);B(sr,"_State",state);B(sr,"_RefineStats",refineStats);
+                            Linear(sr,surfaceCapacity);shader.Dispatch(excommit,1,1,1);
+                            var rswap=cellKeys;cellKeys=cellKeys2;cellKeys2=rswap;
+                            B(insh,"_CellKeys",cellKeys);
+                            Linear(clearh,1<<21);Linear(insh,surfaceCapacity);
+                        }
+                        if(refineAborted){
+                            B(cp,"_CellKeys",refineBackup);B(cp,"_CellKeysOut",cellKeys);Linear(cp,checked((int)refineOriginalCount));
+                            shader.SetInt("_RestoreCellCount",checked((int)refineOriginalCount));
+                            B(rst,"_State",state);shader.Dispatch(rst,1,1,1);
+                            B(insh,"_CellKeys",cellKeys);Linear(clearh,1<<21);Linear(insh,surfaceCapacity);
+                        }
+                    }
                     B(cc,"_CellKeys",cellKeys);B(vertices,"_CellKeys",cellKeys);B(count,"_CellKeys",cellKeys);B(emit,"_CellKeys",cellKeys);
                     Linear(cc,surfaceCapacity);shader.Dispatch(scl,1,1,1);Linear(ss,surfaceCapacity);
                     Linear(vertices,surfaceCapacity);
@@ -324,11 +388,17 @@ namespace VoxelPlanetStage17.PhaseE3
                 DispatchMs=watch.Elapsed.TotalMilliseconds;watch.Restart();
                 var read=AsyncGPUReadback.Request(state);
                 while(!read.done)yield return null;
-                ReadbackMs=watch.Elapsed.TotalMilliseconds;
                 if(read.hasError){Error="GPU mesh diagnostic readback failed";yield break;}
                 var data=read.GetData<uint>().ToArray();
-                SurfaceCount=data[0];TriangleCount=data[1];
+                if(refineStats!=null && refEligible){
+                    var rread=AsyncGPUReadback.Request(refineStats);
+                    while(!rread.done)yield return null;
+                    if(!rread.hasError){var rs=rread.GetData<uint>();if(rs.Length>=5){RefineCandidates=rs[0];RefinedCells=rs[1];RefineRejectedCoarser=rs[2];RefineRejectedMaxLevel=rs[3];RefineChildren=rs[4];if(rs.Length>=7)RefineBalanceSplits=rs[6];}}
+                }
+                ReadbackMs=watch.Elapsed.TotalMilliseconds;
+                SurfaceCount=data[0];TriangleCount=data[1];CellKeyCount=data[3];
                 DebugState=$"state=[{string.Join(",",data)}]";
+                if(refineTrace.Length>0)DebugState+=" trace=["+refineTrace.Trim()+"]";
                 FallbackTotal=data.Length>11?data[11]:0u;
                 FallbackInternal=data.Length>12?data[12]:0u;
                 FallbackFine=data.Length>13?data[13]:0u;
@@ -363,6 +433,8 @@ namespace VoxelPlanetStage17.PhaseE3
         public ComputeBuffer WorkIndices => work?.Indices;
         public ComputeBuffer WorkArgs => work?.Args;
         public ComputeBuffer WorkKeys => keys;
+        public ComputeBuffer WorkCellKeys => cellKeys;
+        public uint CellKeyCount { get; private set; }
         public ComputeBuffer WorkBaseVertices => baseVertices;
         public ComputeBuffer WorkQefDiag => qefDiag;
         public void Publish()

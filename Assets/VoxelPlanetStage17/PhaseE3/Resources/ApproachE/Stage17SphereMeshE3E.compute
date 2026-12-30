@@ -24,6 +24,13 @@
 #pragma kernel InsertHash
 #pragma kernel MaxSurfaceLevel
 #pragma kernel MarkExpansion
+#pragma kernel MarkRefine
+#pragma kernel PropagateRefine
+#pragma kernel RecountRefine
+#pragma kernel CopyRefineBackup
+#pragma kernel RestoreRefineState
+#pragma kernel ScanRefine
+#pragma kernel ScatterRefine
 #pragma kernel MarkUnique
 #pragma kernel ScanExpansion
 #pragma kernel ScatterExpansion
@@ -48,12 +55,13 @@ RWStructuredBuffer<uint> _CellVert;
 RWStructuredBuffer<uint4> _VertexKeys;
 RWStructuredBuffer<uint> _Faults;
 RWStructuredBuffer<uint> _MaxLevel;
+RWStructuredBuffer<uint> _RefineStats;
 RWStructuredBuffer<uint> _HashSlots;
 RWStructuredBuffer<uint> _Indices;
 RWByteAddressBuffer _Args;
 int _NodeCapacity, _LeafCapacity, _SurfaceCapacity, _IndexCapacity;
-int _LeafGroups, _SurfaceGroups, _Base, _Pass, _QefDiagnostics, _QefSubdiv, _MaxLod;
-int _MinExtractLod, _MaxExtractLod, _ExpansionMode;
+int _LeafGroups, _SurfaceGroups, _Base, _Pass, _QefDiagnostics, _QefSubdiv, _MaxLod, _RestoreCellCount;
+int _MinExtractLod, _MaxExtractLod, _ExpansionMode, _RefineMode, _RefineIteration;
 // Procedural density-field experiment. _FieldMode==0 preserves the exact
 // Approach E spherical field and its original arithmetic/hashes.
 int _FieldMode, _NoiseCount;
@@ -2558,6 +2566,237 @@ uint FineQuadMaskE(int3 lo,uint lv){
         }
     }
     return mask;
+}
+bool CoarserNeighborRO(int3 lo,uint w){
+    if(w<=1u || w>=8192u)return false;
+    for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        for(uint side=0;side<2u;side++)for(uint a=0;a<2u;a++)for(uint b=0;b<2u;b++){
+            int3 p=lo;p[axis]+=(int)(side?w:0);
+            p[u]+=(int)(((a*2u+1u)*w)/4u);p[v]+=(int)(((b*2u+1u)*w)/4u);
+            int3 q=4*p;q[axis]+=side?1:-1;
+            uint nb=LookupCellRO(q);
+            if(nb!=NONE && nb<(uint)_SurfaceCapacity && Width(_CellKeysRO[nb].w)>w)return true;
+        }
+    }
+    for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        for(uint su=0;su<2u;su++)for(uint sv=0;sv<2u;sv++){
+            int3 p=lo;p[axis]+=(int)(w/2u);p[u]+=su?(int)w:0;p[v]+=sv?(int)w:0;
+            int3 q=4*p;q[u]+=su?1:-1;q[v]+=sv?1:-1;
+            uint nb=LookupCellRO(q);
+            if(nb!=NONE && nb<(uint)_SurfaceCapacity && Width(_CellKeysRO[nb].w)>w)return true;
+        }
+    }
+    for(uint c=0;c<8u;c++){
+        int3 p=lo;
+        for(uint axis=0;axis<3u;axis++)if((c>>axis)&1u)p[axis]+=(int)w;
+        int3 q=4*p;
+        for(uint axis=0;axis<3u;axis++)q[axis]+=((c>>axis)&1u)?1:-1;
+        uint nb=LookupCellRO(q);
+        if(nb!=NONE && nb<(uint)_SurfaceCapacity && Width(_CellKeysRO[nb].w)>w)return true;
+    }
+    return false;
+}
+bool InsideRefine(float3 p){ return FieldDensityCentered(p-1024.0)<0.0; }
+// Conservative local complexity detector. It evaluates a 3x3x3 sign lattice and
+// five samples on each of the twelve cell edges. It never inspects QEF output
+// or emitted triangles, and it never changes vertices directly.
+bool CellComplexRefine(int3 lo,uint lv){
+    uint w=Width(lv);
+    bool g[27];
+    float h=(float)(w>>1u);
+    for(uint z=0;z<3u;z++)for(uint y=0;y<3u;y++)for(uint x=0;x<3u;x++){
+        float3 p=(float3)lo+float3((float)x*h,(float)y*h,(float)z*h);
+        g[x+3u*y+9u*z]=InsideRefine(p);
+    }
+    for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        for(uint b=0;b<2u;b++)for(uint c=0;c<2u;c++){
+            float3 p0=(float3)lo;
+            p0[u]+=(float)(b*w);p0[v]+=(float)(c*w);
+            bool prev=InsideRefine(p0);uint changes=0u;
+            for(uint s=1u;s<5u;s++){
+                float3 p=p0; p[axis]+=(float)w*(float)s*0.25;
+                bool cur=InsideRefine(p);
+                if(cur!=prev)changes++;
+                prev=cur;
+            }
+            if(changes>1u)return true;
+        }
+    }
+    uint inLab[27];uint outLab[27];
+    for(uint i=0;i<27u;i++){
+        inLab[i]=g[i]?(i+1u):0u;
+        outLab[i]=g[i]?0u:(i+1u);
+    }
+    for(uint it=0;it<6u;it++){
+        for(uint i=0;i<27u;i++){
+            uint x=i%3u;uint y=(i/3u)%3u;uint z=i/9u;
+            uint a=inLab[i];
+            if(a!=0u){
+                uint n;
+                if(x>0u){n=inLab[i-1u];if(n!=0u)a=min(a,n);}
+                if(x<2u){n=inLab[i+1u];if(n!=0u)a=min(a,n);}
+                if(y>0u){n=inLab[i-3u];if(n!=0u)a=min(a,n);}
+                if(y<2u){n=inLab[i+3u];if(n!=0u)a=min(a,n);}
+                if(z>0u){n=inLab[i-9u];if(n!=0u)a=min(a,n);}
+                if(z<2u){n=inLab[i+9u];if(n!=0u)a=min(a,n);}
+                inLab[i]=a;
+            }
+            uint b=outLab[i];
+            if(b!=0u){
+                uint n;
+                if(x>0u){n=outLab[i-1u];if(n!=0u)b=min(b,n);}
+                if(x<2u){n=outLab[i+1u];if(n!=0u)b=min(b,n);}
+                if(y>0u){n=outLab[i-3u];if(n!=0u)b=min(b,n);}
+                if(y<2u){n=outLab[i+3u];if(n!=0u)b=min(b,n);}
+                if(z>0u){n=outLab[i-9u];if(n!=0u)b=min(b,n);}
+                if(z<2u){n=outLab[i+9u];if(n!=0u)b=min(b,n);}
+                outLab[i]=b;
+            }
+        }
+    }
+    uint inComp=0u;uint outComp=0u;
+    for(uint i=0;i<27u;i++){
+        if(inLab[i]!=0u){bool seen=false;for(uint j=0;j<i;j++)if(inLab[j]==inLab[i])seen=true;if(!seen)inComp++;}
+        if(outLab[i]!=0u){bool seen=false;for(uint j=0;j<i;j++)if(outLab[j]==outLab[i])seen=true;if(!seen)outComp++;}
+    }
+    return inComp>1u || outComp>1u;
+}
+[numthreads(256,1,1)]
+void MarkRefine(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base,mark=0u;
+    if(i<_State[3] && i<(uint)_SurfaceCapacity && _State[2]==0u){
+        uint4 k=_CellKeys[i];
+        if(_RefineMode==0)mark=1u;
+        else if(SurfaceBoxKey(k)){
+            if(CellComplexRefine(int3(k.xyz),k.w)){
+                uint ig;InterlockedAdd(_RefineStats[0],1u,ig);
+                if(k.w>=13u){mark=1u;InterlockedAdd(_RefineStats[3],1u,ig);}
+                else{mark=8u;}
+            } else mark=(_FieldMode!=0 && !HasQefSamples(int3(k.xyz),k.w))?2u:1u;
+        }
+    }
+    if(i<(uint)_SurfaceCapacity)_Marks[i]=mark;
+    uint contrib=mark==8u?8u:(mark!=0u?1u:0u);
+    Inclusive(lane,contrib);
+    if(lane==255u && group.x+(uint)_Base/256u<(uint)_SurfaceGroups)
+        _Groups[group.x+(uint)_Base/256u]=Scan[255];
+}
+bool FinerMarkedNeighborRO(uint4 key){
+    int3 lo=int3(key.xyz);uint w=Width(key.w);
+    if(w<=1u || key.w>=13u)return false;
+    for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        for(uint side=0;side<2u;side++)for(uint a=0;a<2u;a++)for(uint b=0;b<2u;b++){
+            int3 p=lo;p[axis]+=(int)(side?w:0);
+            p[u]+=(int)(((a*2u+1u)*w)/4u);p[v]+=(int)(((b*2u+1u)*w)/4u);
+            int3 q=4*p;q[axis]+=side?1:-1;
+            uint nb=LookupCellRO(q);
+            if(nb!=NONE && nb<_State[3] && nb<(uint)_SurfaceCapacity && _Marks[nb]==8u && Width(_CellKeysRO[nb].w)<w)return true;
+        }
+    }
+    for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        for(uint su=0;su<2u;su++)for(uint sv=0;sv<2u;sv++){
+            for(uint sm=0;sm<2u;sm++){
+                int3 p=lo;p[axis]+=(int)(((sm*2u+1u)*w)/4u);p[u]+=su?(int)w:0;p[v]+=sv?(int)w:0;
+                int3 q=4*p;q[u]+=su?1:-1;q[v]+=sv?1:-1;
+                uint nb=LookupCellRO(q);
+                if(nb!=NONE && nb<_State[3] && nb<(uint)_SurfaceCapacity && _Marks[nb]==8u && Width(_CellKeysRO[nb].w)<w)return true;
+            }
+        }
+    }
+    for(uint c=0;c<8u;c++){
+        int3 p=lo;
+        for(uint axis=0;axis<3u;axis++)if((c>>axis)&1u)p[axis]+=(int)w;
+        int3 q=4*p;
+        for(uint axis=0;axis<3u;axis++)q[axis]+=((c>>axis)&1u)?1:-1;
+        uint nb=LookupCellRO(q);
+        if(nb!=NONE && nb<_State[3] && nb<(uint)_SurfaceCapacity && _Marks[nb]==8u && Width(_CellKeysRO[nb].w)<w)return true;
+    }
+    return false;
+}
+[numthreads(256,1,1)]
+void PropagateRefine(uint3 id:SV_DispatchThreadID){
+    uint i=id.x+(uint)_Base;
+    if(i<_State[3] && i<(uint)_SurfaceCapacity && _State[2]==0u){
+        uint m=_Marks[i];
+        if(m==8u){
+            uint4 k=_CellKeysRO[i];
+            if(k.w<13u){
+                int w=(int)Width(k.w);int3 lo=int3(k.xyz);
+                for(int oz=-1;oz<=1;oz++)for(int oy=-1;oy<=1;oy++)for(int ox=-1;ox<=1;ox++){
+                    if(ox==0 && oy==0 && oz==0)continue;
+                    int3 q;
+                    q.x=ox<0?4*lo.x-1:(ox>0?4*(lo.x+w)+1:4*lo.x+2*w);
+                    q.y=oy<0?4*lo.y-1:(oy>0?4*(lo.y+w)+1:4*lo.y+2*w);
+                    q.z=oz<0?4*lo.z-1:(oz>0?4*(lo.z+w)+1:4*lo.z+2*w);
+                    uint nb=LookupCellRO(q);
+                    if(nb!=NONE && nb<_State[3] && nb<(uint)_SurfaceCapacity && Width(_CellKeysRO[nb].w)>w && _CellKeysRO[nb].w<13u){
+                        uint old;InterlockedCompareExchange(_Marks[nb],1u,8u,old);
+                        if(old==2u){InterlockedCompareExchange(_Marks[nb],2u,8u,old);}
+                        if(old==1u || old==2u){uint ig;InterlockedAdd(_RefineStats[6],1u,ig);}
+                    }
+                }
+            }
+        } else if(m==2u && _RefineIteration==0){
+            uint4 k=_CellKeysRO[i];
+            if(k.w<13u && FinerMarkedNeighborRO(k)){
+                uint old;InterlockedCompareExchange(_Marks[i],2u,8u,old);
+                if(old==2u){uint ig;InterlockedAdd(_RefineStats[6],1u,ig);}
+            }
+        }
+    }
+}
+[numthreads(256,1,1)]
+void RecountRefine(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base,mark=i<(uint)_SurfaceCapacity?_Marks[i]:0u;
+    uint contrib=mark==8u?8u:(mark!=0u?1u:0u);
+    Inclusive(lane,contrib);
+    if(lane==255u && group.x+(uint)_Base/256u<(uint)_SurfaceGroups)
+        _Groups[group.x+(uint)_Base/256u]=Scan[255];
+}
+[numthreads(256,1,1)]
+void CopyRefineBackup(uint3 id:SV_DispatchThreadID){
+    uint i=id.x+(uint)_Base;
+    if(i<_State[3] && i<(uint)_SurfaceCapacity)_CellKeysOut[i]=_CellKeys[i];
+}
+[numthreads(1,1,1)]
+void RestoreRefineState(uint3 id:SV_DispatchThreadID){
+    if(id.x==0u){_State[1]=(uint)_RestoreCellCount;_State[3]=(uint)_RestoreCellCount;}
+}
+[numthreads(256,1,1)]
+void ScanRefine(uint lane:SV_GroupIndex){
+    uint chunk=((uint)_SurfaceGroups+255u)/256u,first=lane*chunk,end=min(first+chunk,(uint)_SurfaceGroups),sum=0u;
+    for(uint j=first;j<end;j++)sum+=_Groups[j];
+    Inclusive(lane,sum);uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){
+        uint v=_Groups[j];_Groups[j]=prefix;prefix+=v;
+    }
+    if(lane==255u)_State[1]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScatterRefine(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base,ms=i<(uint)_SurfaceCapacity?_Marks[i]:0u;
+    uint mark=ms==8u?8u:(ms!=0u?1u:0u);
+    Inclusive(lane,mark);
+    if(mark!=0u && _State[2]==0u && i<_State[3]){
+        uint dst=_Groups[group.x+(uint)_Base/256u]+Scan[lane]-mark;
+        if(dst+mark>(uint)_SurfaceCapacity || dst+mark>_State[1]){Error(32);return;}
+        uint4 k=_CellKeys[i];
+        if(ms<8u)_CellKeysOut[dst]=k;
+        else{
+            int3 lo=int3(k.xyz);uint w2=Width(k.w+1u);
+            for(uint ch=0;ch<8u;ch++){
+                int3 c=lo;
+                c.x+=(ch&1u)?(int)w2:0;c.y+=(ch&2u)?(int)w2:0;c.z+=(ch&4u)?(int)w2:0;
+                _CellKeysOut[dst+ch]=uint4((uint)c.x,(uint)c.y,(uint)c.z,k.w+1u);
+            }
+            uint ig;InterlockedAdd(_RefineStats[1],1u,ig);InterlockedAdd(_RefineStats[4],8u,ig);
+        }
+    }
 }
 uint OctVertexId(uint cellV,uint idx){
     uint4 m=_MetaRO[cellV];

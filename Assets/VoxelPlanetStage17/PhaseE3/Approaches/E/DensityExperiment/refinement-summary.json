@@ -1,0 +1,705 @@
+{
+  "experiment": "Stage17 PhaseE3 Approach E local GPU refinement investigation",
+  "branch": "feature/stage17-local-mixed-lod",
+  "finalPolicy": {
+    "STAGE17_PHASE_E3_REFINE_densityDefault": "enabled for density modes (unset = on)",
+    "STAGE17_PHASE_E3_REFINE_routeDefault": "disabled by default to preserve baseline local mixed-LOD transition results; set STAGE17_PHASE_E3_REFINE=1 to enable in route mode",
+    "STAGE17_PHASE_E3_REFINE_0": "restores baseline for all modes",
+    "STAGE17_PHASE_E3_REFINE_PASSES": 3,
+    "capacityKeyLimit": "75% of surfaceCapacity",
+    "note": "Refinement is GPU compute only; Stage17E3Validator.cs unchanged; accuracy diagnostics CPU-only."
+  },
+  "sweep": {
+    "baselineRun": "e3-E-dens-repro-sweep-01",
+    "refinedRun": "e3-E-refine6-sweep-01",
+    "baselineCounts": {
+      "RESOLVED": 18,
+      "MARGINALLY_RESOLVED": 5,
+      "UNDERSAMPLED": 2,
+      "REJECTED": 40
+    },
+    "refinedCounts": {
+      "RESOLVED": 24,
+      "MARGINALLY_RESOLVED": 7,
+      "UNDERSAMPLED": 3,
+      "REJECTED": 31
+    },
+    "classificationTransitions": {
+      "MARGINALLY_RESOLVED->MARGINALLY_RESOLVED": 5,
+      "REJECTED->MARGINALLY_RESOLVED": 2,
+      "REJECTED->REJECTED": 31,
+      "REJECTED->RESOLVED": 6,
+      "REJECTED->UNDERSAMPLED": 1,
+      "RESOLVED->RESOLVED": 18,
+      "UNDERSAMPLED->UNDERSAMPLED": 2
+    },
+    "improvedCases": [
+      {
+        "id": "sweep-L8-r6-a0p5",
+        "level": 8,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "RESOLVED",
+        "baselineNonManifoldEdges": 2,
+        "baselineFlippedTriangles": 4,
+        "refinedVertices": 20103,
+        "refinedTriangles": 39614,
+        "refineCandidates": 69,
+        "refinedCells": 94,
+        "refineBalanceSplits": 25,
+        "refineChildren": 752,
+        "refinedNonManifoldEdges": 0,
+        "refinedFlippedTriangles": 0,
+        "refinedWithinAccuracyTolerance": true
+      },
+      {
+        "id": "sweep-L8-r4-a0p2",
+        "level": 8,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "RESOLVED",
+        "baselineNonManifoldEdges": 1,
+        "baselineFlippedTriangles": 2,
+        "refinedVertices": 19924,
+        "refinedTriangles": 39126,
+        "refineCandidates": 95,
+        "refinedCells": 107,
+        "refineBalanceSplits": 12,
+        "refineChildren": 856,
+        "refinedNonManifoldEdges": 0,
+        "refinedFlippedTriangles": 0,
+        "refinedWithinAccuracyTolerance": true
+      },
+      {
+        "id": "sweep-L8-r4-a0p5",
+        "level": 8,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "RESOLVED",
+        "baselineNonManifoldEdges": 21,
+        "baselineFlippedTriangles": 38,
+        "refinedVertices": 25442,
+        "refinedTriangles": 47066,
+        "refineCandidates": 393,
+        "refinedCells": 462,
+        "refineBalanceSplits": 69,
+        "refineChildren": 3696,
+        "refinedNonManifoldEdges": 0,
+        "refinedFlippedTriangles": 0,
+        "refinedWithinAccuracyTolerance": true
+      },
+      {
+        "id": "mode-E-L8",
+        "level": 8,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "UNDERSAMPLED",
+        "baselineNonManifoldEdges": 11,
+        "baselineFlippedTriangles": 23,
+        "refinedVertices": 30174,
+        "refinedTriangles": 53110,
+        "refineCandidates": 931,
+        "refinedCells": 1236,
+        "refineBalanceSplits": 305,
+        "refineChildren": 9888,
+        "refinedNonManifoldEdges": 0,
+        "refinedFlippedTriangles": 0,
+        "refinedWithinAccuracyTolerance": true
+      },
+      {
+        "id": "mode-G-L8",
+        "level": 8,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "MARGINALLY_RESOLVED",
+        "baselineNonManifoldEdges": 8,
+        "baselineFlippedTriangles": 17,
+        "refinedVertices": 22006,
+        "refinedTriangles": 42008,
+        "refineCandidates": 267,
+        "refinedCells": 376,
+        "refineBalanceSplits": 109,
+        "refineChildren": 3008,
+        "refinedNonManifoldEdges": 0,
+        "refinedFlippedTriangles": 0,
+        "refinedWithinAccuracyTolerance": true
+      },
+      {
+        "id": "sweep-L10-r8-a0p5",
+        "level": 10,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "RESOLVED",
+        "baselineNonManifoldEdges": 5,
+        "baselineFlippedTriangles": 10,
+        "refinedVertices": 306549,
+        "refinedTriangles": 610460,
+        "refineCandidates": 394,
+        "refinedCells": 470,
+        "refineBalanceSplits": 76,
+        "refineChildren": 3760,
+        "refinedNonManifoldEdges": 0,
+        "refinedFlippedTriangles": 0,
+        "refinedWithinAccuracyTolerance": true
+      },
+      {
+        "id": "sweep-L10-r4-a0p05",
+        "level": 10,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "RESOLVED",
+        "baselineNonManifoldEdges": 2,
+        "baselineFlippedTriangles": 3,
+        "refinedVertices": 295751,
+        "refinedTriangles": 591008,
+        "refineCandidates": 85,
+        "refinedCells": 99,
+        "refineBalanceSplits": 14,
+        "refineChildren": 792,
+        "refinedNonManifoldEdges": 0,
+        "refinedFlippedTriangles": 0,
+        "refinedWithinAccuracyTolerance": true
+      },
+      {
+        "id": "sweep-L10-r4-a0p2",
+        "level": 10,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "RESOLVED",
+        "baselineNonManifoldEdges": 21,
+        "baselineFlippedTriangles": 39,
+        "refinedVertices": 312607,
+        "refinedTriangles": 616914,
+        "refineCandidates": 1136,
+        "refinedCells": 1357,
+        "refineBalanceSplits": 221,
+        "refineChildren": 10856,
+        "refinedNonManifoldEdges": 0,
+        "refinedFlippedTriangles": 0,
+        "refinedWithinAccuracyTolerance": true
+      },
+      {
+        "id": "sweep-L10-r3-a0p05",
+        "level": 10,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "MARGINALLY_RESOLVED",
+        "baselineNonManifoldEdges": 4,
+        "baselineFlippedTriangles": 9,
+        "refinedVertices": 297873,
+        "refinedTriangles": 594256,
+        "refineCandidates": 259,
+        "refinedCells": 326,
+        "refineBalanceSplits": 67,
+        "refineChildren": 2608,
+        "refinedNonManifoldEdges": 0,
+        "refinedFlippedTriangles": 0,
+        "refinedWithinAccuracyTolerance": true
+      }
+    ],
+    "capacityGuardRestoredCases": [
+      {
+        "id": "sweep-L10-r2-a0p5",
+        "refineCandidates": 75429,
+        "refinedCells": 0,
+        "vertices": 377977,
+        "triangles": 751856,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "REJECTED",
+        "error": "",
+        "validation": {
+          "passed": false,
+          "candidateVertices": 377977,
+          "usedVertices": 366483,
+          "triangles": 751856,
+          "edges": 1118307,
+          "components": 1,
+          "euler": 32,
+          "boundaryEdges": 0,
+          "unexplainedInternalBoundaryEdges": 0,
+          "nonManifoldEdges": 9477,
+          "edgesUsedOverTwice": 9477,
+          "edgesUsedOnce": 0,
+          "edgesUsedZero": 0,
+          "windingConflicts": 0,
+          "flippedTriangles": 34618,
+          "degenerateTriangles": 0,
+          "zeroAreaTriangles": 0,
+          "duplicateTriangles": 0,
+          "invalidVertexIndices": 0,
+          "invalidTriangleIndices": 0,
+          "invalidPositions": 0,
+          "unsupportedConfigurations": 0,
+          "missingRaySamples": 0,
+          "transitionCracks": 0,
+          "raySamples": 96,
+          "rayMultipleHits": 0,
+          "maxRadialDeviation": 2.553558349609375,
+          "edgeMs": 1500.5750999999998,
+          "vertexMs": 32.5683,
+          "triangleMs": 1299.4938,
+          "edgesMs": 142.2838,
+          "rootsMs": 26.229200000000002,
+          "rayMs": 741.2753,
+          "hashMs": 4374.7991,
+          "geometrySHA256": "7939892de900bfa716197e4b61002fb021f472df165eee8392e4708655bec422"
+        }
+      },
+      {
+        "id": "sweep-L10-r1p5-a0p5",
+        "refineCandidates": 170736,
+        "refinedCells": 0,
+        "vertices": 400545,
+        "triangles": 799432,
+        "baselineClassification": "REJECTED",
+        "refinedClassification": "REJECTED",
+        "error": "",
+        "validation": {
+          "passed": false,
+          "candidateVertices": 400545,
+          "usedVertices": 377470,
+          "triangles": 799432,
+          "edges": 1176068,
+          "components": 1,
+          "euler": 834,
+          "boundaryEdges": 0,
+          "unexplainedInternalBoundaryEdges": 0,
+          "nonManifoldEdges": 23080,
+          "edgesUsedOverTwice": 23080,
+          "edgesUsedOnce": 0,
+          "edgesUsedZero": 0,
+          "windingConflicts": 0,
+          "flippedTriangles": 79239,
+          "degenerateTriangles": 0,
+          "zeroAreaTriangles": 0,
+          "duplicateTriangles": 0,
+          "invalidVertexIndices": 0,
+          "invalidTriangleIndices": 0,
+          "invalidPositions": 0,
+          "unsupportedConfigurations": 0,
+          "missingRaySamples": 0,
+          "transitionCracks": 0,
+          "raySamples": 96,
+          "rayMultipleHits": 6,
+          "maxRadialDeviation": 2.481170654296875,
+          "edgeMs": 2538.5825,
+          "vertexMs": 34.2153,
+          "triangleMs": 2209.9186,
+          "edgesMs": 278.2658,
+          "rootsMs": 16.1828,
+          "rayMs": 714.9518,
+          "hashMs": 4585.0984,
+          "geometrySHA256": "c8f588f3d519d366ef60a8366557bef562fa6f3bfec9319c3d64ad70b40449b3"
+        }
+      }
+    ],
+    "preservedPassCount": 25,
+    "preservedPassIds": [
+      "mode-A-L6",
+      "sweep-L6-r8-a0p05",
+      "sweep-L6-r6-a0p05",
+      "sweep-L6-r6-a0p2",
+      "sweep-L6-r4-a0p05",
+      "sweep-L6-r4-a0p2",
+      "sweep-L6-r3-a0p05",
+      "sweep-L6-r2-a0p05",
+      "sweep-L6-r1p5-a0p05",
+      "mode-A-L8",
+      "sweep-L8-r8-a0p05",
+      "sweep-L8-r8-a0p2",
+      "sweep-L8-r8-a0p5",
+      "sweep-L8-r6-a0p05",
+      "sweep-L8-r6-a0p2",
+      "sweep-L8-r4-a0p05",
+      "sweep-L8-r3-a0p05",
+      "sweep-L8-r2-a0p05",
+      "mode-B-L8",
+      "mode-C-L8",
+      "mode-F-L8",
+      "mode-H-L8",
+      "mode-A-L10",
+      "sweep-L10-r8-a0p2",
+      "sweep-L10-r6-a0p05"
+    ],
+    "smoothModeAHashes": {
+      "mode-A-L6": {
+        "baselineHash": "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+        "refinedHash": "396744f4b077fa938bcc5b5767356f795bd52178d1be640f17959a3dfac2b4db",
+        "identical": true
+      },
+      "mode-A-L8": {
+        "baselineHash": "1b3c8cc74f79a9e06f801b9b12dbcde4e9bc163516cb3208c767b7ac317fa543",
+        "refinedHash": "1b3c8cc74f79a9e06f801b9b12dbcde4e9bc163516cb3208c767b7ac317fa543",
+        "identical": true
+      },
+      "mode-A-L10": {
+        "baselineHash": "475a635bb2631fed38f16c3309f69baa25f93da3493b8621a201229ec9727bd9",
+        "refinedHash": "475a635bb2631fed38f16c3309f69baa25f93da3493b8621a201229ec9727bd9",
+        "identical": true
+      }
+    },
+    "unchangedRejectedDomainOverflowCases": [
+      "sweep-L6-r8-a0p2",
+      "sweep-L6-r8-a0p5",
+      "sweep-L6-r6-a0p5",
+      "sweep-L6-r4-a0p5",
+      "sweep-L6-r3-a0p2",
+      "sweep-L6-r3-a0p5",
+      "sweep-L6-r2-a0p2",
+      "sweep-L6-r2-a0p5",
+      "sweep-L6-r1p5-a0p2",
+      "sweep-L6-r1p5-a0p5"
+    ],
+    "unchangedRejectedRemainingCases": [
+      "sweep-L8-r3-a0p2",
+      "sweep-L8-r3-a0p5",
+      "sweep-L8-r2-a0p2",
+      "sweep-L8-r2-a0p5",
+      "sweep-L8-r1p5-a0p05",
+      "sweep-L8-r1p5-a0p2",
+      "sweep-L8-r1p5-a0p5",
+      "mode-D-L8",
+      "mode-I-L8",
+      "sweep-L10-r8-a0p05",
+      "sweep-L10-r6-a0p2",
+      "sweep-L10-r6-a0p5",
+      "sweep-L10-r4-a0p5",
+      "sweep-L10-r3-a0p2",
+      "sweep-L10-r3-a0p5",
+      "sweep-L10-r2-a0p05",
+      "sweep-L10-r2-a0p2",
+      "sweep-L10-r1p5-a0p05",
+      "sweep-L10-r1p5-a0p2"
+    ],
+    "gpuErrors": [
+      {
+        "id": "sweep-L6-r8-a0p2",
+        "error": "GPU mesh rejected flags=0x4, surface=1136, triangles=0 state=[1136,0,4,1242,1136,0,0,0,0,0,0,0,0,0,0,0] trace=[p0:1242/s1242 p1:1242/s1242 p2:1242/s1242] faults=[]"
+      },
+      {
+        "id": "sweep-L6-r8-a0p5",
+        "error": "GPU mesh rejected flags=0x4, surface=1172, triangles=0 state=[1172,0,4,1435,1148,24,5,16,0,0,0,0,0,0,0,0] trace=[p0:1443/s1429 p1:1435/s1443 p2:1435/s1435] faults=[]"
+      },
+      {
+        "id": "sweep-L6-r6-a0p5",
+        "error": "GPU mesh rejected flags=0x4, surface=1272, triangles=0 state=[1272,0,4,1498,1179,93,19,65,0,0,0,0,0,0,0,0] trace=[p0:1523/s1474 p1:1498/s1523 p2:1498/s1498] faults=[]"
+      },
+      {
+        "id": "sweep-L6-r4-a0p5",
+        "error": "GPU mesh rejected flags=0x4, surface=1778, triangles=0 state=[1778,0,4,1826,1340,438,93,307,0,0,0,0,0,0,0,0] trace=[p0:1873/s1642 p1:1883/s1873 p2:1826/s1883] faults=[]"
+      },
+      {
+        "id": "sweep-L6-r3-a0p2",
+        "error": "GPU mesh rejected flags=0x4, surface=1468, triangles=0 state=[1468,0,4,1450,1235,233,47,183,0,0,0,0,0,0,0,0] trace=[p0:1435/s1358 p1:1534/s1435 p2:1450/s1534] faults=[]"
+      },
+      {
+        "id": "sweep-L6-r3-a0p5",
+        "error": "GPU mesh rejected flags=0x4, surface=2482, triangles=0 state=[2482,0,4,2294,1612,870,204,599,0,0,0,0,0,0,0,0] trace=[p0:2202/s1726 p1:2318/s2202 p2:2294/s2318] faults=[]"
+      },
+      {
+        "id": "sweep-L6-r2-a0p2",
+        "error": "GPU mesh rejected flags=0x4, surface=1993, triangles=0 state=[1993,0,4,1694,1394,599,120,432,0,0,0,0,0,0,0,0] trace=[p0:1558/s1376 p1:1766/s1558 p2:1694/s1766] faults=[]"
+      },
+      {
+        "id": "sweep-L6-r2-a0p5",
+        "error": "GPU mesh rejected flags=0x4, surface=9764, triangles=0 state=[9764,0,4,7332,4652,5112,1157,3670,0,0,0,0,0,0,0,0] trace=[p0:3987/s1817 p1:6619/s3987 p2:7332/s6619] faults=[]"
+      },
+      {
+        "id": "sweep-L6-r1p5-a0p2",
+        "error": "GPU mesh rejected flags=0x4, surface=3968, triangles=0 state=[3968,0,4,2641,2088,1880,423,1333,0,0,0,0,0,0,0,0] trace=[p0:2342/s1376 p1:2777/s2342 p2:2641/s2777] faults=[]"
+      },
+      {
+        "id": "sweep-L6-r1p5-a0p5",
+        "error": "GPU mesh rejected flags=0x4, surface=22853, triangles=0 state=[22853,0,4,17599,10866,11987,2632,7160,0,0,0,0,0,0,0,0] trace=[p0:6473/s1832 p1:13641/s6473 p2:17599/s13641] faults=[]"
+      },
+      {
+        "id": "sweep-L10-r1p5-a0p2",
+        "error": "GPU mesh rejected flags=0x20, surface=982990, triangles=0 state=[982990,0,32,708354,537911,445079,103372,0,0,0,0,0,0,0,0,0] trace=[p0:598696/s373016 p1:710516/s598696 p2:708354/s710516] faults=[]"
+      }
+    ],
+    "refinePassesUsed": [
+      3
+    ]
+  },
+  "rootCauseMatrixFile": "root-cause-matrix.json",
+  "cellDiagnostics": {
+    "run": "e3-E-dens-repro-route-03b/cell-diagnostics-route.jsonl",
+    "cellsDiagnosed": 21,
+    "cellsWithMultipleInsideComponents": 6,
+    "cellsWithMultipleOutsideComponents": 2,
+    "cellsWithSurfacePatchLowerBoundAtLeast2": 8,
+    "cellsWithMultiCrossedEdge": 3,
+    "maxEdgeCrossingCountPerEdge": 2,
+    "maxTotalEdgeCrossings": 7,
+    "cellsWithQefAnyBoundaryClamp": 2,
+    "maxQefConditionNumber": 377266.8246612492,
+    "maxQefPlaneResidualRms": 0.2923152145832985,
+    "maxQefNormalSpreadDeg": 12.070647201583911,
+    "cellsParticipatingInMixedLodTransition": 10,
+    "unlinkedDiagnosticCells": 0,
+    "emittedVertexDistanceToUnconstrainedQefMax": 0.3076420354526585,
+    "note": "CPU-only independent dense sampling, Hermite edge replay, double-precision QEF analysis and read-only mesh binding. Did not generate or repair geometry."
+  },
+  "representationComparison": [
+    {
+      "option": "A_single_improved_representative_per_cell",
+      "verdict": "rejected",
+      "reason": "Cannot encode multiple disconnected components or multiple edge/face crossings in one cell; QEF diagnostics show the vertex is inside the cell but cannot represent each component."
+    },
+    {
+      "option": "B_multiple_representatives_per_cell",
+      "verdict": "not_selected",
+      "reason": "Could represent disconnected patches but requires new vertex ownership, metadata, transition and seam schemas across regular and transition topology; larger change than local subdivision."
+    },
+    {
+      "option": "C_local_gpu_subdivision_of_complex_cells",
+      "verdict": "selected",
+      "reason": "Minimal GPU-native change using existing E cell/transition pipeline: split only complex cells into 8 children, add 2:1 balance propagation, keep non-QEF surface neighbors, iterative passes and capacity guard restore. Repairs 9 sweep configurations while preserving baseline passes and hashes."
+    },
+    {
+      "option": "D_explicit_face_edge_topology_per_crossing",
+      "verdict": "not_selected",
+      "reason": "Existing E already has seam/cap/octant transition topology; defects were mostly cell representatives/missing refined neighbors. Explicit new topology layer would be a larger rewrite and risk baseline; local subdivision reuses existing topology."
+    },
+    {
+      "option": "E_separate_transition_solution",
+      "verdict": "not_selected",
+      "reason": "Transition topology already supports regular/transition triangles across LOD bands; refinement is integrated with 2:1 balance propagation and non-QEF coarse neighbor retention instead of adding a parallel transition mesh."
+    }
+  ],
+  "regressions": {
+    "historical": {
+      "run": "e3-E-refine6-historical-01",
+      "referenceRun": "e3-E-hist-25",
+      "samples": 11,
+      "geometryHashesMatch11": true
+    },
+    "uniform": {
+      "run": "e3-E-refine6-uniform-01",
+      "referenceRun": "e3-E-dens-baseline-uniform-01",
+      "probes": 9,
+      "allStatusHashCountsMatch9": true
+    },
+    "refineOffBaselineToggle": {
+      "run": "e3-E-refine-off-test2-L8-r4a0p2",
+      "case": "sweep-L8-r4-a0p2",
+      "baselineVertices": 18807,
+      "offVertices": 18807,
+      "baselineTriangles": 37576,
+      "offTriangles": 37576,
+      "baselineHash": "5ac70cb839d6b175242e7237cdcf4b1b4d1656e66d9662d725e635d352464661",
+      "offHash": "5ac70cb839d6b175242e7237cdcf4b1b4d1656e66d9662d725e635d352464661",
+      "identical": true
+    },
+    "route05DefaultBaselinePreserving": {
+      "run": "e3-E-refine-final-route-05-default",
+      "samples": 59,
+      "validationPassed": 59,
+      "validationFailedSteps": [],
+      "failureSamples": 0,
+      "failureSampleSteps": [],
+      "maxPerLevelRadialErrorOverH": 0.03266129548228136,
+      "maxTransitionRadialErrorWorld": 0.6057044378042065,
+      "screenshots": 13
+    },
+    "route05BaselineReference": {
+      "run": "e3-E-dens-route-05",
+      "samples": 59,
+      "validationPassed": 59,
+      "validationFailedSteps": [],
+      "failureSamples": 0,
+      "failureSampleSteps": [],
+      "maxPerLevelRadialErrorOverH": 0.03266129548228136,
+      "maxTransitionRadialErrorWorld": 0.6057044378042065,
+      "screenshots": 0
+    },
+    "route05DefaultMatchesBaseline": true,
+    "route05RefineOptIn": {
+      "run": "e3-E-refine6-route-05",
+      "samples": 59,
+      "validationPassed": 59,
+      "validationFailedSteps": [],
+      "failureSamples": 0,
+      "failureSampleSteps": [],
+      "maxPerLevelRadialErrorOverH": 0.03266129548228136,
+      "maxTransitionRadialErrorWorld": 0.6057044378042065,
+      "screenshots": 14
+    },
+    "route03DefaultFinal": {
+      "run": "e3-E-refine-final-route-03-default",
+      "samples": 59,
+      "validationPassed": 49,
+      "validationFailedSteps": [
+        13,
+        14,
+        15,
+        20,
+        27,
+        28,
+        29,
+        32,
+        33,
+        34
+      ],
+      "failureSamples": 10,
+      "failureSampleSteps": [
+        13,
+        14,
+        15,
+        20,
+        27,
+        28,
+        29,
+        32,
+        33,
+        34
+      ],
+      "maxPerLevelRadialErrorOverH": 0.06511897369155406,
+      "maxTransitionRadialErrorWorld": 1.811162877759898,
+      "screenshots": 10
+    },
+    "route03BaselineReference": {
+      "run": "e3-E-dens-repro-route-03b",
+      "samples": 59,
+      "validationPassed": 49,
+      "validationFailedSteps": [
+        13,
+        14,
+        15,
+        20,
+        27,
+        28,
+        29,
+        32,
+        33,
+        34
+      ],
+      "failureSamples": 10,
+      "failureSampleSteps": [
+        13,
+        14,
+        15,
+        20,
+        27,
+        28,
+        29,
+        32,
+        33,
+        34
+      ],
+      "maxPerLevelRadialErrorOverH": 0.06511897369155406,
+      "maxTransitionRadialErrorWorld": 1.811162877759898,
+      "screenshots": 10
+    },
+    "route03RefineOptIn": {
+      "run": "e3-E-refine6-route-03",
+      "samples": 59,
+      "validationPassed": 39,
+      "validationFailedSteps": [
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        36,
+        46,
+        47,
+        52,
+        56
+      ],
+      "failureSamples": 20,
+      "failureSampleSteps": [
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        36,
+        46,
+        47,
+        52,
+        56
+      ],
+      "maxPerLevelRadialErrorOverH": 0.06511897369155406,
+      "maxTransitionRadialErrorWorld": 2.6942036316277154,
+      "screenshots": 4
+    }
+  },
+  "determinism": {
+    "pairs": [
+      {
+        "label": "mode-E-L8 refined repeat fresh processes",
+        "runs": [
+          "e3-E-refine3-mode-E-L8",
+          "e3-E-refine6-mode-E-L8"
+        ],
+        "case": "mode-E-L8",
+        "sameClassification": true,
+        "sameVertices": true,
+        "sameTriangles": true,
+        "sameGeometryHash": true,
+        "sameRefineCounters": true
+      },
+      {
+        "label": "sweep case vs individual fresh process",
+        "runs": [
+          "e3-E-refine6-sweep-01",
+          "e3-E-refine6-r6-a0p5"
+        ],
+        "case": "sweep-L8-r6-a0p5",
+        "sameClassification": true,
+        "sameVertices": true,
+        "sameTriangles": true,
+        "sameGeometryHash": true,
+        "sameRefineCounters": true
+      }
+    ],
+    "note": "Fresh batchmode processes in isolated temp projects; compared geometry hashes, counts, classifications and refinement counters excluding timing."
+  },
+  "gpuResourceAudit": {
+    "source": "D3DCompiler_47 D3DCompile cs_5_0 + D3DReflect (compiled shader reflection)",
+    "shader": "Assets/VoxelPlanetStage17/PhaseE3/Resources/ApproachE/Stage17SphereMeshE3E.compute",
+    "kernelCount": 42,
+    "maxUAV": 7,
+    "limitUAV": 8,
+    "uavSlotMax": 6,
+    "allKernelsWithinUAVLimit": true,
+    "newRefinementKernels": [
+      "MarkRefine",
+      "PropagateRefine",
+      "RecountRefine",
+      "CopyRefineBackup",
+      "RestoreRefineState",
+      "ScanRefine",
+      "ScatterRefine"
+    ],
+    "file": "resource-bindings.json"
+  },
+  "visualEvidence": {
+    "sweepRun": "e3-E-refine6-sweep-01",
+    "sweepScreenshots": 49,
+    "sweepContactSheet": "e3-E-refine6-sweep-01/contact-sheet-sweep-closeup-wire.png",
+    "route05Run": "e3-E-refine6-route-05",
+    "route05Screenshots": 14,
+    "route05ContactSheet": "e3-E-refine6-route-05/contact-sheet-route.png",
+    "inspected": "Contact-sheet previews were inspected. Sweep close-up wireframes show faceted displaced surfaces and coloured wire triangles; route-05 frames show continuous transition bands and shaded geometry. Screenshots do not prove topology; validator does."
+  },
+  "limitations": [
+    "Strong mixed-LOD field route-03 remains REJECTED. Baseline reference has 10 topology-failing samples; opt-in refinement (STAGE17_PHASE_E3_REFINE=1) changes the failure set to 20 samples (6 baseline failures resolved, 14 previously passing steps now fail with localized non-manifold/flipped defects). This is reported as an unresolved strong-field mixed-LOD limitation; route default is OFF to preserve baseline transition behavior, and route-05 gentle field passes all 59 points with refinement on.",
+    "Dense high-amplitude L10 refinement cases either hit the 75% key capacity guard and restore baseline (2 cases) or remain rejected (including one GPU error flags=0x20 in an above-resolution dense case). No silent drop occurs.",
+    "10 L6 large-amplitude rejected cases still hit world-domain overflow (500+sum|A| > 512) and GPU flags=0x4; local refinement does not fix finite-domain overflow.",
+    "Remaining 19 unchanged rejected sweep cases are high-amplitude or undersampled configurations below practical 4h or with large amplitude; refinement repairs 9 previously rejected cases (6 RESOLVED, 2 MARGINALLY_RESOLVED, 1 UNDERSAMPLED).",
+    "No L14/L15 support; no Marching Cubes; no CPU production geometry; no smoothing default; no validator changes."
+  ]
+}

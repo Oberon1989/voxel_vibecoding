@@ -1,0 +1,4182 @@
+{
+  "note": "Independent root-cause matrix for the 65-case density sweep. Baseline is e3-E-dens-repro-sweep-01; refined is e3-E-refine6-sweep-01 with STAGE17_PHASE_E3_REFINE default enabled and 3 passes. Validation and accuracy are unchanged.",
+  "baselineRun": "e3-E-dens-repro-sweep-01",
+  "refinedRun": "e3-E-refine6-sweep-01",
+  "routeCellDiagnostics": {
+    "run": "e3-E-dens-repro-route-03b/cell-diagnostics-route.jsonl",
+    "cellsDiagnosed": 21,
+    "cellsWithMultipleInsideComponents": 6,
+    "cellsWithMultipleOutsideComponents": 2,
+    "cellsWithSurfacePatchLowerBoundAtLeast2": 8,
+    "cellsWithMultiCrossedEdge": 3,
+    "maxEdgeCrossingCountPerEdge": 2,
+    "maxTotalEdgeCrossings": 7,
+    "cellsWithQefAnyBoundaryClamp": 2,
+    "maxQefConditionNumber": 377266.8246612492,
+    "maxQefPlaneResidualRms": 0.2923152145832985,
+    "maxQefNormalSpreadDeg": 12.070647201583911,
+    "cellsParticipatingInMixedLodTransition": 10,
+    "unlinkedDiagnosticCells": 0,
+    "emittedVertexDistanceToUnconstrainedQefMax": 0.3076420354526585,
+    "note": "CPU-only independent dense sampling, Hermite edge replay, double-precision QEF analysis and read-only mesh binding. Did not generate or repair geometry."
+  },
+  "outcomeCategoryCounts": {
+    "capacity_guard_restored_baseline": 2,
+    "improved_to_marginal_by_local_refinement": 2,
+    "preserved_pass": 25,
+    "resolved_by_local_refinement": 6,
+    "topology_and_accuracy_repaired_but_undersampled": 1,
+    "unchanged_rejected_remaining_limit": 19,
+    "unchanged_rejected_world_domain_overflow": 10
+  },
+  "hypotheses": {
+    "H1_cell_contains_multiple_surface_components": {
+      "status": "supported",
+      "evidence": "3x3x3 independent sign-grid component check finds multi-component cells in rejected configurations; refining these cells repairs topology/accuracy in 9 previously rejected sweep configurations."
+    },
+    "H2_one_QEF_vertex_per_cell_representation": {
+      "status": "supported_as_representation_limit_not_numerical_solver_failure",
+      "evidence": "Route-03b cell diagnostics show failed cells can have constrained QEF vertices inside the cell with high condition number, high plane residual and high normal spread; a single representative cannot encode disconnected surface patches or multiple crossings. Not fixed by weakening QEF or validation."
+    },
+    "H3_face_interior_crossings_without_QEF_edge_samples": {
+      "status": "supported",
+      "evidence": "Existing QEF samples lie on face tiers and cell edge sample lines; independent 3x3x3 sign grid with interior points and 5-point edge crossing filter detects crossings not seen by HasQefSamples."
+    },
+    "H4_mixed_lod_transition_interaction": {
+      "status": "supported_handled_by_balance_propagation_but_strong_field_route_remains_limited",
+      "evidence": "Refinement keeps non-QEF SurfaceBox neighbors and propagates 2:1 balance; route-05 gentle field result recorded separately; route-03 strong field remained rejected in this investigation."
+    },
+    "H5_sampling_aliasing_undersampling": {
+      "status": "supported_for_lambda_over_h_below_4_and_high_amplitude",
+      "evidence": "Below 4h target refinement repairs some topology but classification remains MARGINAL/UNDERSAMPLED; below Nyquist remains UNDERSAMPLED. High-amplitude dense refinement still rejected."
+    },
+    "H6_finite_world_domain": {
+      "status": "supported_for_10_L6_cases",
+      "evidence": "All 10 L6 GPU flags=0x4 cases have 500+sum|A| > 512 world and possibleWorldDomainOverflow=true; unchanged and documented, not fixable by local refinement."
+    }
+  },
+  "representationComparison": [
+    {
+      "option": "A_single_improved_representative_per_cell",
+      "verdict": "rejected",
+      "reason": "Cannot encode multiple disconnected components or multiple edge/face crossings in one cell; QEF diagnostics show the vertex is inside the cell but cannot represent each component."
+    },
+    {
+      "option": "B_multiple_representatives_per_cell",
+      "verdict": "not_selected",
+      "reason": "Could represent disconnected patches but requires new vertex ownership, metadata, transition and seam schemas across regular and transition topology; larger change than local subdivision."
+    },
+    {
+      "option": "C_local_gpu_subdivision_of_complex_cells",
+      "verdict": "selected",
+      "reason": "Minimal GPU-native change using existing E cell/transition pipeline: split only complex cells into 8 children, add 2:1 balance propagation, keep non-QEF surface neighbors, iterative passes and capacity guard restore. Repairs 9 sweep configurations while preserving baseline passes and hashes."
+    },
+    {
+      "option": "D_explicit_face_edge_topology_per_crossing",
+      "verdict": "not_selected",
+      "reason": "Existing E already has seam/cap/octant transition topology; defects were mostly cell representatives/missing refined neighbors. Explicit new topology layer would be a larger rewrite and risk baseline; local subdivision reuses existing topology."
+    },
+    {
+      "option": "E_separate_transition_solution",
+      "verdict": "not_selected",
+      "reason": "Transition topology already supports regular/transition triangles across LOD bands; refinement is integrated with 2:1 balance propagation and non-QEF coarse neighbor retention instead of adding a parallel transition mesh."
+    }
+  ],
+  "cases": [
+    {
+      "id": "mode-A-L6",
+      "level": 6,
+      "mode": "A",
+      "description": "A smooth baseline sphere",
+      "minLambdaOverH": null,
+      "maxAmplitudeOverH": null,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "Baseline sphere passes independent topology and accuracy tolerance",
+        "vertices": 1160,
+        "triangles": 2316,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "Baseline sphere passes independent topology and accuracy tolerance",
+        "vertices": 1160,
+        "triangles": 2316,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_applicable",
+          "evidence": "minLambdaOverH=None, maxAmplitudeOverH=None"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r8-a0p05",
+      "level": 6,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=8 A/h=0.05 (small)",
+      "minLambdaOverH": 8.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 1138,
+        "triangles": 2272,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 1138,
+        "triangles": 2272,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=8.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r8-a0p2",
+      "level": 6,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=8 A/h=0.2 (moderate)",
+      "minLambdaOverH": 8.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1136, triangles=0 state=[1136,0,4,1242,1136,0,0,0,0,0,0,0,0,0,0,0] [possible Phase B world-domain overflow: 500+sum|A|=512.8 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1136, triangles=0 state=[1136,0,4,1242,1136,0,0,0,0,0,0,0,0,0,0,0] faults=[]"
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1136, triangles=0 state=[1136,0,4,1242,1136,0,0,0,0,0,0,0,0,0,0,0] trace=[p0:1242/s1242 p1:1242/s1242 p2:1242/s1242] [possible Phase B world-domain overflow: 500+sum|A|=512.8 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1136, triangles=0 state=[1136,0,4,1242,1136,0,0,0,0,0,0,0,0,0,0,0] trace=[p0:1242/s1242 p1:1242/s1242 p2:1242/s1242] faults=[]",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_world_domain_overflow",
+      "primaryRootCause": "H6_world_domain_overflow",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=8.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=512.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r8-a0p5",
+      "level": 6,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=8 A/h=0.5 (large)",
+      "minLambdaOverH": 8.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1143, triangles=0 state=[1143,0,4,1429,1143,0,0,0,0,0,0,0,0,0,0,0] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1143, triangles=0 state=[1143,0,4,1429,1143,0,0,0,0,0,0,0,0,0,0,0] faults=[]"
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1172, triangles=0 state=[1172,0,4,1435,1148,24,5,16,0,0,0,0,0,0,0,0] trace=[p0:1443/s1429 p1:1435/s1443 p2:1435/s1435] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1172, triangles=0 state=[1172,0,4,1435,1148,24,5,16,0,0,0,0,0,0,0,0] trace=[p0:1443/s1429 p1:1435/s1443 p2:1435/s1435] faults=[]",
+        "refineCandidates": 2,
+        "refinedCells": 2,
+        "refineChildren": 16,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_world_domain_overflow",
+      "primaryRootCause": "H6_world_domain_overflow",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=2, refinedCells=2, children=16, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=8.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=532.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r6-a0p05",
+      "level": 6,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=6 A/h=0.05 (small)",
+      "minLambdaOverH": 6.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 1137,
+        "triangles": 2268,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 1184,
+        "triangles": 2336,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 4,
+        "refinedCells": 4,
+        "refineChildren": 32,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=4, refinedCells=4, children=32, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=6.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r6-a0p2",
+      "level": 6,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=6 A/h=0.2 (moderate)",
+      "minLambdaOverH": 6.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 1138,
+        "triangles": 2272,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 1248,
+        "triangles": 2428,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 8,
+        "refinedCells": 12,
+        "refineChildren": 96,
+        "refineBalanceSplits": 4,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=8, refinedCells=12, children=96, balanceSplits=4"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=6.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=512.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r6-a0p5",
+      "level": 6,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=6 A/h=0.5 (large)",
+      "minLambdaOverH": 6.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1159, triangles=0 state=[1159,0,4,1474,1159,0,0,0,0,0,0,0,0,0,0,0] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1159, triangles=0 state=[1159,0,4,1474,1159,0,0,0,0,0,0,0,0,0,0,0] faults=[]"
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1272, triangles=0 state=[1272,0,4,1498,1179,93,19,65,0,0,0,0,0,0,0,0] trace=[p0:1523/s1474 p1:1498/s1523 p2:1498/s1498] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1272, triangles=0 state=[1272,0,4,1498,1179,93,19,65,0,0,0,0,0,0,0,0] trace=[p0:1523/s1474 p1:1498/s1523 p2:1498/s1498] faults=[]",
+        "refineCandidates": 7,
+        "refinedCells": 7,
+        "refineChildren": 56,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_world_domain_overflow",
+      "primaryRootCause": "H6_world_domain_overflow",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=7, refinedCells=7, children=56, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=6.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=532.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r4-a0p05",
+      "level": 6,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=4 A/h=0.05 (small)",
+      "minLambdaOverH": 4.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 1132,
+        "triangles": 2260,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 1132,
+        "triangles": 2260,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=4.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r4-a0p2",
+      "level": 6,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=4 A/h=0.2 (moderate)",
+      "minLambdaOverH": 4.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 1150,
+        "triangles": 2296,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 1150,
+        "triangles": 2296,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=4.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=512.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r4-a0p5",
+      "level": 6,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=4 A/h=0.5 (large)",
+      "minLambdaOverH": 4.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1215, triangles=0 state=[1215,0,4,1642,1215,0,0,0,0,0,0,0,0,0,0,0] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1215, triangles=0 state=[1215,0,4,1642,1215,0,0,0,0,0,0,0,0,0,0,0] faults=[]"
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1778, triangles=0 state=[1778,0,4,1826,1340,438,93,307,0,0,0,0,0,0,0,0] trace=[p0:1873/s1642 p1:1883/s1873 p2:1826/s1883] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1778, triangles=0 state=[1778,0,4,1826,1340,438,93,307,0,0,0,0,0,0,0,0] trace=[p0:1873/s1642 p1:1883/s1873 p2:1826/s1883] faults=[]",
+        "refineCandidates": 38,
+        "refinedCells": 48,
+        "refineChildren": 384,
+        "refineBalanceSplits": 10,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_world_domain_overflow",
+      "primaryRootCause": "H6_world_domain_overflow",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=38, refinedCells=48, children=384, balanceSplits=10"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=4.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=532.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r3-a0p05",
+      "level": 6,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=3 A/h=0.05 (small)",
+      "minLambdaOverH": 3.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 1139,
+        "triangles": 2268,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 1259,
+        "triangles": 2446,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 11,
+        "refinedCells": 11,
+        "refineChildren": 88,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=11, refinedCells=11, children=88, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=3.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r3-a0p2",
+      "level": 6,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=3 A/h=0.2 (moderate)",
+      "minLambdaOverH": 3.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1156, triangles=0 state=[1156,0,4,1358,1156,0,0,0,0,0,0,0,0,0,0,0] [possible Phase B world-domain overflow: 500+sum|A|=512.8 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1156, triangles=0 state=[1156,0,4,1358,1156,0,0,0,0,0,0,0,0,0,0,0] faults=[]"
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1468, triangles=0 state=[1468,0,4,1450,1235,233,47,183,0,0,0,0,0,0,0,0] trace=[p0:1435/s1358 p1:1534/s1435 p2:1450/s1534] [possible Phase B world-domain overflow: 500+sum|A|=512.8 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1468, triangles=0 state=[1468,0,4,1450,1235,233,47,183,0,0,0,0,0,0,0,0] trace=[p0:1435/s1358 p1:1534/s1435 p2:1450/s1534] faults=[]",
+        "refineCandidates": 22,
+        "refinedCells": 31,
+        "refineChildren": 248,
+        "refineBalanceSplits": 9,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_world_domain_overflow",
+      "primaryRootCause": "H6_world_domain_overflow",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=22, refinedCells=31, children=248, balanceSplits=9"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=3.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=512.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r3-a0p5",
+      "level": 6,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=3 A/h=0.5 (large)",
+      "minLambdaOverH": 3.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1254, triangles=0 state=[1254,0,4,1726,1254,0,0,0,0,0,0,0,0,0,0,0] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1254, triangles=0 state=[1254,0,4,1726,1254,0,0,0,0,0,0,0,0,0,0,0] faults=[]"
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=2482, triangles=0 state=[2482,0,4,2294,1612,870,204,599,0,0,0,0,0,0,0,0] trace=[p0:2202/s1726 p1:2318/s2202 p2:2294/s2318] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=2482, triangles=0 state=[2482,0,4,2294,1612,870,204,599,0,0,0,0,0,0,0,0] trace=[p0:2202/s1726 p1:2318/s2202 p2:2294/s2318] faults=[]",
+        "refineCandidates": 90,
+        "refinedCells": 117,
+        "refineChildren": 936,
+        "refineBalanceSplits": 27,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_world_domain_overflow",
+      "primaryRootCause": "H6_world_domain_overflow",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=90, refinedCells=117, children=936, balanceSplits=27"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=3.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=532.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r2-a0p05",
+      "level": 6,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=2 A/h=0.05 (small)",
+      "minLambdaOverH": 2.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 1136,
+        "triangles": 2268,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 1248,
+        "triangles": 2430,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 8,
+        "refinedCells": 11,
+        "refineChildren": 88,
+        "refineBalanceSplits": 3,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=8, refinedCells=11, children=88, balanceSplits=3"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=2.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r2-a0p2",
+      "level": 6,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=2 A/h=0.2 (moderate)",
+      "minLambdaOverH": 2.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1180, triangles=0 state=[1180,0,4,1376,1180,0,0,0,0,0,0,0,0,0,0,0] [possible Phase B world-domain overflow: 500+sum|A|=512.8 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1180, triangles=0 state=[1180,0,4,1376,1180,0,0,0,0,0,0,0,0,0,0,0] faults=[]"
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1993, triangles=0 state=[1993,0,4,1694,1394,599,120,432,0,0,0,0,0,0,0,0] trace=[p0:1558/s1376 p1:1766/s1558 p2:1694/s1766] [possible Phase B world-domain overflow: 500+sum|A|=512.8 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1993, triangles=0 state=[1993,0,4,1694,1394,599,120,432,0,0,0,0,0,0,0,0] trace=[p0:1558/s1376 p1:1766/s1558 p2:1694/s1766] faults=[]",
+        "refineCandidates": 50,
+        "refinedCells": 78,
+        "refineChildren": 624,
+        "refineBalanceSplits": 28,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_world_domain_overflow",
+      "primaryRootCause": "H6_world_domain_overflow",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=50, refinedCells=78, children=624, balanceSplits=28"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=2.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=512.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r2-a0p5",
+      "level": 6,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=2 A/h=0.5 (large)",
+      "minLambdaOverH": 2.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1392, triangles=0 state=[1392,0,4,1817,1392,0,0,0,0,0,0,0,0,0,0,0] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1392, triangles=0 state=[1392,0,4,1817,1392,0,0,0,0,0,0,0,0,0,0,0] faults=[]"
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=9764, triangles=0 state=[9764,0,4,7332,4652,5112,1157,3670,0,0,0,0,0,0,0,0] trace=[p0:3987/s1817 p1:6619/s3987 p2:7332/s6619] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=9764, triangles=0 state=[9764,0,4,7332,4652,5112,1157,3670,0,0,0,0,0,0,0,0] trace=[p0:3987/s1817 p1:6619/s3987 p2:7332/s6619] faults=[]",
+        "refineCandidates": 593,
+        "refinedCells": 1010,
+        "refineChildren": 8080,
+        "refineBalanceSplits": 417,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_world_domain_overflow",
+      "primaryRootCause": "H6_world_domain_overflow",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=593, refinedCells=1010, children=8080, balanceSplits=417"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=2.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=532.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r1p5-a0p05",
+      "level": 6,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=1.5 A/h=0.05 (small)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "UNDERSAMPLED",
+        "reason": "Wavelength below theoretical Nyquist 2h; topology=True maxRadial=3.27 RMS=1.127",
+        "vertices": 1143,
+        "triangles": 2276,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "UNDERSAMPLED",
+        "reason": "Wavelength below theoretical Nyquist 2h; topology=True maxRadial=3.27 RMS=1.009",
+        "vertices": 1483,
+        "triangles": 2772,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 28,
+        "refinedCells": 34,
+        "refineChildren": 272,
+        "refineBalanceSplits": 6,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=28, refinedCells=34, children=272, balanceSplits=6"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r1p5-a0p2",
+      "level": 6,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=1.5 A/h=0.2 (moderate)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1195, triangles=0 state=[1195,0,4,1376,1195,0,0,0,0,0,0,0,0,0,0,0] [possible Phase B world-domain overflow: 500+sum|A|=512.8 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1195, triangles=0 state=[1195,0,4,1376,1195,0,0,0,0,0,0,0,0,0,0,0] faults=[]"
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=3968, triangles=0 state=[3968,0,4,2641,2088,1880,423,1333,0,0,0,0,0,0,0,0] trace=[p0:2342/s1376 p1:2777/s2342 p2:2641/s2777] [possible Phase B world-domain overflow: 500+sum|A|=512.8 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=3968, triangles=0 state=[3968,0,4,2641,2088,1880,423,1333,0,0,0,0,0,0,0,0] trace=[p0:2342/s1376 p1:2777/s2342 p2:2641/s2777] faults=[]",
+        "refineCandidates": 212,
+        "refinedCells": 295,
+        "refineChildren": 2360,
+        "refineBalanceSplits": 83,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_world_domain_overflow",
+      "primaryRootCause": "H6_world_domain_overflow",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=212, refinedCells=295, children=2360, balanceSplits=83"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=512.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L6-r1p5-a0p5",
+      "level": 6,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=1.5 A/h=0.5 (large)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": true,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=1471, triangles=0 state=[1471,0,4,1832,1471,0,0,0,0,0,0,0,0,0,0,0] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=1471, triangles=0 state=[1471,0,4,1832,1471,0,0,0,0,0,0,0,0,0,0,0] faults=[]"
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x4, surface=22853, triangles=0 state=[22853,0,4,17599,10866,11987,2632,7160,0,0,0,0,0,0,0,0] trace=[p0:6473/s1832 p1:13641/s6473 p2:17599/s13641] [possible Phase B world-domain overflow: 500+sum|A|=532 world > 512 world lattice half-extent]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x4, surface=22853, triangles=0 state=[22853,0,4,17599,10866,11987,2632,7160,0,0,0,0,0,0,0,0] trace=[p0:6473/s1832 p1:13641/s6473 p2:17599/s13641] faults=[]",
+        "refineCandidates": 1642,
+        "refinedCells": 2736,
+        "refineChildren": 21888,
+        "refineBalanceSplits": 1094,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_world_domain_overflow",
+      "primaryRootCause": "H6_world_domain_overflow",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=1642, refinedCells=2736, children=21888, balanceSplits=1094"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "supported",
+          "evidence": "possibleWorldDomainOverflow=True, 500+sum|A|=532.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "mode-A-L8",
+      "level": 8,
+      "mode": "A",
+      "description": "A smooth baseline sphere",
+      "minLambdaOverH": null,
+      "maxAmplitudeOverH": null,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "Baseline sphere passes independent topology and accuracy tolerance",
+        "vertices": 18416,
+        "triangles": 36828,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "Baseline sphere passes independent topology and accuracy tolerance",
+        "vertices": 18416,
+        "triangles": 36828,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_applicable",
+          "evidence": "minLambdaOverH=None, maxAmplitudeOverH=None"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r8-a0p05",
+      "level": 8,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=8 A/h=0.05 (small)",
+      "minLambdaOverH": 8.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18416,
+        "triangles": 36828,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18416,
+        "triangles": 36828,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=8.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r8-a0p2",
+      "level": 8,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=8 A/h=0.2 (moderate)",
+      "minLambdaOverH": 8.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18529,
+        "triangles": 37052,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18575,
+        "triangles": 37122,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 4,
+        "refinedCells": 4,
+        "refineChildren": 32,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=4, refinedCells=4, children=32, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=8.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r8-a0p5",
+      "level": 8,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=8 A/h=0.5 (large)",
+      "minLambdaOverH": 8.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18871,
+        "triangles": 37732,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 19095,
+        "triangles": 38048,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 20,
+        "refinedCells": 24,
+        "refineChildren": 192,
+        "refineBalanceSplits": 4,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=20, refinedCells=24, children=192, balanceSplits=4"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=8.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=508.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r6-a0p05",
+      "level": 8,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=6 A/h=0.05 (small)",
+      "minLambdaOverH": 6.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18428,
+        "triangles": 36852,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18428,
+        "triangles": 36852,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=6.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r6-a0p2",
+      "level": 8,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=6 A/h=0.2 (moderate)",
+      "minLambdaOverH": 6.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18608,
+        "triangles": 37208,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 19101,
+        "triangles": 37916,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 40,
+        "refinedCells": 56,
+        "refineChildren": 448,
+        "refineBalanceSplits": 16,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=40, refinedCells=56, children=448, balanceSplits=16"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=6.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r6-a0p5",
+      "level": 8,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=6 A/h=0.5 (large)",
+      "minLambdaOverH": 6.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 19197,
+        "triangles": 38384,
+        "nonManifoldEdges": 2,
+        "flippedTriangles": 4,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 20103,
+        "triangles": 39614,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 69,
+        "refinedCells": 94,
+        "refineChildren": 752,
+        "refineBalanceSplits": 25,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "resolved_by_local_refinement",
+      "primaryRootCause": "H1_H2_H3_local_cell_representation_complexity",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=69, refinedCells=94, children=752, balanceSplits=25"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "supported",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=6.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=508.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r4-a0p05",
+      "level": 8,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=4 A/h=0.05 (small)",
+      "minLambdaOverH": 4.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18443,
+        "triangles": 36880,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18488,
+        "triangles": 36946,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 4,
+        "refinedCells": 4,
+        "refineChildren": 32,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=4, refinedCells=4, children=32, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=4.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r4-a0p2",
+      "level": 8,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=4 A/h=0.2 (moderate)",
+      "minLambdaOverH": 4.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 18807,
+        "triangles": 37576,
+        "nonManifoldEdges": 1,
+        "flippedTriangles": 2,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 19924,
+        "triangles": 39126,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 95,
+        "refinedCells": 107,
+        "refineChildren": 856,
+        "refineBalanceSplits": 12,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "resolved_by_local_refinement",
+      "primaryRootCause": "H1_H2_H3_local_cell_representation_complexity",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=95, refinedCells=107, children=856, balanceSplits=12"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "supported",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=4.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r4-a0p5",
+      "level": 8,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=4 A/h=0.5 (large)",
+      "minLambdaOverH": 4.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 20168,
+        "triangles": 40232,
+        "nonManifoldEdges": 21,
+        "flippedTriangles": 38,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 25442,
+        "triangles": 47066,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 393,
+        "refinedCells": 462,
+        "refineChildren": 3696,
+        "refineBalanceSplits": 69,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "resolved_by_local_refinement",
+      "primaryRootCause": "H1_H2_H3_local_cell_representation_complexity",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=393, refinedCells=462, children=3696, balanceSplits=69"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "supported",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=4.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=508.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r3-a0p05",
+      "level": 8,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=3 A/h=0.05 (small)",
+      "minLambdaOverH": 3.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 18443,
+        "triangles": 36876,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 18667,
+        "triangles": 37212,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 20,
+        "refinedCells": 24,
+        "refineChildren": 192,
+        "refineBalanceSplits": 4,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=20, refinedCells=24, children=192, balanceSplits=4"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=3.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r3-a0p2",
+      "level": 8,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=3 A/h=0.2 (moderate)",
+      "minLambdaOverH": 3.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 19027,
+        "triangles": 37980,
+        "nonManifoldEdges": 11,
+        "flippedTriangles": 18,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 22233,
+        "triangles": 42400,
+        "nonManifoldEdges": 2,
+        "flippedTriangles": 5,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 263,
+        "refinedCells": 300,
+        "refineChildren": 2400,
+        "refineBalanceSplits": 37,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=263, refinedCells=300, children=2400, balanceSplits=37"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=3.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r3-a0p5",
+      "level": 8,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=3 A/h=0.5 (large)",
+      "minLambdaOverH": 3.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 21360,
+        "triangles": 42504,
+        "nonManifoldEdges": 87,
+        "flippedTriangles": 198,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 41542,
+        "triangles": 68554,
+        "nonManifoldEdges": 5,
+        "flippedTriangles": 12,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 1394,
+        "refinedCells": 1924,
+        "refineChildren": 15392,
+        "refineBalanceSplits": 530,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=1394, refinedCells=1924, children=15392, balanceSplits=530"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=3.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=508.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r2-a0p05",
+      "level": 8,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=2 A/h=0.05 (small)",
+      "minLambdaOverH": 2.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 18470,
+        "triangles": 36920,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 18925,
+        "triangles": 37584,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 40,
+        "refinedCells": 43,
+        "refineChildren": 344,
+        "refineBalanceSplits": 3,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=40, refinedCells=43, children=344, balanceSplits=3"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=2.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r2-a0p2",
+      "level": 8,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=2 A/h=0.2 (moderate)",
+      "minLambdaOverH": 2.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 19521,
+        "triangles": 38816,
+        "nonManifoldEdges": 47,
+        "flippedTriangles": 82,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 35099,
+        "triangles": 59772,
+        "nonManifoldEdges": 3,
+        "flippedTriangles": 5,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 1217,
+        "refinedCells": 1614,
+        "refineChildren": 12912,
+        "refineBalanceSplits": 397,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=1217, refinedCells=1614, children=12912, balanceSplits=397"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=2.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r2-a0p5",
+      "level": 8,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=2 A/h=0.5 (large)",
+      "minLambdaOverH": 2.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 23666,
+        "triangles": 47108,
+        "nonManifoldEdges": 615,
+        "flippedTriangles": 2235,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 139837,
+        "triangles": 207126,
+        "nonManifoldEdges": 202,
+        "flippedTriangles": 18138,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 8115,
+        "refinedCells": 13143,
+        "refineChildren": 105144,
+        "refineBalanceSplits": 5028,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=8115, refinedCells=13143, children=105144, balanceSplits=5028"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=2.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=508.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r1p5-a0p05",
+      "level": 8,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=1.5 A/h=0.05 (small)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 18499,
+        "triangles": 36956,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 2,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 19663,
+        "triangles": 38608,
+        "nonManifoldEdges": 1,
+        "flippedTriangles": 2,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 106,
+        "refinedCells": 119,
+        "refineChildren": 952,
+        "refineBalanceSplits": 13,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=106, refinedCells=119, children=952, balanceSplits=13"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r1p5-a0p2",
+      "level": 8,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=1.5 A/h=0.2 (moderate)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 19947,
+        "triangles": 39340,
+        "nonManifoldEdges": 110,
+        "flippedTriangles": 217,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 64317,
+        "triangles": 100532,
+        "nonManifoldEdges": 49,
+        "flippedTriangles": 111,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 3518,
+        "refinedCells": 5269,
+        "refineChildren": 42152,
+        "refineBalanceSplits": 1751,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=3518, refinedCells=5269, children=42152, balanceSplits=1751"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=503.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L8-r1p5-a0p5",
+      "level": 8,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=1.5 A/h=0.5 (large)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 24983,
+        "triangles": 49712,
+        "nonManifoldEdges": 1406,
+        "flippedTriangles": 4887,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 372729,
+        "triangles": 556700,
+        "nonManifoldEdges": 1127,
+        "flippedTriangles": 86343,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 27411,
+        "refinedCells": 46343,
+        "refineChildren": 370744,
+        "refineBalanceSplits": 18932,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=27411, refinedCells=46343, children=370744, balanceSplits=18932"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=508.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "mode-B-L8",
+      "level": 8,
+      "mode": "B",
+      "description": "One low-frequency component (lambda/h=8, A/h=0.1)",
+      "minLambdaOverH": 8.0,
+      "maxAmplitudeOverH": 0.10000000149011612,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18452,
+        "triangles": 36900,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18452,
+        "triangles": 36900,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=8.0, maxAmplitudeOverH=0.10000000149011612"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=501.600, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "mode-C-L8",
+      "level": 8,
+      "mode": "C",
+      "description": "One medium-frequency component (lambda/h=4, A/h=0.1)",
+      "minLambdaOverH": 4.0,
+      "maxAmplitudeOverH": 0.10000000149011612,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18518,
+        "triangles": 37032,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 18518,
+        "triangles": 37032,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=4.0, maxAmplitudeOverH=0.10000000149011612"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=501.600, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "mode-D-L8",
+      "level": 8,
+      "mode": "D",
+      "description": "One high-frequency component (lambda/h=1.5, A/h=0.05)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 18499,
+        "triangles": 36956,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 2,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 19663,
+        "triangles": 38608,
+        "nonManifoldEdges": 1,
+        "flippedTriangles": 2,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 106,
+        "refinedCells": 119,
+        "refineChildren": 952,
+        "refineBalanceSplits": 13,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=106, refinedCells=119, children=952, balanceSplits=13"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "mode-E-L8",
+      "level": 8,
+      "mode": "E",
+      "description": "Three components with similar amplitudes (lambda/h=8,4,1.5; A/h=0.1 each)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.10000000149011612,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 18879,
+        "triangles": 37552,
+        "nonManifoldEdges": 11,
+        "flippedTriangles": 23,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "UNDERSAMPLED",
+        "reason": "Wavelength below theoretical Nyquist 2h; topology=True maxRadial=1.219 RMS=0.2554",
+        "vertices": 30174,
+        "triangles": 53110,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 931,
+        "refinedCells": 1236,
+        "refineChildren": 9888,
+        "refineBalanceSplits": 305,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "topology_and_accuracy_repaired_but_undersampled",
+      "primaryRootCause": "H1_H2_H3_repaired_topology_but_H5_below_Nyquist",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=931, refinedCells=1236, children=9888, balanceSplits=305"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "supported",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.10000000149011612"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=504.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "mode-F-L8",
+      "level": 8,
+      "mode": "F",
+      "description": "Three components with strongly different amplitudes (lambda/h=8,4,1.5; A/h=0.2,0.07,0.02)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "UNDERSAMPLED",
+        "reason": "Wavelength below theoretical Nyquist 2h; topology=True maxRadial=0.5547 RMS=0.1344",
+        "vertices": 18573,
+        "triangles": 37128,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "UNDERSAMPLED",
+        "reason": "Wavelength below theoretical Nyquist 2h; topology=True maxRadial=0.5547 RMS=0.1322",
+        "vertices": 19298,
+        "triangles": 38172,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 60,
+        "refinedCells": 76,
+        "refineChildren": 608,
+        "refineBalanceSplits": 16,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=60, refinedCells=76, children=608, balanceSplits=16"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=504.640, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "mode-G-L8",
+      "level": 8,
+      "mode": "G",
+      "description": "Near theoretical Nyquist limit (lambda/h=2, A/h=0.1)",
+      "minLambdaOverH": 2.0,
+      "maxAmplitudeOverH": 0.10000000149011612,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 18673,
+        "triangles": 37296,
+        "nonManifoldEdges": 8,
+        "flippedTriangles": 17,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 22006,
+        "triangles": 42008,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 267,
+        "refinedCells": 376,
+        "refineChildren": 3008,
+        "refineBalanceSplits": 109,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "improved_to_marginal_by_local_refinement",
+      "primaryRootCause": "H1_H2_H3_local_cell_representation_complexity_plus_H5_wavelength_band",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=267, refinedCells=376, children=3008, balanceSplits=109"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "supported",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=2.0, maxAmplitudeOverH=0.10000000149011612"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=501.600, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "mode-H-L8",
+      "level": 8,
+      "mode": "H",
+      "description": "Between Nyquist 2h and practical 4h target (lambda/h=3, A/h=0.1)",
+      "minLambdaOverH": 3.0,
+      "maxAmplitudeOverH": 0.10000000149011612,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 18570,
+        "triangles": 37120,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 19239,
+        "triangles": 38064,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 56,
+        "refinedCells": 68,
+        "refineChildren": 544,
+        "refineBalanceSplits": 12,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=56, refinedCells=68, children=544, balanceSplits=12"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=3.0, maxAmplitudeOverH=0.10000000149011612"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=501.600, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "mode-I-L8",
+      "level": 8,
+      "mode": "I",
+      "description": "Frequency above practical 4h wavelength target (lambda/h=1.5, A/h=0.1)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.10000000149011612,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 18795,
+        "triangles": 37432,
+        "nonManifoldEdges": 14,
+        "flippedTriangles": 27,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 28417,
+        "triangles": 50828,
+        "nonManifoldEdges": 10,
+        "flippedTriangles": 14,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 773,
+        "refinedCells": 1070,
+        "refineChildren": 8560,
+        "refineBalanceSplits": 297,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=773, refinedCells=1070, children=8560, balanceSplits=297"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.10000000149011612"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=501.600, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "mode-A-L10",
+      "level": 10,
+      "mode": "A",
+      "description": "A smooth baseline sphere",
+      "minLambdaOverH": null,
+      "maxAmplitudeOverH": null,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "Baseline sphere passes independent topology and accuracy tolerance",
+        "vertices": 294296,
+        "triangles": 588588,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "Baseline sphere passes independent topology and accuracy tolerance",
+        "vertices": 294296,
+        "triangles": 588588,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_applicable",
+          "evidence": "minLambdaOverH=None, maxAmplitudeOverH=None"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r8-a0p05",
+      "level": 10,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=8 A/h=0.05 (small)",
+      "minLambdaOverH": 8.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 294562,
+        "triangles": 589120,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 294562,
+        "triangles": 589120,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 0,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H1_H3_high_amplitude_cell_complexity_still_unresolved",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "not_observed",
+          "evidence": "refineCandidates=0, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=8.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r8-a0p2",
+      "level": 10,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=8 A/h=0.2 (moderate)",
+      "minLambdaOverH": 8.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 295653,
+        "triangles": 591284,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 296243,
+        "triangles": 592176,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 52,
+        "refinedCells": 60,
+        "refineChildren": 480,
+        "refineBalanceSplits": 8,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=52, refinedCells=60, children=480, balanceSplits=8"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=8.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r8-a0p5",
+      "level": 10,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=8 A/h=0.5 (large)",
+      "minLambdaOverH": 8.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 301969,
+        "triangles": 603828,
+        "nonManifoldEdges": 5,
+        "flippedTriangles": 10,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 306549,
+        "triangles": 610460,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 394,
+        "refinedCells": 470,
+        "refineChildren": 3760,
+        "refineBalanceSplits": 76,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "resolved_by_local_refinement",
+      "primaryRootCause": "H1_H2_H3_local_cell_representation_complexity",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=394, refinedCells=470, children=3760, balanceSplits=76"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "supported",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=8.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=502.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r6-a0p05",
+      "level": 10,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=6 A/h=0.05 (small)",
+      "minLambdaOverH": 6.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 294607,
+        "triangles": 589204,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 294729,
+        "triangles": 589392,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 12,
+        "refinedCells": 12,
+        "refineChildren": 96,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "preserved_pass",
+      "primaryRootCause": "none_preserved_baseline_classification",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=12, refinedCells=12, children=96, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "not_observed",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=6.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r6-a0p2",
+      "level": 10,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=6 A/h=0.2 (moderate)",
+      "minLambdaOverH": 6.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 296537,
+        "triangles": 593000,
+        "nonManifoldEdges": 2,
+        "flippedTriangles": 4,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 299221,
+        "triangles": 596976,
+        "nonManifoldEdges": 1,
+        "flippedTriangles": 2,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 234,
+        "refinedCells": 301,
+        "refineChildren": 2408,
+        "refineBalanceSplits": 67,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H1_H3_high_amplitude_cell_complexity_still_unresolved",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=234, refinedCells=301, children=2408, balanceSplits=67"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=6.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r6-a0p5",
+      "level": 10,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=6 A/h=0.5 (large)",
+      "minLambdaOverH": 6.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 307700,
+        "triangles": 615032,
+        "nonManifoldEdges": 22,
+        "flippedTriangles": 39,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 322508,
+        "triangles": 635524,
+        "nonManifoldEdges": 1,
+        "flippedTriangles": 2,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 1214,
+        "refinedCells": 1413,
+        "refineChildren": 11304,
+        "refineBalanceSplits": 199,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H1_H3_high_amplitude_cell_complexity_still_unresolved",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=1214, refinedCells=1413, children=11304, balanceSplits=199"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=6.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=502.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r4-a0p05",
+      "level": 10,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=4 A/h=0.05 (small)",
+      "minLambdaOverH": 4.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 294809,
+        "triangles": 589588,
+        "nonManifoldEdges": 2,
+        "flippedTriangles": 3,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 295751,
+        "triangles": 591008,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 85,
+        "refinedCells": 99,
+        "refineChildren": 792,
+        "refineBalanceSplits": 14,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "resolved_by_local_refinement",
+      "primaryRootCause": "H1_H2_H3_local_cell_representation_complexity",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=85, refinedCells=99, children=792, balanceSplits=14"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "supported",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=4.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r4-a0p2",
+      "level": 10,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=4 A/h=0.2 (moderate)",
+      "minLambdaOverH": 4.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 298913,
+        "triangles": 597476,
+        "nonManifoldEdges": 21,
+        "flippedTriangles": 39,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "RESOLVED",
+        "reason": "At or above practical 4h target and within strict accuracy tolerance",
+        "vertices": 312607,
+        "triangles": 616914,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 1136,
+        "refinedCells": 1357,
+        "refineChildren": 10856,
+        "refineBalanceSplits": 221,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "resolved_by_local_refinement",
+      "primaryRootCause": "H1_H2_H3_local_cell_representation_complexity",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=1136, refinedCells=1357, children=10856, balanceSplits=221"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "supported",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=4.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r4-a0p5",
+      "level": 10,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=4 A/h=0.5 (large)",
+      "minLambdaOverH": 4.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 322861,
+        "triangles": 644268,
+        "nonManifoldEdges": 311,
+        "flippedTriangles": 646,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 415879,
+        "triangles": 765788,
+        "nonManifoldEdges": 24,
+        "flippedTriangles": 54,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 6957,
+        "refinedCells": 8716,
+        "refineChildren": 69728,
+        "refineBalanceSplits": 1759,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H1_H3_high_amplitude_cell_complexity_still_unresolved",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=6957, refinedCells=8716, children=69728, balanceSplits=1759"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "not_primary",
+          "evidence": "minLambdaOverH=4.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=502.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r3-a0p05",
+      "level": 10,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=3 A/h=0.05 (small)",
+      "minLambdaOverH": 3.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 294999,
+        "triangles": 589928,
+        "nonManifoldEdges": 4,
+        "flippedTriangles": 9,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "MARGINALLY_RESOLVED",
+        "reason": "In 2h..4h transition; passes accuracy tolerance but remains sampling/config sensitive",
+        "vertices": 297873,
+        "triangles": 594256,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": true,
+        "error": "",
+        "refineCandidates": 259,
+        "refinedCells": 326,
+        "refineChildren": 2608,
+        "refineBalanceSplits": 67,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "improved_to_marginal_by_local_refinement",
+      "primaryRootCause": "H1_H2_H3_local_cell_representation_complexity_plus_H5_wavelength_band",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=259, refinedCells=326, children=2608, balanceSplits=67"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "supported",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=3.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r3-a0p2",
+      "level": 10,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=3 A/h=0.2 (moderate)",
+      "minLambdaOverH": 3.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 302009,
+        "triangles": 603144,
+        "nonManifoldEdges": 90,
+        "flippedTriangles": 158,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 343508,
+        "triangles": 660224,
+        "nonManifoldEdges": 11,
+        "flippedTriangles": 21,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 3326,
+        "refinedCells": 4114,
+        "refineChildren": 32912,
+        "refineBalanceSplits": 788,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=3326, refinedCells=4114, children=32912, balanceSplits=788"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=3.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r3-a0p5",
+      "level": 10,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=3 A/h=0.5 (large)",
+      "minLambdaOverH": 3.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 341407,
+        "triangles": 679640,
+        "nonManifoldEdges": 1367,
+        "flippedTriangles": 3254,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 671792,
+        "triangles": 1109249,
+        "nonManifoldEdges": 188,
+        "flippedTriangles": 1285,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 23151,
+        "refinedCells": 32003,
+        "refineChildren": 256024,
+        "refineBalanceSplits": 8852,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=23151, refinedCells=32003, children=256024, balanceSplits=8852"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=3.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=502.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r2-a0p05",
+      "level": 10,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=2 A/h=0.05 (small)",
+      "minLambdaOverH": 2.0,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 295509,
+        "triangles": 590736,
+        "nonManifoldEdges": 19,
+        "flippedTriangles": 37,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 308664,
+        "triangles": 609918,
+        "nonManifoldEdges": 2,
+        "flippedTriangles": 4,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 1162,
+        "refinedCells": 1475,
+        "refineChildren": 11800,
+        "refineBalanceSplits": 313,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=1162, refinedCells=1475, children=11800, balanceSplits=313"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=2.0, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r2-a0p2",
+      "level": 10,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=2 A/h=0.2 (moderate)",
+      "minLambdaOverH": 2.0,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 308874,
+        "triangles": 614276,
+        "nonManifoldEdges": 475,
+        "flippedTriangles": 911,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 525599,
+        "triangles": 906360,
+        "nonManifoldEdges": 93,
+        "flippedTriangles": 195,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 16639,
+        "refinedCells": 22102,
+        "refineChildren": 176816,
+        "refineBalanceSplits": 5463,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=16639, refinedCells=22102, children=176816, balanceSplits=5463"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=2.0, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r2-a0p5",
+      "level": 10,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=2 A/h=0.5 (large)",
+      "minLambdaOverH": 2.0,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 377977,
+        "triangles": 751856,
+        "nonManifoldEdges": 9477,
+        "flippedTriangles": 34618,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 377977,
+        "triangles": 751856,
+        "nonManifoldEdges": 9477,
+        "flippedTriangles": 34618,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 75429,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": true,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "capacity_guard_restored_baseline",
+      "primaryRootCause": "H1_H3_complexity_exceeds_refinement_capacity_guard_restores_baseline",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=75429, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=2.0, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=502.000, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r1p5-a0p05",
+      "level": 10,
+      "mode": "SWEEP_SMALL",
+      "description": "Single sinusoidal component lambda/h=1.5 A/h=0.05 (small)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.05000000074505806,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 295947,
+        "triangles": 591184,
+        "nonManifoldEdges": 39,
+        "flippedTriangles": 94,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 328044,
+        "triangles": 637510,
+        "nonManifoldEdges": 3,
+        "flippedTriangles": 6,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 2856,
+        "refinedCells": 3623,
+        "refineChildren": 28984,
+        "refineBalanceSplits": 767,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H5_undersampled_geometry_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=2856, refinedCells=3623, children=28984, balanceSplits=767"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.05000000074505806"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.200, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r1p5-a0p2",
+      "level": 10,
+      "mode": "SWEEP_MODERATE",
+      "description": "Single sinusoidal component lambda/h=1.5 A/h=0.2 (moderate)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.20000000298023224,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 315121,
+        "triangles": 621952,
+        "nonManifoldEdges": 1169,
+        "flippedTriangles": 2436,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "GPU mesh error: GPU mesh rejected flags=0x20, surface=982990, triangles=0 state=[982990,0,32,708354,537911,445079,103372,0,0,0,0,0,0,0,0,0] trace=[p0:598696/s373016 p1:710516/s598696 p2:708354/s710516]",
+        "vertices": 0,
+        "triangles": 0,
+        "nonManifoldEdges": 0,
+        "flippedTriangles": 0,
+        "withinAccuracyTolerance": false,
+        "error": "GPU mesh rejected flags=0x20, surface=982990, triangles=0 state=[982990,0,32,708354,537911,445079,103372,0,0,0,0,0,0,0,0,0] trace=[p0:598696/s373016 p1:710516/s598696 p2:708354/s710516] faults=[]",
+        "refineCandidates": 51386,
+        "refinedCells": 76483,
+        "refineChildren": 611864,
+        "refineBalanceSplits": 25097,
+        "refineCapacityRejected": false,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "unchanged_rejected_remaining_limit",
+      "primaryRootCause": "H1_H2_H3_H5_dense_refinement_overflow_still_rejected",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=51386, refinedCells=76483, children=611864, balanceSplits=25097"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.20000000298023224"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=500.800, worldMax=512"
+        }
+      }
+    },
+    {
+      "id": "sweep-L10-r1p5-a0p5",
+      "level": 10,
+      "mode": "SWEEP_LARGE",
+      "description": "Single sinusoidal component lambda/h=1.5 A/h=0.5 (large)",
+      "minLambdaOverH": 1.5,
+      "maxAmplitudeOverH": 0.5,
+      "possibleWorldDomainOverflow": false,
+      "baseline": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 400545,
+        "triangles": 799432,
+        "nonManifoldEdges": 23080,
+        "flippedTriangles": 79239,
+        "withinAccuracyTolerance": false,
+        "error": ""
+      },
+      "refined": {
+        "classification": "REJECTED",
+        "reason": "Independent topology validator failed",
+        "vertices": 400545,
+        "triangles": 799432,
+        "nonManifoldEdges": 23080,
+        "flippedTriangles": 79239,
+        "withinAccuracyTolerance": false,
+        "error": "",
+        "refineCandidates": 170736,
+        "refinedCells": 0,
+        "refineChildren": 0,
+        "refineBalanceSplits": 0,
+        "refineCapacityRejected": true,
+        "localRefinePasses": 3
+      },
+      "outcomeCategory": "capacity_guard_restored_baseline",
+      "primaryRootCause": "H1_H3_complexity_exceeds_refinement_capacity_guard_restores_baseline",
+      "hypotheses": {
+        "H1_cell_multiple_components_or_crossings": {
+          "status": "supported",
+          "evidence": "refineCandidates=170736, refinedCells=0, children=0, balanceSplits=0"
+        },
+        "H2_single_QEF_vertex_representation": {
+          "status": "not_primary",
+          "evidence": "One vertex per cell cannot separate multiple components; constrained QEF diagnostics on route-03b show vertices inside cell but high plane residual/normal spread where topology failed."
+        },
+        "H3_face_interior_crossings_without_edge_samples": {
+          "status": "supported",
+          "evidence": "MarkRefine uses independent 3x3x3 sign-grid connected components plus 5-point edge crossing filter, independent of QEF face/edge samples."
+        },
+        "H4_mixed_lod_transition": {
+          "status": "not_applicable_uniform_sweep",
+          "evidence": "Covered by mixed-LOD 59-point route runs separately."
+        },
+        "H5_sampling_aliasing_undersampling": {
+          "status": "supported",
+          "evidence": "minLambdaOverH=1.5, maxAmplitudeOverH=0.5"
+        },
+        "H6_finite_world_domain": {
+          "status": "not_supported",
+          "evidence": "possibleWorldDomainOverflow=False, 500+sum|A|=502.000, worldMax=512"
+        }
+      }
+    }
+  ]
+}

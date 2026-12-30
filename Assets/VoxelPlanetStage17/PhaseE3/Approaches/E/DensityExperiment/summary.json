@@ -9073,13 +9073,21 @@
   },
   "gpuAudit": {
     "resourceBindingsFile": "DensityExperiment/resource-bindings.json",
-    "kernelCount": 35,
+    "kernelCount": 42,
     "maxUAV": 7,
     "limitUAV": 8,
     "allKernelsWithinUAVLimit": true,
     "uavSlotMax": 6,
-    "newKernels": [],
-    "note": "No new compute kernels were added; existing kernels received noise-field branches and uniforms. Reflected bindings for all 35 kernels recorded."
+    "newKernels": [
+      "MarkRefine",
+      "PropagateRefine",
+      "RecountRefine",
+      "CopyRefineBackup",
+      "RestoreRefineState",
+      "ScanRefine",
+      "ScatterRefine"
+    ],
+    "note": "Final D3DReflect audit after local refinement: 42 kernels, max 7 UAVs (BuildVertices, SmoothVertices), highest slot u6, all <=8."
   },
   "baselinePreservation": {
     "historical": {
@@ -9109,6 +9117,45 @@
     "Mixed-LOD multi-frequency fields with larger amplitudes produced localized topology defects; only very small amplitudes (A 0.15/0.05/0.015 world) passed all 59 route points, and lambda 8 is still undersampled in coarse LOD bands.",
     "All 10 rejected L6 high-amplitude cases have possible Phase B world-domain overflow (500+sum|A|=512.8 or 532 > 512) and GPU error flags=0x4; same-sum r6/r4 a0.2 cases pass because their actual surface placement does not miss a required boundary cell.",
     "L10 many configurations fail validator with non-manifold edges/flipped triangles near grid-plane tangent alignment even at small amplitudes.",
-    "Route record accuracy.withinTolerance uses L13 reference h=0.5 and is not meaningful for coarse mixed-LOD bands; per-level error/h is reported instead."
-  ]
+    "Route record accuracy.withinTolerance uses L13 reference h=0.5 and is not meaningful for coarse mixed-LOD bands; per-level error/h is reported instead.",
+    "Local GPU refinement default in density modes repairs 9 of 40 previously rejected sweep configurations but remains limited on strong mixed-LOD route-03; route mode refinement is opt-in and off by default to preserve baseline transition topology. See refinement-summary.json.",
+    "Local GPU refinement default in density modes repairs 9 of 40 previously rejected sweep configurations but remains limited on strong mixed-LOD route-03; route mode refinement is opt-in and off by default to preserve baseline transition topology. See refinement-summary.json."
+  ],
+  "refinementInvestigation": {
+    "status": "implemented GPU-native local refinement with cell diagnostics and capacity guard",
+    "refinementSummaryFile": "refinement-summary.json",
+    "rootCauseMatrixFile": "root-cause-matrix.json",
+    "sweepBaselineRun": "e3-E-dens-repro-sweep-01",
+    "sweepRefinedRun": "e3-E-refine6-sweep-01",
+    "sweepBaselineCounts": {
+      "RESOLVED": 18,
+      "MARGINALLY_RESOLVED": 5,
+      "UNDERSAMPLED": 2,
+      "REJECTED": 40
+    },
+    "sweepRefinedCounts": {
+      "RESOLVED": 24,
+      "MARGINALLY_RESOLVED": 7,
+      "UNDERSAMPLED": 3,
+      "REJECTED": 31
+    },
+    "improvedCount": 9,
+    "capacityGuardRestoredCount": 2,
+    "smoothSphereHashesIdentical": true,
+    "historical11HashesIdentical": true,
+    "uniform9ProbesIdentical": true,
+    "defaultPolicy": {
+      "STAGE17_PHASE_E3_REFINE_densityDefault": "enabled for density modes (unset = on)",
+      "STAGE17_PHASE_E3_REFINE_routeDefault": "disabled by default to preserve baseline local mixed-LOD transition results; set STAGE17_PHASE_E3_REFINE=1 to enable in route mode",
+      "STAGE17_PHASE_E3_REFINE_0": "restores baseline for all modes",
+      "STAGE17_PHASE_E3_REFINE_PASSES": 3,
+      "capacityKeyLimit": "75% of surfaceCapacity",
+      "note": "Refinement is GPU compute only; Stage17E3Validator.cs unchanged; accuracy diagnostics CPU-only."
+    },
+    "route05DefaultMatchesBaseline": true,
+    "route05RefineOptInValidationPassed": 59,
+    "route03StrongFieldRefineOptInValidationPassed": 39,
+    "route03StrongFieldRemainsRejected": true,
+    "note": "Sections in this summary file for baseline sweep/routes remain baseline records. See refinement-summary.json for final refinement numbers and limitations."
+  }
 }

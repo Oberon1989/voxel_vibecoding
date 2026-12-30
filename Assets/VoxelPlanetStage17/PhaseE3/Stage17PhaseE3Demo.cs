@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using UnityEngine;
 using UnityEngine.Rendering;
 using VoxelPlanetStage17.PhaseC;
@@ -24,8 +25,8 @@ namespace VoxelPlanetStage17.PhaseE3
         CommandBuffer eyeDraw,observerDraw;
         RenderTexture target;
         string output,runMode="route";
-        bool diagnosticSmoothing,qefDiagnostics,continueOnFailure,approachB,approachD,approachE;
-        int qefSubdivision=2,diagnosticRejections;
+        bool diagnosticSmoothing,qefDiagnostics,continueOnFailure,approachB,approachD,approachE,cellDiagnostics;
+        int qefSubdivision=2,diagnosticRejections,cellDiagnosticsMax=24;
         int step,processId;
         bool done,failed,ready;
         string error;
@@ -48,6 +49,9 @@ namespace VoxelPlanetStage17.PhaseE3
             public int[] vertexLevels,triangleMinLevels,triangleMaxLevels,transitionSignatureKeys,transitionSignatureCounts;
             public int regularTriangles,transitionTriangles,distinctOutputLevels;
             public uint nearestActiveFallbackTotal,nearestActiveFallbackInternal,nearestActiveFallbackFine,nearestActiveFallbackFaceRep,nearestActiveFallbackNoActive;
+            public uint refineCandidates,refinedCells,refineRejectedCoarser,refineRejectedMaxLevel,refineChildren,refineBalanceSplits;
+            public bool localRefinement,refineCapacityRejected;
+            public int localRefinePasses;
             public bool outputGloballyUniform;
             public int growths,publishedNodeCount,nodeCapacity,leafCapacity,nodeHighWater,leafHighWater,surfaceCapacity,indexCapacity;
             public long hierarchyBytes,peakHierarchyBytes,usedHierarchyBytes,meshBytes,peakMeshBytes,budgetBytes;
@@ -105,8 +109,13 @@ namespace VoxelPlanetStage17.PhaseE3
             public int growths,nodeCapacity,leafCapacity,nodeHighWater,leafHighWater;
             public long hierarchyBytes,peakHierarchyBytes,meshBytes,meshPeakBytes,budgetBytes;
             public uint nearestActiveFallbackTotal,nearestActiveFallbackInternal,nearestActiveFallbackFine,nearestActiveFallbackFaceRep,nearestActiveFallbackNoActive;
+            public uint refineCandidates,refinedCells,refineRejectedCoarser,refineRejectedMaxLevel,refineChildren,refineBalanceSplits;
+            public bool localRefinement,refineCapacityRejected;
+            public int localRefinePasses;
             public bool validatorPassed,accuracyWithinTolerance,gpuError,capacityRejected;
             public string theoreticalClass;
+            public int cellDiagnosticsCount;
+            public string cellDiagnosticsFile;
         }
         [Serializable] sealed class DensityRouteRecord
         {
@@ -197,9 +206,12 @@ namespace VoxelPlanetStage17.PhaseE3
                 foreach(char c in run)if(!char.IsLetterOrDigit(c) && c!='-' && c!='_')throw new Exception("Invalid run ID");
                 runMode=Environment.GetEnvironmentVariable(DefaultLook);
                 if(string.IsNullOrEmpty(runMode))runMode="route";
-                if(runMode!="route" && runMode!="uniform" && runMode!="historical" && runMode!="density")throw new Exception("Unknown run mode "+runMode);
+                if(runMode!="route" && runMode!="uniform" && runMode!="historical" && runMode!="density" && runMode!="cell")throw new Exception("Unknown run mode "+runMode);
                 diagnosticSmoothing=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_SMOOTH")=="1";
                 qefDiagnostics=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_QEFDIAG")!="0";
+                cellDiagnostics=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CELL_DIAG")=="1";
+                int.TryParse(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CELL_DIAG_MAX")??"24",out cellDiagnosticsMax);
+                cellDiagnosticsMax=Math.Max(1,Math.Min(256,cellDiagnosticsMax));
                 continueOnFailure=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CONTINUE")=="1";
                 int.TryParse(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_QEFDIV")??"2",out qefSubdivision);
                 var approachName=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_APPROACH")??"baseline";
@@ -216,6 +228,10 @@ namespace VoxelPlanetStage17.PhaseE3
                 var meshShader=Resources.Load<ComputeShader>(approachE?"ApproachE/Stage17SphereMeshE3E":approachD?"ApproachD/Stage17SphereMeshE3D":approachB?"ApproachB/Stage17SphereMeshE3B":"Stage17SphereMeshE3");
                 if(meshShader==null)throw new InvalidOperationException("Missing mesh compute shader");
                 mesh=new Stage17E3Generator(meshShader,diagnosticSmoothing,qefDiagnostics,1048576,16777216,qefSubdivision,approachB,approachD,approachE);
+                int refinePassEnv=3;int.TryParse(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_REFINE_PASSES")??"3",out refinePassEnv);
+                string refineEnv=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_REFINE");
+                bool refineEnabled=refineEnv=="1" || (refineEnv!="0" && runMode!="route");
+                mesh.SetLocalRefinement(refineEnabled,refinePassEnv);
                 if(activeFieldSpec!=null && activeFieldSpec.components!=null && activeFieldSpec.components.Length>0)
                     mesh.SetDensityField(ToGeneratorComponents(activeFieldSpec));
                 densityRouteMetrics=(runMode=="route" && activeFieldSpec!=null && activeFieldSpec.components!=null && activeFieldSpec.components.Length>0);
@@ -289,7 +305,7 @@ namespace VoxelPlanetStage17.PhaseE3
         public void Begin()
         {
             if(!ready)throw new InvalidOperationException("Not ready");
-            StartCoroutine(runMode=="uniform"?RunUniform():runMode=="historical"?RunHistorical():runMode=="density"?RunDensity():RunRoute());
+            StartCoroutine(runMode=="uniform"?RunUniform():runMode=="historical"?RunHistorical():runMode=="density"?RunDensity():runMode=="cell"?RunCellDiagnostics():RunRoute());
         }
         static PlayerLodPolicy Uniform(int level)
         {
@@ -523,6 +539,52 @@ namespace VoxelPlanetStage17.PhaseE3
             }
             DrawBuffersWire(mesh.Vertices,mesh.Indices,mesh.Args,1f);
         }
+        static readonly Regex CellKeyRegex=new Regex(@"\((\d+),(\d+),(\d+),L(\d+)\)",RegexOptions.Compiled);
+        static List<KeyValuePair<Stage17E3Validator.Box,List<string>>> ParseFailureCells(string path,int maxCells)
+        {
+            var order=new List<Stage17E3Validator.Box>();
+            var refs=new Dictionary<string,List<string>>();
+            if(string.IsNullOrEmpty(path)||!File.Exists(path))return new List<KeyValuePair<Stage17E3Validator.Box,List<string>>>();
+            foreach(var line in File.ReadLines(path)){
+                var m=CellKeyRegex.Match(line);
+                if(!m.Success)continue;
+                var k=new Stage17E3Validator.Box{x=uint.Parse(m.Groups[1].Value),y=uint.Parse(m.Groups[2].Value),z=uint.Parse(m.Groups[3].Value),level=uint.Parse(m.Groups[4].Value)};
+                if(k.level<5||k.level>13)continue;
+                string id=k.x+","+k.y+","+k.z+","+k.level;
+                if(!refs.ContainsKey(id)){refs[id]=new List<string>();order.Add(k);}
+                if(refs[id].Count<6)refs[id].Add(line.Length>500?line.Substring(0,500):line);
+            }
+            var result=new List<KeyValuePair<Stage17E3Validator.Box,List<string>>>();
+            foreach(var k in order){
+                if(result.Count>=maxCells)break;
+                result.Add(new KeyValuePair<Stage17E3Validator.Box,List<string>>(k,refs[k.x+","+k.y+","+k.z+","+k.level]));
+            }
+            return result;
+        }
+        static bool ParseCellKeyString(string raw,out Stage17E3Validator.Box key)
+        {
+            key=new Stage17E3Validator.Box{level=255};
+            var p=raw.Split(new[]{',',';',' '},StringSplitOptions.RemoveEmptyEntries);
+            if(p.Length<4)return false;
+            if(uint.TryParse(p[0],out uint x)&&uint.TryParse(p[1],out uint y)&&uint.TryParse(p[2],out uint z)&&uint.TryParse(p[3],out uint lv)&&lv>=5&&lv<=13)
+            {key=new Stage17E3Validator.Box{x=x,y=y,z=z,level=lv};return true;}
+            return false;
+        }
+        IEnumerator RunCellDiagnostics()
+        {
+            string raw=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_CELL_KEYS")??"";
+            var keys=new List<Stage17E3Validator.Box>();
+            foreach(var part in raw.Split(new[]{';'},StringSplitOptions.RemoveEmptyEntries))
+                if(ParseCellKeyString(part,out var k))keys.Add(k);
+            if(keys.Count==0){Fail("Run cell requires STAGE17_PHASE_E3_CELL_KEYS=x,y,z,level;...");yield break;}
+            var spec=activeFieldSpec??new DensityFieldSpec{id="sphere",mode="SPHERE",description="Pure sphere analytic field",level=13,h=0.5f,sampleSpacing=0.5f,components=new DensityComponentSpec[0]};
+            var results=new List<CellDiagnosticsResult>();
+            foreach(var k in keys){var r=Stage17E3CellDiagnostics.Diagnose(spec,k,null,null,null,null,spec.id);r.routeTest="standalone-cell";results.Add(r);}
+            var file=new CellDiagnosticFile{field=spec,cells=results.ToArray()};
+            File.WriteAllText(Path.Combine(output,"cell-diagnostics.json"),JsonUtility.ToJson(file,true));
+            Mark("standalone cell diagnostics count="+results.Count);
+            done=true;
+        }
         IEnumerator RunDensity()
         {
                 File.WriteAllText(Path.Combine(output,"resolution-model.json"),JsonUtility.ToJson(MakeResolutionModel(),true));
@@ -576,8 +638,16 @@ namespace VoxelPlanetStage17.PhaseE3
                             meshBytes=mesh.AllocatedBytes,meshPeakBytes=mesh.PeakBytes,budgetBytes=tm.BudgetBytes,
                             nearestActiveFallbackTotal=mesh.FallbackTotal,nearestActiveFallbackInternal=mesh.FallbackInternal,
                             nearestActiveFallbackFine=mesh.FallbackFine,nearestActiveFallbackFaceRep=mesh.FallbackFaceRep,
-                            nearestActiveFallbackNoActive=mesh.FallbackNoActive};
+                            nearestActiveFallbackNoActive=mesh.FallbackNoActive,
+                            refineCandidates=mesh.RefineCandidates,refinedCells=mesh.RefinedCells,
+                            refineRejectedCoarser=mesh.RefineRejectedCoarser,refineRejectedMaxLevel=mesh.RefineRejectedMaxLevel,
+                            refineChildren=mesh.RefineChildren,refineBalanceSplits=mesh.RefineBalanceSplits,localRefinement=mesh.LocalRefinement,localRefinePasses=mesh.LocalRefinePasses,refineCapacityRejected=mesh.RefineCapacityRejected};
                         if(mesh.Error!=null){
+                            if(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_DUMP_CELLS")=="1" && mesh.WorkCellKeys!=null && mesh.CellKeyCount>0){
+                                var ckr=AsyncGPUReadback.Request(mesh.WorkCellKeys,checked((int)Math.Min(mesh.CellKeyCount,1048576u)*16),0);
+                                while(!ckr.done)yield return null;
+                                if(!ckr.hasError){var cu=ckr.GetData<uint>().ToArray();using(var bw=new BinaryWriter(new FileStream(Path.Combine(output,"cellkeys-error-"+spec.id+".bin"),FileMode.Create))){foreach(var x in cu)bw.Write(x);}}
+                            }
                             res.gpuError=true;res.error=mesh.Error+" faults=["+string.Join(" | ",mesh.FaultRecords)+"]";res.validatorPassed=false;res.accuracyWithinTolerance=false;
                             res.classification=ClassifyDensity(spec,null,null,true,mesh.Error,out string reason);
                             res.classificationReason=reason;
@@ -589,6 +659,11 @@ namespace VoxelPlanetStage17.PhaseE3
                         var vr=AsyncGPUReadback.Request(mesh.WorkVertices,checked((int)V*16),0);while(!vr.done)yield return null;
                         if(vr.hasError){Fail("Density vertex readback "+spec.id);yield break;}
                         var v=vr.GetData<Vector4>().ToArray();yield return null;
+                        if(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_DUMP_CELLS")=="1" && mesh.WorkCellKeys!=null && mesh.CellKeyCount>0){
+                            var ckr=AsyncGPUReadback.Request(mesh.WorkCellKeys,checked((int)Math.Min(mesh.CellKeyCount,1048576u)*16),0);
+                            while(!ckr.done)yield return null;
+                            if(!ckr.hasError){var cu=ckr.GetData<uint>().ToArray();using(var bw=new BinaryWriter(new FileStream(Path.Combine(output,"cellkeys-mesh-"+spec.id+".bin"),FileMode.Create))){foreach(var x in cu)bw.Write(x);}}
+                        }
                         var kr=AsyncGPUReadback.Request(mesh.WorkKeys,checked((int)V*16),0);while(!kr.done)yield return null;
                         if(kr.hasError){Fail("Density key readback "+spec.id);yield break;}
                         var k=kr.GetData<Stage17E3Validator.Box>().ToArray();yield return null;
@@ -602,6 +677,19 @@ namespace VoxelPlanetStage17.PhaseE3
                         res.accuracyWithinTolerance=acc.withinTolerance;
                         res.classification=ClassifyDensity(spec,val,acc,false,null,out string reason2);
                         res.classificationReason=reason2;
+                        if(cellDiagnostics){
+                            var failRefs=ParseFailureCells(Path.Combine(output,"rejections-density-"+spec.id+".txt"),cellDiagnosticsMax);
+                            if(failRefs.Count>0){
+                                string cellFile="cell-diagnostics.jsonl";int written=0;
+                                foreach(var pair in failRefs){
+                                    var cd=Stage17E3CellDiagnostics.Diagnose(spec,pair.Key,v,ix,k,pair.Value.ToArray(),spec.id);
+                                    cd.routeTest="density";
+                                    File.AppendAllText(Path.Combine(output,cellFile),JsonUtility.ToJson(cd)+"\n");
+                                    written++;
+                                }
+                                res.cellDiagnosticsCount=written;res.cellDiagnosticsFile=cellFile;
+                            }
+                        }
                         File.AppendAllText(resultsPath,JsonUtility.ToJson(res)+"\n");
                         Mark("density case "+spec.id+" "+res.classification+" V="+V+" T="+T+
                             " maxErr="+acc.maxRadialError.ToString("G4",CultureInfo.InvariantCulture)+
@@ -840,6 +928,17 @@ namespace VoxelPlanetStage17.PhaseE3
                 out int[] transitionSignatureKeys,out int[] transitionSignatureCounts,
                 out int regularTriangles,out int transitionTriangles,out int distinctOutputLevels);
             Mark($"validated edgeMs={validation.edgeMs:F1} [v={validation.vertexMs:F1} tri={validation.triangleMs:F1} dict={validation.edgesMs:F1} roots={validation.rootsMs:F1}] rayMs={validation.rayMs:F1} hashMs={validation.hashMs:F1}");
+            if(cellDiagnostics && !validation.passed && activeFieldSpec!=null){
+                var failRefs=ParseFailureCells(Path.Combine(output,$"rejections-{step:D3}.txt"),cellDiagnosticsMax);
+                int written=0;
+                foreach(var pair in failRefs){
+                    var cd=Stage17E3CellDiagnostics.Diagnose(activeFieldSpec,pair.Key,v,ix,k,pair.Value.ToArray(),"route-step-"+step);
+                    cd.routeTest=point.test;cd.routeStep=step;cd.cameraPosition=eye.transform.position;cd.lodPosition=lodPosition;
+                    cd.distanceToSurface=lodPosition.magnitude-500f;
+                    File.AppendAllText(Path.Combine(output,"cell-diagnostics-route.jsonl"),JsonUtility.ToJson(cd)+"\n");written++;
+                }
+                Mark("route cell diagnostics step="+step+" count="+written);
+            }
             if(densityRouteMetrics && activeFieldSpec!=null){
                 var acc=Stage17E3DensityMetrics.Compute(v,ix,k,activeFieldSpec,validation,activeFieldSpec.h);
                 var rr=new DensityRouteRecord{test=point.test,utc=DateTime.UtcNow.ToString("O"),
@@ -862,6 +961,9 @@ namespace VoxelPlanetStage17.PhaseE3
                 nearestActiveFallbackTotal=mesh.FallbackTotal,nearestActiveFallbackInternal=mesh.FallbackInternal,
                 nearestActiveFallbackFine=mesh.FallbackFine,nearestActiveFallbackFaceRep=mesh.FallbackFaceRep,
                 nearestActiveFallbackNoActive=mesh.FallbackNoActive,
+                refineCandidates=mesh.RefineCandidates,refinedCells=mesh.RefinedCells,
+                refineRejectedCoarser=mesh.RefineRejectedCoarser,refineRejectedMaxLevel=mesh.RefineRejectedMaxLevel,
+                refineChildren=mesh.RefineChildren,refineBalanceSplits=mesh.RefineBalanceSplits,localRefinement=mesh.LocalRefinement,localRefinePasses=mesh.LocalRefinePasses,refineCapacityRejected=mesh.RefineCapacityRejected,
                 validation=validation,growths=m.Growths,hierarchyBytes=m.AllocatedBytes,peakHierarchyBytes=m.PeakBytes,
                 usedHierarchyBytes=m.UsedBytes,meshBytes=mesh.AllocatedBytes,peakMeshBytes=mesh.PeakBytes,
                 nodeCapacity=m.NodeCapacity,leafCapacity=m.LeafCapacity,nodeHighWater=m.NodeHighWater,
