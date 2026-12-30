@@ -86,7 +86,7 @@ Key measurements:
 - L8 r4 a0.05: max 0.282 (`0.018h`), pass. r4 a0.2: 1 non-manifold edge, 2 flipped triangles -> REJECTED despite max 0.800.
 - L8 r3 a0.05: max 0.351 (`0.022h`), pass but in 2h..4h -> MARGINAL. r2 a0.05: max 0.425, mean normal 2.5 deg -> MARGINAL.
 - L8 r1.5 a0.05: topology passes but below Nyquist -> UNDERSAMPLED (not counted as reconstruction success). Larger amplitudes fail topology.
-- L6 high amplitudes with `500 + sum|A| > 512` fail with GPU error `flags=0x4` (surface beyond world domain). E.g. r8 a0.2 has sum|A|=12.8 -> 512.8 > 512.
+- L6 has 10 GPU REJECTED cases with error `flags=0x4`. All 10 rejected L6 cases have possible world-domain overflow (`500 + sum|A|` = 512.8 or 532 > 512 world): e.g. r8 a0.2 (sum 12.8), r3/r2/r1.5 a0.2 and all a0.5. Not every case with the same sum fails: r6 a0.2 and r4 a0.2 (sum 12.8) pass, because no required boundary cell is missing in their actual surface placement.
 - L10 has many small-amplitude topology failures even at `lambda/h >= 4` (non-manifold edges / flipped triangles, tangent-plane grid alignment). L10 r4 a0.05 fails with only 2 non-manifold edges and 3 flipped triangles (max error 0.053). L10 r8 a0.05 fails with 1 missed ray sample. L10 passes cleanly only for mode A, r8 a0.2, and r6 a0.05.
 - Mode F (different amplitudes, min ratio 1.5) passes topology/accuracy tolerance but contains a component below Nyquist -> UNDERSAMPLED. Modes D/G/I/E are REJECTED; mode H is MARGINAL.
 
