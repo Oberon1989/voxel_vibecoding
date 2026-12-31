@@ -1,0 +1,236 @@
+#pragma kernel ResetNeighbors
+#pragma kernel CountNeighbors
+#pragma kernel ScanBlocks
+#pragma kernel ScanGroups
+#pragma kernel ReservePairs
+#pragma kernel EmitNeighbors
+#pragma kernel ClearBalance
+#pragma kernel MarkBalance
+#pragma kernel PropagateBalance
+
+#include "../../../PhaseB/CanonicalIdentity.hlsl"
+
+struct StageCNode { uint4 box; uint4 link; };
+struct StageCContact { uint4 pair; Stage17BKey feature; Stage17BKey owner; };
+StructuredBuffer<StageCNode> _NodesRead;
+StructuredBuffer<uint> _TreeState;
+RWStructuredBuffer<uint> _Counts, _Offsets, _Groups, _NeighborState;
+RWStructuredBuffer<StageCContact> _Pairs;
+RWStructuredBuffer<uint> _BalanceMarks, _WritableTreeState;
+int _Capacity, _GroupCount, _PairCapacity, _Reverse, _DispatchBase;
+static const uint NONE=0xffffffffu;
+uint Width(uint level) { return 1u << (14u-level); }
+
+bool LessNode(StageCNode a,StageCNode b)
+{
+    if(a.box.x!=b.box.x)return a.box.x<b.box.x;
+    if(a.box.y!=b.box.y)return a.box.y<b.box.y;
+    if(a.box.z!=b.box.z)return a.box.z<b.box.z;
+    return a.box.w<b.box.w;
+}
+void InvalidTree()
+{
+    uint ignored;
+    InterlockedOr(_NeighborState[1],2u,ignored);
+}
+// q is in half-lattice units. A point on a domain boundary is never queried.
+uint FindLeaf(int3 q)
+{
+    if(any(q<0) || any(q>=8192)) return NONE;
+    uint3 u=(uint3)q;
+    uint index=(u.x/1024)*64+(u.y/1024)*8+u.z/1024;
+    uint count=_TreeState[0];
+    for(uint depth=0;depth<=9;depth++) {
+        if(index>=count){InvalidTree();return NONE;}
+        StageCNode n=_NodesRead[index];
+        if(n.box.w<5 || n.box.w>14){InvalidTree();return NONE;}
+        if(n.link.x==NONE)return index;
+        if(n.box.w>=14 || n.link.x>count-8){InvalidTree();return NONE;}
+        uint3 mid=2*n.box.xyz+Width(n.box.w);
+        uint child=(u.x>=mid.x?1u:0u)|(u.y>=mid.y?2u:0u)|(u.z>=mid.z?4u:0u);
+        index=n.link.x+child;
+    }
+    InvalidTree(); return NONE;
+}
+// Contact extent is the intersection of closed boxes. Positive overlap in
+// two, one or zero axes means face, edge or corner respectively.
+bool Contact(StageCNode a,StageCNode b,out uint3 lo,out uint3 hi,out uint fixedCount,out uint axis,out uint span)
+{
+    lo=max(a.box.xyz,b.box.xyz);
+    hi=min(a.box.xyz+Width(a.box.w),b.box.xyz+Width(b.box.w));
+    fixedCount=0; axis=3; span=0;
+    if(any(hi<lo))return false;
+    uint3 delta=hi-lo;
+    for(uint d=0;d<3;d++)if(delta[d]==0)fixedCount++;
+    if(fixedCount==0 || fixedCount>3)return false;
+    if(fixedCount==1) {
+        for(uint d=0;d<3;d++)if(delta[d]==0)axis=d;
+        span=max(delta.x,max(delta.y,delta.z));
+    } else if(fixedCount==2) {
+        for(uint d=0;d<3;d++)if(delta[d]!=0) {axis=d;span=delta[d];}
+    }
+    return true;
+}
+// Select the smallest incident leaf whose closed box contains the complete
+// contact extent. This is independent of which pair discovered the extent.
+uint FeatureOwner(uint3 lo,uint3 hi)
+{
+    uint best=NONE;
+    for(uint mask=0;mask<8;mask++) {
+        int3 q;
+        for(uint d=0;d<3;d++)
+            q[d]=lo[d]==hi[d] ? (int)(2*lo[d])+((mask&(1u<<d))!=0?1:-1) : (int)(lo[d]+hi[d]);
+        uint index=FindLeaf(q);
+        if(index==NONE)continue;
+        StageCNode n=_NodesRead[index]; uint3 end=n.box.xyz+Width(n.box.w);
+        if(any(n.box.xyz>lo) || any(end<hi))continue;
+        if(best==NONE || LessNode(n,_NodesRead[best]))best=index;
+    }
+    return best;
+}
+Stage17BKey Key(uint kind,uint3 p,uint axis,uint span)
+{
+    Stage17BKey k;
+    k.kind=kind;k.x=p.x;k.y=p.y;k.z=p.z;k.a=axis;k.span=span;k.ordinal=0;k.reserved=0;
+    return k;
+}
+uint Visit(uint index,bool writePairs)
+{
+    if(index>=_TreeState[0] || _TreeState[1]!=0)return 0;
+    StageCNode n=_NodesRead[index];
+    if(n.link.x!=NONE)return 0;
+    uint seen[26]; uint found=0, count=0, w=Width(n.box.w);
+    for(int dx=-1;dx<=1;dx++)for(int dy=-1;dy<=1;dy++)for(int dz=-1;dz<=1;dz++) {
+        if(dx==0 && dy==0 && dz==0)continue;
+        int3 dir=int3(dx,dy,dz), q;
+        for(uint d=0;d<3;d++)q[d]=dir[d]<0?(int)(2*n.box[d])-1:
+            dir[d]>0?(int)(2*(n.box[d]+w))+1:(int)(2*n.box[d]+w);
+        uint other=FindLeaf(q);
+        if(other==NONE || other==index)continue;
+        bool duplicate=false;
+        for(uint k=0;k<found;k++)if(seen[k]==other)duplicate=true;
+        if(duplicate)continue;
+        seen[found++]=other;
+        StageCNode b=_NodesRead[other];
+        // Fine side emits a coarse/fine pair. Equal levels use canonical order.
+        if(b.box.w>n.box.w || (b.box.w==n.box.w && !LessNode(n,b)))continue;
+        uint3 lo,hi; uint fixedCount,axis,span;
+        if(!Contact(n,b,lo,hi,fixedCount,axis,span))continue;
+        if(writePairs) {
+            uint dst=_Offsets[index]+_Groups[index/256]+count;
+            uint owner=FeatureOwner(lo,hi);
+            if(owner==NONE) { uint ignored; InterlockedOr(_NeighborState[1],2u,ignored); return count; }
+            StageCContact c;
+            uint first=LessNode(n,b)?index:other, second=first==index?other:index;
+            c.pair=uint4(first,second,fixedCount,owner);
+            if(fixedCount==1)c.feature=Key(7,lo,axis,span);
+            else if(fixedCount==2)c.feature=Key(5,lo,axis,span);
+            else c.feature=Key(3,lo,0,0);
+            StageCNode ownerNode=_NodesRead[owner];
+            c.owner=Key(2,ownerNode.box.xyz,ownerNode.box.w,0);
+            _Pairs[dst]=c;
+        }
+        count++;
+    }
+    return count;
+}
+[numthreads(1,1,1)]
+void ResetNeighbors(uint3 id : SV_DispatchThreadID)
+{
+    for(uint i=0;i<4;i++)_NeighborState[i]=0;
+    if(_TreeState[1]!=0 || _TreeState[0]>(uint)_Capacity)_NeighborState[1]=2;
+}
+[numthreads(256,1,1)]
+void CountNeighbors(uint3 id : SV_DispatchThreadID)
+{
+    uint i=id.x+(uint)_DispatchBase;
+    if(i>=(uint)_Capacity)return;
+    if(_Reverse!=0)i=(uint)_Capacity-1-i;
+    _Counts[i]=_NeighborState[1]==0?Visit(i,false):0;
+}
+groupshared uint Scan[256];
+void BlockScan(uint lane,uint v)
+{
+    Scan[lane]=v; GroupMemoryBarrierWithGroupSync();
+    for(uint step=1;step<256;step*=2) {
+        uint add=lane>=step?Scan[lane-step]:0;
+        GroupMemoryBarrierWithGroupSync(); Scan[lane]+=add; GroupMemoryBarrierWithGroupSync();
+    }
+}
+[numthreads(256,1,1)]
+void ScanBlocks(uint3 id : SV_DispatchThreadID,uint3 group : SV_GroupID,uint lane : SV_GroupIndex)
+{
+    uint i=id.x+(uint)_DispatchBase;
+    uint v=i<(uint)_Capacity?_Counts[i]:0;
+    BlockScan(lane,v);
+    if(i<(uint)_Capacity)_Offsets[i]=Scan[lane]-v;
+    if(lane==255)_Groups[group.x+(uint)_DispatchBase/256]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanGroups(uint lane : SV_GroupIndex)
+{
+    uint chunk=((uint)_GroupCount+255)/256, first=lane*chunk, end=min(first+chunk,(uint)_GroupCount), sum=0;
+    for(uint i=first;i<end;i++)sum+=_Groups[i];
+    BlockScan(lane,sum);
+    uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){uint v=_Groups[j];_Groups[j]=prefix;prefix+=v;}
+    if(lane==255)_NeighborState[2]=Scan[255];
+}
+[numthreads(1,1,1)]
+void ReservePairs(uint3 id : SV_DispatchThreadID)
+{
+    if(_NeighborState[1]!=0)return;
+    uint total=_NeighborState[2]; _NeighborState[3]=total;
+    if(total>(uint)_PairCapacity){_NeighborState[1]=1;_NeighborState[0]=0;return;}
+    _NeighborState[0]=total;
+}
+[numthreads(256,1,1)]
+void EmitNeighbors(uint3 id : SV_DispatchThreadID)
+{
+    uint i=id.x+(uint)_DispatchBase;
+    if(i>=(uint)_Capacity || _NeighborState[1]!=0)return;
+    if(_Reverse!=0)i=(uint)_Capacity-1-i;
+    Visit(i,true);
+}
+[numthreads(256,1,1)]
+void ClearBalance(uint3 id : SV_DispatchThreadID)
+{
+    uint i=id.x+(uint)_DispatchBase;
+    if(_TreeState[4]!=0 && i<(uint)_Capacity)_BalanceMarks[i]=0;
+}
+[numthreads(256,1,1)]
+void MarkBalance(uint3 id : SV_DispatchThreadID)
+{
+    uint i=id.x+(uint)_DispatchBase;
+    if(i>=(uint)_Capacity)return;
+    if(_Reverse!=0)i=(uint)_Capacity-1-i;
+    if(i>=_TreeState[0] || _TreeState[1]!=0 || _TreeState[4]==0)return;
+    StageCNode n=_NodesRead[i];
+    if(n.link.x!=NONE || n.box.w<7)return;
+    uint w=Width(n.box.w);
+    for(int dx=-1;dx<=1;dx++)for(int dy=-1;dy<=1;dy++)for(int dz=-1;dz<=1;dz++) {
+        if(dx==0 && dy==0 && dz==0)continue;
+        int3 dir=int3(dx,dy,dz),q;
+        // A neighbor at least two levels coarser has planes aligned to 4*w.
+        bool possible=true;
+        for(uint d=0;d<3;d++)if(dir[d]!=0) {
+            uint plane=n.box[d]+(dir[d]>0?w:0);
+            if(plane%(4*w)!=0)possible=false;
+        }
+        if(!possible)continue;
+        for(uint d=0;d<3;d++)q[d]=dir[d]<0?(int)(2*n.box[d])-1:
+            dir[d]>0?(int)(2*(n.box[d]+w))+1:(int)(2*n.box[d]+w);
+        uint j=FindLeaf(q);
+        if(j==NONE || j==i)continue;
+        StageCNode b=_NodesRead[j];
+        if(b.box.w+1>=n.box.w)continue;
+        uint3 lo,hi; uint fixedCount,axis,span;
+        if(!Contact(n,b,lo,hi,fixedCount,axis,span))continue;
+        uint ignored; InterlockedOr(_BalanceMarks[j],1u,ignored);
+    }
+}
+[numthreads(1,1,1)]
+void PropagateBalance(uint3 id : SV_DispatchThreadID)
+{
+    if(_NeighborState[1]!=0 && _WritableTreeState[1]==0)_WritableTreeState[1]=2;
+}

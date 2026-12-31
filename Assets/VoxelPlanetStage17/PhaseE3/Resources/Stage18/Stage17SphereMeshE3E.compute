@@ -1,0 +1,3480 @@
+#pragma kernel PrepareMeta
+#pragma kernel BuildMetaCount
+#pragma kernel ScanOctants
+#pragma kernel AssignOctants
+#pragma kernel MarkTrans
+#pragma kernel ScanTrans
+#pragma kernel AssignTrans
+#pragma kernel ClearTrans
+#pragma kernel CollectTransitions
+#pragma kernel CountSeam
+#pragma kernel ScanSeam
+#pragma kernel EmitSeam
+#pragma kernel CountCaps
+#pragma kernel ScanCapGroups
+#pragma kernel EmitCaps
+#pragma kernel FinishE
+#pragma kernel ClassifySurface
+#pragma kernel ScanSurface
+#pragma kernel ScatterSurface
+#pragma kernel BuildVertices
+#pragma kernel DiagnoseQef
+#pragma kernel SmoothVertices
+#pragma kernel ClearHash
+#pragma kernel InsertHash
+#pragma kernel MaxSurfaceLevel
+#pragma kernel MarkExpansion
+#pragma kernel MarkRefine
+#pragma kernel PropagateRefine
+#pragma kernel RecountRefine
+#pragma kernel CopyRefineBackup
+#pragma kernel RestoreRefineState
+#pragma kernel ScanRefine
+#pragma kernel ScatterRefine
+#pragma kernel MarkUnique
+#pragma kernel ScanExpansion
+#pragma kernel ScatterExpansion
+#pragma kernel CommitExpansion
+#pragma kernel MarkLeaves
+#pragma kernel ScanCells
+#pragma kernel ScatterCells
+#pragma kernel ClassifyCells
+#pragma kernel ScanClassified
+
+// Coordinates are integer Phase B lattice coordinates. The sphere has centre
+// (1024,1024,1024), radius 1000 lattice units. D < 0 is inside.
+struct Node { uint4 box; uint4 link; };
+StructuredBuffer<Node> _Nodes;
+StructuredBuffer<uint> _TreeState, _Leaves, _LeafState;
+RWStructuredBuffer<uint> _Map, _Marks, _Groups, _Surface, _Counts, _Offsets, _State;
+RWStructuredBuffer<float4> _BaseVertices;
+RWStructuredBuffer<float4> _QefDiag;
+RWStructuredBuffer<float4> _Vertices;
+RWStructuredBuffer<uint4> _CellKeys, _CellKeysOut;
+RWStructuredBuffer<uint> _CellVert;
+RWStructuredBuffer<uint4> _VertexKeys;
+RWStructuredBuffer<uint> _Faults;
+RWStructuredBuffer<uint> _MaxLevel;
+RWStructuredBuffer<uint> _RefineStats;
+RWStructuredBuffer<uint> _HashSlots;
+RWStructuredBuffer<uint> _Indices;
+RWByteAddressBuffer _Args;
+int _NodeCapacity, _LeafCapacity, _SurfaceCapacity, _IndexCapacity;
+int _LeafGroups, _SurfaceGroups, _Base, _Pass, _QefDiagnostics, _QefSubdiv, _MaxLod, _RestoreCellCount;
+int _MinExtractLod, _MaxExtractLod, _ExpansionMode, _RefineMode, _RefineIteration;
+// Procedural density-field experiment. _FieldMode==0 preserves the exact
+// Approach E spherical field and its original arithmetic/hashes.
+int _FieldMode, _NoiseCount;
+float _NoiseAmp0, _NoiseAmp1, _NoiseAmp2;
+float _NoisePhase0, _NoisePhase1, _NoisePhase2;
+float3 _NoiseK0, _NoiseK1, _NoiseK2;
+static const uint HASH_SIZE=2097152u;
+static const uint HASH_MASK=2097151u;
+static const uint NONE=0xffffffffu;
+static const float FIELD_PI=3.14159265358979323846;
+uint Width(uint l) { return 1u<<(14u-l); }
+void ErrorAt(uint bit,uint node) {
+    uint ignored;InterlockedOr(_State[2],bit,ignored);
+}
+void Error(uint bit) { ErrorAt(bit,NONE); }
+// World-space density convention: D_w(pw)=length(pw)-500-displacement(pw),
+// inside when D_w<0. Centered lattice c=p-1024 maps to world pw=c*0.5.
+float FieldDispW(float3 w) {
+    float s=0.0;
+    if(_NoiseCount>0) s+=_NoiseAmp0*sin(dot(_NoiseK0,w)+_NoisePhase0);
+    if(_NoiseCount>1) s+=_NoiseAmp1*sin(dot(_NoiseK1,w)+_NoisePhase1);
+    if(_NoiseCount>2) s+=_NoiseAmp2*sin(dot(_NoiseK2,w)+_NoisePhase2);
+    return s;
+}
+float FieldDensityW(float3 w) { return length(w)-500.0-FieldDispW(w); }
+float FieldDensityCentered(float3 c) { return FieldDensityW(c*0.25); }
+bool Inside(int3 p) {
+    if(_FieldMode==0) {
+        int3 d=p-int3(2048,2048,2048);
+        return dot(d,d)<4000000;
+    }
+    return FieldDensityCentered((float3)p-2048.0)<0.0;
+}
+void SinRange(float lo,float hi,out float mn,out float mx) {
+    if(hi-lo>=2.0*FIELD_PI) { mn=-1.0; mx=1.0; return; }
+    float sl=sin(lo), sh=sin(hi);
+    mn=min(sl,sh); mx=max(sl,sh);
+    float p90=0.5*FIELD_PI, two=2.0*FIELD_PI;
+    float n=ceil((lo-p90)/two);
+    if(p90+two*n<=hi) mx=1.0;
+    n=ceil((lo+p90)/two);
+    if(-p90+two*n<=hi) mn=-1.0;
+}
+void AddDispRange(float3 wlo,float3 whi,float3 k,float amp,float phase,inout float mn,inout float mx) {
+    if(amp==0.0) return;
+    float argLo=min(k.x*wlo.x,k.x*whi.x)+min(k.y*wlo.y,k.y*whi.y)+min(k.z*wlo.z,k.z*whi.z);
+    float argHi=max(k.x*wlo.x,k.x*whi.x)+max(k.y*wlo.y,k.y*whi.y)+max(k.z*wlo.z,k.z*whi.z);
+    float smn,smx;
+    SinRange(argLo+phase,argHi+phase,smn,smx);
+    if(amp>0.0) { mn+=amp*smn; mx+=amp*smx; }
+    else { mn+=amp*smx; mx+=amp*smn; }
+}
+void FieldDispRange(float3 wlo,float3 whi,out float mn,out float mx) {
+    mn=0.0; mx=0.0;
+    if(_NoiseCount>0) AddDispRange(wlo,whi,_NoiseK0,_NoiseAmp0,_NoisePhase0,mn,mx);
+    if(_NoiseCount>1) AddDispRange(wlo,whi,_NoiseK1,_NoiseAmp1,_NoisePhase1,mn,mx);
+    if(_NoiseCount>2) AddDispRange(wlo,whi,_NoiseK2,_NoiseAmp2,_NoisePhase2,mn,mx);
+}
+float3 FieldNormalCentered(float3 c) {
+    float3 u=normalize(c);
+    if(_FieldMode==0) return u;
+    float3 g=u;
+    float3 w=c*0.25;
+    if(_NoiseCount>0) g-=_NoiseAmp0*cos(dot(_NoiseK0,w)+_NoisePhase0)*_NoiseK0;
+    if(_NoiseCount>1) g-=_NoiseAmp1*cos(dot(_NoiseK1,w)+_NoisePhase1)*_NoiseK1;
+    if(_NoiseCount>2) g-=_NoiseAmp2*cos(dot(_NoiseK2,w)+_NoisePhase2)*_NoiseK2;
+    float gl=length(g);
+    return gl>1e-8?g/gl:u;
+}
+bool SurfaceBoxInterval(int3 lo,int3 hi) {
+    int3 nearP=max(max(lo,-hi),0);
+    int3 farP=max(abs(lo),abs(hi));
+    float nearW=length((float3)nearP)*0.25;
+    float farW=length((float3)farP)*0.25;
+    float dmin,dmax;
+    FieldDispRange((float3)lo*0.25,(float3)hi*0.25,dmin,dmax);
+    // min D over box >= nearW-500-dmax; max D over box <= farW-500-dmin.
+    return nearW-500.0-dmax<0.0 && farW-500.0-dmin>=0.0;
+}
+bool SurfaceBox(Node n) {
+    int3 lo=int3(n.box.xyz)-2048, hi=lo+(int)Width(n.box.w);
+    if(_FieldMode==0) {
+        int3 nearP=max(max(lo,-hi),0);
+        int3 farP=max(abs(lo),abs(hi));
+        return dot(nearP,nearP)<4000000 && dot(farP,farP)>=4000000;
+    }
+    return SurfaceBoxInterval(lo,hi);
+}
+bool SurfaceBoxKey(uint4 box) {
+    int3 lo=int3(box.xyz)-2048, hi=lo+(int)Width(box.w);
+    if(_FieldMode==0) {
+        int3 nearP=max(max(lo,-hi),0);
+        int3 farP=max(abs(lo),abs(hi));
+        return dot(nearP,nearP)<4000000 && dot(farP,farP)>=4000000;
+    }
+    return SurfaceBoxInterval(lo,hi);
+}
+bool HasQefSamples(int3 lo,uint lv);
+// All lanes, including padded lanes, execute every barrier.
+groupshared uint Scan[256];
+void Inclusive(uint lane,uint v) {
+    Scan[lane]=v; GroupMemoryBarrierWithGroupSync();
+    for(uint step=1;step<256;step*=2) {
+        uint add=lane>=step?Scan[lane-step]:0;
+        GroupMemoryBarrierWithGroupSync();
+        Scan[lane]+=add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+[numthreads(256,1,1)]
+void ClassifySurface(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
+    uint i=id.x+(uint)_Base, mark=0;
+    if(i<_LeafState[0] && i<(uint)_LeafCapacity && _TreeState[1]==0) {
+        uint ni=_Leaves[i];
+        if(ni>=_TreeState[0] || ni>=(uint)_NodeCapacity) Error(1);
+        else {
+            _Map[ni]=NONE;
+            Node n=_Nodes[ni];
+            if(n.link.x!=NONE || n.box.w<5 || n.box.w>14) ErrorAt(1,ni);
+            else mark=SurfaceBox(n)?1u:0u;
+        }
+    }
+    if(i<(uint)_LeafCapacity)_Marks[i]=mark;
+    Inclusive(lane,mark);
+    if(lane==255)_Groups[group.x+(uint)_Base/256]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanSurface(uint lane:SV_GroupIndex) {
+    uint chunk=((uint)_LeafGroups+255)/256, first=lane*chunk, end=min(first+chunk,(uint)_LeafGroups), sum=0;
+    for(uint j=first;j<end;j++)sum+=_Groups[j];
+    Inclusive(lane,sum);
+    uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){uint v=_Groups[j];_Groups[j]=prefix;prefix+=v;}
+    if(lane==255){_State[0]=Scan[255];_State[1]=0;if(Scan[255]>(uint)_SurfaceCapacity)Error(2);}
+}
+[numthreads(256,1,1)]
+void ScatterSurface(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
+    uint i=id.x+(uint)_Base, mark=i<(uint)_SurfaceCapacity?_Marks[i]:0;
+    Inclusive(lane,mark);
+    if(mark!=0 && _State[2]==0) {
+        uint dst=_Groups[group.x+(uint)_Base/256]+Scan[lane]-1;
+        if(dst>=_State[0] || dst>=(uint)_SurfaceCapacity){Error(2);return;}
+        _Surface[dst]=i;_CellVert[i]=dst;
+    }
+}
+
+// Locate a leaf using quarter-lattice coordinates, avoiding ambiguous
+// boundary ownership. No CPU tree traversal is used.
+uint FindLeaf(int3 q) {
+    if(any(q<0) || any(q>=16384))return NONE;
+    uint3 u=(uint3)q;
+    uint i=(u.x/2048)*64+(u.y/2048)*8+u.z/2048;
+    for(uint d=0;d<=9;d++) {
+        if(i>=_TreeState[0] || i>=(uint)_NodeCapacity)return NONE;
+        Node n=_Nodes[i];
+        if(n.box.w<5 || n.box.w>14)return NONE;
+        if(n.link.x==NONE)return i;
+        uint3 mid=4*n.box.xyz+2*Width(n.box.w);
+        uint child=(u.x>=mid.x?1u:0u)|(u.y>=mid.y?2u:0u)|(u.z>=mid.z?4u:0u);
+        i=n.link.x+child;
+    }
+    return NONE;
+}
+bool FinerNeighborAtQ(int3 q,uint w) {
+    uint ni=FindLeaf(q);
+    return ni!=NONE && ni<(uint)_NodeCapacity && Width(_Nodes[ni].box.w)<w;
+}
+// Approach B: a leaf is locally transition-subdivided when any face, edge or
+// corner neighbour is finer. The authoritative GPU octree is not modified.
+bool TransitionSplit(Node n,uint maxLevel) {
+    int3 lo=int3(n.box.xyz); uint w=Width(n.box.w);
+    if(w<=1 || n.box.w>=14)return false;
+    if(n.box.w<maxLevel)return true;
+    for(uint axis=0;axis<3;axis++){
+        uint u=(axis+1)%3,v=(axis+2)%3;
+        for(uint side=0;side<2;side++){
+            int3 base=lo; base[axis]+=side==0?0:(int)w;
+            for(uint a=0;a<2;a++)for(uint b=0;b<2;b++){
+                int3 p=base; p[u]+=(int)(((a*2+1)*w)/4); p[v]+=(int)(((b*2+1)*w)/4);
+                int3 q=4*p; q[axis]+=side==0?-1:1;
+                if(FinerNeighborAtQ(q,w))return true;
+            }
+        }
+    }
+    for(uint axis=0;axis<3;axis++){
+        uint u=(axis+1)%3,v=(axis+2)%3;
+        for(uint su=0;su<2;su++)for(uint sv=0;sv<2;sv++){
+            int3 p=lo; p[axis]+=(int)(w/2); p[u]+=su?(int)w:0; p[v]+=sv?(int)w:0;
+            int3 q=4*p; q[u]+=su?1:-1; q[v]+=sv?1:-1;
+            if(FinerNeighborAtQ(q,w))return true;
+        }
+    }
+    for(uint c=0;c<8;c++){
+        int3 p=lo;
+        for(uint axis=0;axis<3;axis++)if((c>>axis)&1)p[axis]+=(int)w;
+        int3 q=4*p;
+        for(uint axis=0;axis<3;axis++)q[axis]+=((c>>axis)&1)?1:-1;
+        if(FinerNeighborAtQ(q,w))return true;
+    }
+    return false;
+}
+uint HashKey(uint4 k) {
+    uint h=k.x*73856093u ^ k.y*19349663u ^ k.z*83492791u ^ k.w*2654435761u;
+    h^=h>>16;h*=0x7feb352du;h^=h>>15;return h&HASH_MASK;
+}
+uint LookupCell(int3 q) {
+    if(any(q<0) || any(q>=16384))return NONE;
+    // Mixed extraction levels: try each possible level against the keyed hash table.
+    for(int l=_MaxExtractLod;l>=_MinExtractLod;l--){
+        uint w=Width((uint)l); int step=(int)(4u*w);
+        int3 lo=int3((q.x/step)*(int)w,(q.y/step)*(int)w,(q.z/step)*(int)w);
+        uint4 key=uint4((uint)lo.x,(uint)lo.y,(uint)lo.z,(uint)l);
+        uint h=HashKey(key);
+        for(uint p=0;p<256;p++){
+            uint v=_HashSlots[h];if(v==0)break;
+            uint ci=v-1;
+            if(ci<_State[3] && ci<(uint)_SurfaceCapacity && all(_CellKeys[ci]==key))return ci;
+            h=(h+1)&HASH_MASK;
+        }
+    }
+    return NONE;
+}
+bool FinerNeighborBox(uint4 key) {
+    int3 lo=int3(key.xyz); uint w=Width(key.w);
+    if(w<=1 || key.w>=14)return false;
+    for(uint axis=0;axis<3;axis++){
+        uint u=(axis+1)%3,v=(axis+2)%3;
+        for(uint side=0;side<2;side++){
+            int3 base=lo; base[axis]+=side==0?0:(int)w;
+            for(uint a=0;a<2;a++)for(uint b=0;b<2;b++){
+                int3 p=base; p[u]+=(int)(((a*2+1)*w)/4); p[v]+=(int)(((b*2+1)*w)/4);
+                int3 q=4*p; q[axis]+=side==0?-1:1;
+                if(FinerNeighborAtQ(q,w))return true;
+            }
+        }
+    }
+    for(uint axis=0;axis<3;axis++){
+        uint u=(axis+1)%3,v=(axis+2)%3;
+        for(uint su=0;su<2;su++)for(uint sv=0;sv<2;sv++){
+            int3 p=lo; p[axis]+=(int)(w/2); p[u]+=su?(int)w:0; p[v]+=sv?(int)w:0;
+            int3 q=4*p; q[u]+=su?1:-1; q[v]+=sv?1:-1;
+            if(FinerNeighborAtQ(q,w))return true;
+        }
+    }
+    for(uint c=0;c<8;c++){
+        int3 p=lo;
+        for(uint axis=0;axis<3;axis++)if((c>>axis)&1)p[axis]+=(int)w;
+        int3 q=4*p;
+        for(uint axis=0;axis<3;axis++)q[axis]+=((c>>axis)&1)?1:-1;
+        if(FinerNeighborAtQ(q,w))return true;
+    }
+    return false;
+}
+uint CellWidth(uint cell) { return Width(_CellKeys[cell].w); }
+[numthreads(256,1,1)]
+void ClearHash(uint3 id:SV_DispatchThreadID) {
+    uint i=id.x+(uint)_Base;
+    if(i<HASH_SIZE)_HashSlots[i]=0;
+}
+[numthreads(256,1,1)]
+void InsertHash(uint3 id:SV_DispatchThreadID) {
+    uint i=id.x+(uint)_Base;
+    if(i<_State[3] && i<(uint)_SurfaceCapacity && _State[2]==0) {
+        uint4 key=_CellKeys[i];
+        if(_FieldMode!=0 && !HasQefSamples(int3(key.xyz),key.w)) return;
+        uint h=HashKey(key);
+        for(uint p=0;p<256;p++){
+            uint old=0;InterlockedCompareExchange(_HashSlots[h],0,i+1,old);
+            if(old==0)return;
+            h=(h+1)&HASH_MASK;
+        }
+        Error(32);
+    }
+}
+[numthreads(256,1,1)]
+void MaxSurfaceLevel(uint3 id:SV_DispatchThreadID,uint lane:SV_GroupIndex) {
+    uint i=id.x+(uint)_Base,m=0;
+    if(i<_LeafState[0] && i<(uint)_LeafCapacity && _TreeState[1]==0) {
+        uint ni=_Leaves[i];
+        if(ni<_TreeState[0] && ni<(uint)_NodeCapacity) {
+            Node n=_Nodes[ni];
+            if(n.link.x==NONE && SurfaceBox(n)) m=n.box.w;
+        }
+    }
+    if(m>0){uint ignored;InterlockedMax(_MaxLevel[0],m,ignored);}
+}
+[numthreads(256,1,1)]
+void MarkLeaves(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
+    uint i=id.x+(uint)_Base, mark=0;
+    if(i<_LeafState[0] && i<(uint)_LeafCapacity && _TreeState[1]==0) {
+        uint ni=_Leaves[i];
+        if(ni>=_TreeState[0] || ni>=(uint)_NodeCapacity) Error(1);
+        else {
+            Node n=_Nodes[ni];
+            if(n.link.x!=NONE || n.box.w<5 || n.box.w>14) ErrorAt(1,ni);
+            else if(SurfaceBox(n)) mark=1u;
+        }
+    }
+    if(i<(uint)_LeafCapacity)_Marks[i]=mark;
+    Inclusive(lane,mark);
+    if(lane==255)_Groups[group.x+(uint)_Base/256]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanCells(uint lane:SV_GroupIndex) {
+    uint chunk=((uint)_LeafGroups+255)/256, first=lane*chunk, end=min(first+chunk,(uint)_LeafGroups), sum=0;
+    for(uint j=first;j<end;j++)sum+=_Groups[j];
+    Inclusive(lane,sum); uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){uint v=_Groups[j];_Groups[j]=prefix;prefix+=v;}
+    if(lane==255){_State[3]=Scan[255];if(Scan[255]>(uint)_SurfaceCapacity)Error(32);}
+}
+[numthreads(256,1,1)]
+void ScatterCells(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
+    uint i=id.x+(uint)_Base, mark=i<(uint)_LeafCapacity?_Marks[i]:0;
+    Inclusive(lane,mark);
+    if(i<(uint)_LeafCapacity && _TreeState[1]==0) {
+        uint ni=_Leaves[i];
+        if(ni<_TreeState[0] && ni<(uint)_NodeCapacity) {
+            if(mark==0){_Map[ni]=NONE;return;}
+            uint base=_Groups[group.x+(uint)_Base/256]+Scan[lane]-mark;
+            if(_State[2]!=0)return;
+            if(base+mark>(uint)_SurfaceCapacity || base+mark>(uint)_State[3]){Error(32);return;}
+            bool split=mark==8;
+            _Map[ni]=base|(split?0x80000000u:0u);
+            Node n=_Nodes[ni];
+            if(!split)_CellKeys[base]=n.box;
+            else {
+                uint w2=Width(n.box.w+1);
+                for(uint ch=0;ch<8;ch++){
+                    int3 lo=int3(n.box.xyz);
+                    lo.x+=(ch&1)?(int)w2:0; lo.y+=(ch&2)?(int)w2:0; lo.z+=(ch&4)?(int)w2:0;
+                    _CellKeys[base+ch]=uint4(lo,n.box.w+1);
+                }
+            }
+        }
+    }
+}
+[numthreads(256,1,1)]
+void MarkExpansion(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
+    uint i=id.x+(uint)_Base, mark=0;
+    if(i<_State[3] && i<(uint)_SurfaceCapacity && _State[2]==0) {
+        uint4 k=_CellKeys[i];
+        if(SurfaceBoxKey(k)) {
+            if(_ExpansionMode==0) mark=(k.w<(uint)_MaxLod)?8u:1u;
+            else mark=(k.w<(uint)_MaxLod && FinerNeighborBox(k))?8u:1u;
+        }
+    }
+    if(i<(uint)_SurfaceCapacity)_Marks[i]=mark;
+    Inclusive(lane,mark);
+    if(lane==255)_Groups[group.x+(uint)_Base/256]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanExpansion(uint lane:SV_GroupIndex) {
+    uint chunk=((uint)_SurfaceGroups+255)/256, first=lane*chunk, end=min(first+chunk,(uint)_SurfaceGroups), sum=0;
+    for(uint j=first;j<end;j++)sum+=_Groups[j];
+    Inclusive(lane,sum); uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){uint v=_Groups[j];_Groups[j]=prefix;prefix+=v;}
+    if(lane==255){_State[1]=Scan[255];if(Scan[255]>(uint)_SurfaceCapacity)Error(32);}
+}
+[numthreads(256,1,1)]
+void ScatterExpansion(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
+    uint i=id.x+(uint)_Base, mark=i<(uint)_SurfaceCapacity?_Marks[i]:0;
+    Inclusive(lane,mark);
+    if(mark!=0 && _State[2]==0 && i<_State[3]) {
+        uint dst=_Groups[group.x+(uint)_Base/256]+Scan[lane]-mark;
+        if(dst+mark>(uint)_SurfaceCapacity || dst+mark>_State[1]){Error(32);return;}
+        uint4 k=_CellKeys[i];
+        if(mark==1){
+            uint4 ok=k;
+            if(k.w>(uint)_MaxLod){uint w=Width(_MaxLod);int3 lo=int3((int(k.x)/(int)w)*(int)w,(int(k.y)/(int)w)*(int)w,(int(k.z)/(int)w)*(int)w);ok=uint4(lo,_MaxLod);}
+            _CellKeysOut[dst]=ok;
+        }
+        else {
+            int3 lo=int3(k.xyz);uint w2=Width(k.w+1);
+            for(uint ch=0;ch<8;ch++){
+                int3 c=lo;c.x+=(ch&1)?(int)w2:0;c.y+=(ch&2)?(int)w2:0;c.z+=(ch&4)?(int)w2:0;
+                _CellKeysOut[dst+ch]=uint4(c,k.w+1);
+            }
+        }
+    }
+}
+[numthreads(256,1,1)]
+void MarkUnique(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
+    uint i=id.x+(uint)_Base, mark=0;
+    if(i<_State[3] && i<(uint)_SurfaceCapacity && _State[2]==0) {
+        uint4 key=_CellKeys[i];
+        if(SurfaceBoxKey(key)){
+            uint h=HashKey(key);
+            for(uint p=0;p<256;p++){
+                uint old=0;InterlockedCompareExchange(_HashSlots[h],0,i+1,old);
+                if(old==0){mark=1u;break;}
+                uint ej=old-1;
+                if(ej<(uint)_SurfaceCapacity && all(_CellKeys[ej]==key)){mark=0u;break;}
+                h=(h+1)&HASH_MASK;
+            }
+        }
+    }
+    if(i<(uint)_SurfaceCapacity)_Marks[i]=mark;
+    Inclusive(lane,mark);
+    if(lane==255)_Groups[group.x+(uint)_Base/256]=Scan[255];
+}
+[numthreads(1,1,1)]
+void CommitExpansion(uint3 id:SV_DispatchThreadID) { if(id.x==0)_State[3]=_State[1]; }
+[numthreads(256,1,1)]
+void ClassifyCells(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
+    uint i=id.x+(uint)_Base, mark=0;
+    if(i<(uint)_SurfaceCapacity)_CellVert[i]=NONE;
+    if(i<_State[3] && i<(uint)_SurfaceCapacity && _State[2]==0) {
+        uint4 key=_CellKeys[i];
+        if(_FieldMode==0) { if(SurfaceBoxKey(key)) mark=1u; }
+        else if(SurfaceBoxKey(key) && HasQefSamples(int3(key.xyz),key.w)) mark=1u;
+    }
+    if(i<(uint)_SurfaceCapacity)_Marks[i]=mark;
+    Inclusive(lane,mark);
+    if(lane==255)_Groups[group.x+(uint)_Base/256]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanClassified(uint lane:SV_GroupIndex) {
+    uint chunk=((uint)_SurfaceGroups+255)/256, first=lane*chunk, end=min(first+chunk,(uint)_SurfaceGroups), sum=0;
+    for(uint j=first;j<end;j++)sum+=_Groups[j];
+    Inclusive(lane,sum);
+    uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){uint v=_Groups[j];_Groups[j]=prefix;prefix+=v;}
+    if(lane==255){_State[0]=Scan[255];if(Scan[255]>(uint)_SurfaceCapacity)Error(2);}
+}
+uint Incident(int3 p,uint axis,uint span,out uint4 cells) {
+    uint u=(axis+1)%3,v=(axis+2)%3, minW=0xffffffffu;
+    for(uint k=0;k<4;k++){
+        int3 q=4*p; q[axis]+=(int)(2*span);
+        q[u]+=(k==1 || k==2)?1:-1; q[v]+=(k>=2)?1:-1;
+        uint ci=LookupCell(q);cells[k]=ci;
+        if(ci!=NONE)minW=min(minW,CellWidth(ci));
+    }
+    return minW;
+}
+bool HasEdge(uint4 key,int3 p,uint axis) {
+    uint u=(axis+1)%3,v=(axis+2)%3,w=Width(key.w);
+    return (p[u]==(int)key[u] || p[u]==(int)(key[u]+w)) &&
+           (p[v]==(int)key[v] || p[v]==(int)(key[v]+w));
+}
+float Orientation(uint a,uint b,uint c,bool forward) {
+    float3 x=_Vertices[a].xyz,y=_Vertices[b].xyz,z=_Vertices[c].xyz;
+    float score=dot(cross(y-x,z-x),x+y+z);
+    return forward?score:-score;
+}
+// QEF samples include the half-grid on every cell face. This includes the
+// fine-side roots that can occur inside a coarse face at a 2:1 interface.
+bool InsideF3(float3 p) {
+    if(_FieldMode==0) { float3 d=p-float3(2048.0,2048.0,2048.0); return dot(d,d)<4000000.0; }
+    return FieldDensityCentered(p-float3(2048.0,2048.0,2048.0))<0.0;
+}
+void AddPlaneF(float3 a,float3 b, float3 lo,float w,inout float3x3 A,
+              inout float3 rhs,inout float3 mass,inout uint count) {
+    bool s=InsideF3(a);if(s==InsideF3(b))return;
+    float3 root,normal;
+    if(_FieldMode==0) {
+        float3 l=a-2048.0, h=b-2048.0;
+        for(uint t=0;t<20;t++){
+            float3 m=(l+h)*0.5;
+            if((dot(m,m)<4000000.0)==s)l=m;else h=m;
+        }
+        root=(l+h)*0.5; normal=normalize(root);
+    } else {
+        float3 l=a-2048.0, h=b-2048.0;
+        for(uint t=0;t<20;t++){
+            float3 m=(l+h)*0.5;
+            if((FieldDensityCentered(m)<0.0)==s)l=m;else h=m;
+        }
+        root=(l+h)*0.5; normal=FieldNormalCentered(root);
+    }
+    float3 local=(root+2048.0-lo)/w;
+    float d=dot(normal,local);
+    A+=float3x3(normal.x*normal,normal.y*normal,normal.z*normal);
+    rhs+=normal*d;mass+=local;count++;
+}
+void AddPlane(int3 a,int3 b, float3 lo,float w,inout float3x3 A,
+              inout float3 rhs,inout float3 mass,inout uint count) {
+    AddPlaneF((float3)a,(float3)b,lo,w,A,rhs,mass,count);
+}
+// Read-only diagnostic sample. Uses the same bisection and cell-local plane as AddPlane.
+void AddPlaneValue(int3 a,int3 b,float3 lo,float w,out float3 normal,out float localD,out float3 localRoot) {
+    bool s=Inside(a);
+    float3 root;
+    if(_FieldMode==0) {
+        float3 l=(float3)a-2048.0, h=(float3)b-2048.0;
+        for(uint t=0;t<20;t++){
+            float3 m=(l+h)*0.5;
+            if((dot(m,m)<4000000.0)==s)l=m;else h=m;
+        }
+        root=(l+h)*0.5; normal=normalize(root);
+    } else {
+        float3 l=(float3)a-2048.0, h=(float3)b-2048.0;
+        for(uint t=0;t<20;t++){
+            float3 m=(l+h)*0.5;
+            if((FieldDensityCentered(m)<0.0)==s)l=m;else h=m;
+        }
+        root=(l+h)*0.5; normal=FieldNormalCentered(root);
+    }
+    localRoot=(root+2048.0-lo)/w;
+    localD=dot(normal,localRoot);
+}
+void EigenValues(float3x3 M,out float e0,out float e1,out float e2) {
+    // Analytic eigenvalues of a symmetric 3x3 matrix (Smith / trigonometric method).
+    float a00=M[0][0],a11=M[1][1],a22=M[2][2];
+    float a01=M[0][1],a02=M[0][2],a12=M[1][2];
+    float p1=a01*a01+a02*a02+a12*a12;
+    if(p1<1e-24){e0=a00;e1=a11;e2=a22;return;}
+    float q=(a00+a11+a22)/3.0;
+    float b00=a00-q,b11=a11-q,b22=a22-q;
+    float p2=b00*b00+b11*b11+b22*b22+2.0*p1;
+    float p=sqrt(p2/6.0);
+    float inv=1.0/max(p,1e-20);
+    float c00=b00*inv,c11=b11*inv,c22=b22*inv,c01=a01*inv,c02=a02*inv,c12=a12*inv;
+    float det=c00*(c11*c22-c12*c12)-c01*(c01*c22-c12*c02)+c02*(c01*c12-c11*c02);
+    float r=clamp(det*0.5,-1.0,1.0);
+    float phi=acos(r)/3.0;
+    e0=q+2.0*p*cos(phi);
+    e2=q+2.0*p*cos(phi+2.0943951);
+    e1=3.0*q-e0-e2;
+}
+[numthreads(256,1,1)]
+void DiagnoseQef(uint3 id:SV_DispatchThreadID) {
+    uint i=id.x+(uint)_Base;
+    if(i<_State[0] && i<(uint)_SurfaceCapacity && _State[2]==0 && _QefDiagnostics!=0){
+        uint4 key=_CellKeys[_Surface[i]];int3 lo=int3(key.xyz);uint w=Width(key.w);
+        uint sub=max(2u,(uint)_QefSubdiv);
+        uint h=max(1u,w/sub),divs=w/h;
+        float3x3 A=(float3x3)0;float3 meanRoot=0;uint count=0;
+        float4 base=_BaseVertices[i];
+        float3 local=((base.xyz*4.0+2048.0)-(float3)lo)/(float)w;
+        float sumSq=0.0,maxAbs=0.0,clampDist=0.0;
+        for(uint axis=0;axis<3;axis++){
+            uint u=(axis+1)%3,v=(axis+2)%3;
+            for(uint a=0;a<divs;a++)for(uint b=0;b<=divs;b++)for(uint c=0;c<=divs;c++){
+                if(b!=0 && b!=divs && c!=0 && c!=divs)continue;
+                int3 p=lo;p[axis]+=(int)(a*h);p[u]+=(int)(b*h);p[v]+=(int)(c*h);
+                int3 q=p;q[axis]+=(int)h;
+                if(Inside(p)==Inside(q))continue;
+                float3 normal,localRoot;float d;AddPlaneValue(p,q,(float3)lo,(float)w,normal,d,localRoot);
+                A+=float3x3(normal.x*normal,normal.y*normal,normal.z*normal);
+                meanRoot+=localRoot;
+                float r=abs(dot(normal,local)-d);sumSq+=r*r;maxAbs=max(maxAbs,r);count++;
+            }
+        }
+        meanRoot=(count>0?meanRoot/(float)count:0.0);
+        float3 delta=max(local-0.9999,0.0)+max(0.0001-local,0.0);clampDist=length(delta);
+        float e0,e1,e2;EigenValues(A,e0,e1,e2);
+        float minE=min(e0,min(e1,e2)),maxE=max(e0,max(e1,e2));
+        float cond=maxE/max(minE,1e-12);
+        float residualRms=sqrt(count>0?sumSq/(float)count:0.0);
+        uint o=4*i;
+        _QefDiag[o+0]=float4((float)count,residualRms,maxAbs,cond);
+        _QefDiag[o+1]=float4(minE,maxE,clampDist,(float)w);
+        _QefDiag[o+2]=float4(local,0.0);
+        _QefDiag[o+3]=float4(meanRoot,0.0);
+    } else if(i<(uint)_SurfaceCapacity) {
+        uint o=4*i;_QefDiag[o+0]=float4(0,0,0,0);_QefDiag[o+1]=float4(0,0,0,0);
+        _QefDiag[o+2]=float4(0,0,0,0);_QefDiag[o+3]=float4(0,0,0,0);
+    }
+}
+[numthreads(256,1,1)]
+void BuildVertices(uint3 id:SV_DispatchThreadID) {
+    uint i=id.x+(uint)_Base;
+    if(i>=_State[0] || i>=(uint)_SurfaceCapacity || _State[2]!=0)return;
+    uint4 key=_CellKeys[_Surface[i]];_VertexKeys[i]=key;int3 lo=int3(key.xyz);uint w=Width(key.w);
+    uint sub=max(2u,(uint)_QefSubdiv);
+    // Fractional sub-cell samples keep the same QEF sampling density at L14
+    // (width 1) as at coarser levels; sampling positions only, no vertex edits.
+    float h=(float)w/(float)sub, divs=(float)sub;
+    float3x3 A=(float3x3)0;float3 rhs=0,mass=0;uint count=0;
+    for(uint axis=0;axis<3;axis++){
+        uint u=(axis+1)%3,v=(axis+2)%3;
+        for(uint a=0;a<sub;a++)for(uint b=0;b<=sub;b++)for(uint c=0;c<=sub;c++){
+            if(b!=0 && b!=sub && c!=0 && c!=sub)continue;
+            float3 p=(float3)lo;p[axis]+=(float)a*h;p[u]+=(float)b*h;p[v]+=(float)c*h;
+            float3 q=p;q[axis]+=h;
+            AddPlaneF(p,q,(float3)lo,(float)w,A,rhs,mass,count);
+        }
+    }
+    if(count==0){_Vertices[i]=float4(0,0,0,0);_CellVert[_Surface[i]]=0x40000000u|i;return;}
+    mass/=count;
+    // Box-constrained, mass-regularized QEF. Projected gradient iterations
+    // start at the mean root, avoiding a clamped unconstrained solution that
+    // can jump to a distant cell corner at a coarse/fine interface.
+    float lambda=0.05*count;
+    A[0][0]+=lambda;A[1][1]+=lambda;A[2][2]+=lambda;rhs+=lambda*mass;
+    float step=1.0/(A[0][0]+A[1][1]+A[2][2]);
+    float3 x=clamp(mass,0.0001,0.9999);
+    [loop] for(uint iter=0;iter<24;iter++)
+        x=clamp(x-step*(mul(A,x)-rhs),0.0001,0.9999);
+    float4 vertex=float4(((float3)lo+x*w-2048.0)*0.25,(float)key.w);
+    _BaseVertices[i]=vertex;
+    _Vertices[i]=vertex;
+}
+// One deterministic GPU smoothing pass over the dual vertex graph. Neighbours
+// are exactly the incident leaf vertices of this leaf's surface-crossing
+// edges, using the same split and ownership enumeration as triangle emission.
+// This regularises coarse/fine transition triangles without changing topology,
+// ownership, index winding or connectivity.
+[numthreads(256,1,1)]
+void SmoothVertices(uint3 id:SV_DispatchThreadID) {
+    uint i=id.x+(uint)_Base;
+    if(i>=_State[0] || i>=(uint)_SurfaceCapacity || _State[2]!=0)return;
+    uint ni=_Surface[i];
+    Node n=_Nodes[ni];
+    int3 lo=int3(n.box.xyz);uint w=Width(n.box.w);
+    float3 sum=0;uint count=0;
+    for(uint axis=0;axis<3;axis++){
+        uint u=(axis+1)%3,v=(axis+2)%3;
+        for(uint b=0;b<2;b++)for(uint c=0;c<2;c++){
+            int3 p=lo;p[u]+=(int)(b*w);p[v]+=(int)(c*w);
+            uint parts=1;
+            if(w>1){
+                uint4 a,z;uint m0=Incident(p,axis,w/2,a);
+                int3 mid=p;mid[axis]+=(int)(w/2);
+                uint m1=Incident(mid,axis,w/2,z);
+                if(min(m0,m1)<w)parts=2;
+            }
+            uint span=w/parts;
+            for(uint s=0;s<parts;s++){
+                int3 q=p;q[axis]+=(int)(s*span);
+                int3 e=q;e[axis]+=(int)span;
+                if(Inside(q)==Inside(e))continue;
+                uint4 ns;Incident(q,axis,span,ns);
+                for(uint k=0;k<4;k++){
+                    uint nn=ns[k];
+                    if(nn==NONE || nn==ni)continue;
+                    if(nn>=_TreeState[0] || nn>=(uint)_NodeCapacity)continue;
+                    uint id=_Map[nn];
+                    if(id==NONE || id>=_State[0] || id>=(uint)_SurfaceCapacity)continue;
+                    sum+=_BaseVertices[id].xyz;count++;
+                }
+            }
+        }
+    }
+    float4 base=_BaseVertices[i];
+    if(count==0){_Vertices[i]=base;return;}
+    float3 p=lerp(base.xyz,sum/(float)count,0.25);
+    _Vertices[i]=float4(p,base.w);
+}
+
+// A minimal primal edge is owned by the smallest incident edge holder,
+// breaking equal-size ties by node index. A coarse edge is split if either
+// half touches a finer leaf. Fine leaves also enumerate edges in coarse faces.
+uint Segment(int3 p,uint axis,uint span,uint owner,bool write,inout uint dst) {
+    int3 end=p;end[axis]+=(int)span;
+    if(Inside(p)==Inside(end))return 0;
+    uint4 cs;uint minW=Incident(p,axis,span,cs);
+    if(any(cs==NONE)){ErrorAt(4,owner);return 0;}
+    if(minW<span)return 0;
+    uint best=NONE,bestW=NONE;
+    for(uint k=0;k<4;k++){
+        uint ci=cs[k];uint4 key=_CellKeys[ci];uint w=Width(key.w);
+        if(HasEdge(key,p,axis) && (w<bestW || (w==bestW && ci<best))){best=ci;bestW=w;}
+    }
+    if(best!=owner)return 0;
+    uint4 ids;[unroll] for(uint k=0;k<4;k++){
+        ids[k]=_CellVert[cs[k]];
+        if(ids[k]==NONE || ids[k]>=_State[0]){ErrorAt(8,owner);return 0;}
+        if((ids[k]&0x40000000u)!=0 || ids[k]>=_State[0] || ids[k]>=(uint)_SurfaceCapacity){ErrorAt(128,cs[k]);return 0;}
+    }
+    if(ids.x==ids.z || ids.y==ids.w){ErrorAt(16,owner);return 0;}
+    uint a=ids.x,b=ids.y,c=ids.z,d=ids.w,tris=2;
+    if(a==b){b=c;c=d;tris=1;}
+    else if(b==c){c=d;tris=1;}
+    else if(c==d || d==a){tris=1;}
+    if(a==b || b==c || c==a){ErrorAt(16,owner);return 0;}
+    if(write){
+        if(dst>(uint)_IndexCapacity || 3*tris>(uint)_IndexCapacity-dst){ErrorAt(32,owner);return 0;}
+        bool forward=Inside(p);
+        bool alternate=false;
+        if(tris==2) {
+            float ac=min(Orientation(a,b,c,forward),Orientation(a,c,d,forward));
+            float bd=min(Orientation(a,b,d,forward),Orientation(b,c,d,forward));
+            alternate=bd>ac;
+        }
+        if(alternate){
+            _Indices[dst++]=a;_Indices[dst++]=forward?b:d;_Indices[dst++]=forward?d:b;
+            _Indices[dst++]=b;_Indices[dst++]=forward?c:d;_Indices[dst++]=forward?d:c;
+        }else{
+            _Indices[dst++]=a;_Indices[dst++]=forward?b:c;_Indices[dst++]=forward?c:b;
+            if(tris==2){
+                _Indices[dst++]=a;_Indices[dst++]=forward?c:d;_Indices[dst++]=forward?d:c;
+            }
+        }
+    }
+    return tris;
+}
+
+uint Visit(uint cell,bool write,uint start) {
+    uint4 key=_CellKeys[cell];int3 lo=int3(key.xyz);uint w=Width(key.w),total=0,dst=start;
+    for(uint axis=0;axis<3;axis++){
+        uint u=(axis+1)%3,v=(axis+2)%3;
+        for(uint b=0;b<2;b++)for(uint c=0;c<2;c++){
+            int3 p=lo;p[u]+=(int)(b*w);p[v]+=(int)(c*w);
+            uint parts=1;
+            if(w>1){
+                uint4 a,z;uint m0=Incident(p,axis,w/2,a);
+                int3 mid=p;mid[axis]+=(int)(w/2);
+                uint m1=Incident(mid,axis,w/2,z);
+                if(min(m0,m1)<w)parts=2;
+            }
+            uint span=w/parts;
+            for(uint s=0;s<parts;s++){
+                int3 q=p;q[axis]+=(int)(s*span);
+                uint t=Segment(q,axis,span,cell,write,dst);
+                total+=t; if(!write)dst+=3*t;
+            }
+        }
+    }
+    return total;
+}
+// ===== Approach E: local transition complex =====
+// All E stages use only scalar fields, scalar DP variables, bitmasks and
+// global scratch buffers. No local arrays are indexed at runtime.
+int _TransCapacity, _EdgeStride;
+RWStructuredBuffer<uint4> _Meta;
+RWStructuredBuffer<uint> _VertexOwner, _TransCells, _TransCounts, _CapCounts;
+RWStructuredBuffer<uint2> _TransEdges, _CapWork;
+RWStructuredBuffer<uint> _PolyBuf;
+StructuredBuffer<uint4> _MetaRO, _CellKeysRO;
+StructuredBuffer<uint> _SurfaceRO, _CellVertRO, _VertexOwnerRO, _HashSlotsRO;
+StructuredBuffer<uint> _CountsRO, _GroupsRO, _TransCellsRO, _TransCountsRO, _CapCountsRO;
+StructuredBuffer<uint2> _TransEdgesRO, _CapWorkRO;
+StructuredBuffer<float4> _VerticesRO;
+
+
+float OrientV(uint a,uint b,uint c){
+    float3 x=_VerticesRO[a].xyz,y=_VerticesRO[b].xyz,z=_VerticesRO[c].xyz;
+    return dot(cross(y-x,z-x),x+y+z);
+}
+
+bool IsDupPoly8(uint base,uint n){
+    [loop] for(uint i=0;i<n;i++){
+        [loop] for(uint j=i+1;j<n;j++){ if(_PolyBuf[base+i]==_PolyBuf[base+j])return true; }
+    }
+    return false;
+}
+void Triangulate8(uint base,uint n,uint dst,bool write){
+    float d_0_1=1e30;
+    uint c_0_1=0u;
+    float d_0_2=-1e30;
+    uint c_0_2=0u;
+    float d_1_2=1e30;
+    uint c_1_2=0u;
+    float d_0_3=-1e30;
+    uint c_0_3=0u;
+    float d_1_3=-1e30;
+    uint c_1_3=0u;
+    float d_2_3=1e30;
+    uint c_2_3=0u;
+    float d_0_4=-1e30;
+    uint c_0_4=0u;
+    float d_1_4=-1e30;
+    uint c_1_4=0u;
+    float d_2_4=-1e30;
+    uint c_2_4=0u;
+    float d_3_4=1e30;
+    uint c_3_4=0u;
+    float d_0_5=-1e30;
+    uint c_0_5=0u;
+    float d_1_5=-1e30;
+    uint c_1_5=0u;
+    float d_2_5=-1e30;
+    uint c_2_5=0u;
+    float d_3_5=-1e30;
+    uint c_3_5=0u;
+    float d_4_5=1e30;
+    uint c_4_5=0u;
+    float d_0_6=-1e30;
+    uint c_0_6=0u;
+    float d_1_6=-1e30;
+    uint c_1_6=0u;
+    float d_2_6=-1e30;
+    uint c_2_6=0u;
+    float d_3_6=-1e30;
+    uint c_3_6=0u;
+    float d_4_6=-1e30;
+    uint c_4_6=0u;
+    float d_5_6=1e30;
+    uint c_5_6=0u;
+    float d_0_7=-1e30;
+    uint c_0_7=0u;
+    float d_1_7=-1e30;
+    uint c_1_7=0u;
+    float d_2_7=-1e30;
+    uint c_2_7=0u;
+    float d_3_7=-1e30;
+    uint c_3_7=0u;
+    float d_4_7=-1e30;
+    uint c_4_7=0u;
+    float d_5_7=-1e30;
+    uint c_5_7=0u;
+    float d_6_7=1e30;
+    uint c_6_7=0u;
+    uint d=dst;
+    if(n>2u){
+        d_0_2=OrientV(_PolyBuf[base+0u],_PolyBuf[base+1u],_PolyBuf[base+2u]);
+        c_0_2=1u;
+    }
+    if(n>3u){
+        d_1_3=OrientV(_PolyBuf[base+1u],_PolyBuf[base+2u],_PolyBuf[base+3u]);
+        c_1_3=2u;
+    }
+    if(n>4u){
+        d_2_4=OrientV(_PolyBuf[base+2u],_PolyBuf[base+3u],_PolyBuf[base+4u]);
+        c_2_4=3u;
+    }
+    if(n>5u){
+        d_3_5=OrientV(_PolyBuf[base+3u],_PolyBuf[base+4u],_PolyBuf[base+5u]);
+        c_3_5=4u;
+    }
+    if(n>6u){
+        d_4_6=OrientV(_PolyBuf[base+4u],_PolyBuf[base+5u],_PolyBuf[base+6u]);
+        c_4_6=5u;
+    }
+    if(n>7u){
+        d_5_7=OrientV(_PolyBuf[base+5u],_PolyBuf[base+6u],_PolyBuf[base+7u]);
+        c_5_7=6u;
+    }
+    if(n>3u){
+        float bs_0_3=-1e30; uint bk_0_3=1u;
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+1u],_PolyBuf[base+3u]); float vl=min(min(1e30,d_1_3),sc); if(vl>bs_0_3){bs_0_3=vl;bk_0_3=1u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+2u],_PolyBuf[base+3u]); float vl=min(min(d_0_2,1e30),sc); if(vl>bs_0_3){bs_0_3=vl;bk_0_3=2u;} }
+        d_0_3=bs_0_3; c_0_3=bk_0_3;
+    }
+    if(n>4u){
+        float bs_1_4=-1e30; uint bk_1_4=2u;
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+2u],_PolyBuf[base+4u]); float vl=min(min(1e30,d_2_4),sc); if(vl>bs_1_4){bs_1_4=vl;bk_1_4=2u;} }
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+3u],_PolyBuf[base+4u]); float vl=min(min(d_1_3,1e30),sc); if(vl>bs_1_4){bs_1_4=vl;bk_1_4=3u;} }
+        d_1_4=bs_1_4; c_1_4=bk_1_4;
+    }
+    if(n>5u){
+        float bs_2_5=-1e30; uint bk_2_5=3u;
+        { float sc=OrientV(_PolyBuf[base+2u],_PolyBuf[base+3u],_PolyBuf[base+5u]); float vl=min(min(1e30,d_3_5),sc); if(vl>bs_2_5){bs_2_5=vl;bk_2_5=3u;} }
+        { float sc=OrientV(_PolyBuf[base+2u],_PolyBuf[base+4u],_PolyBuf[base+5u]); float vl=min(min(d_2_4,1e30),sc); if(vl>bs_2_5){bs_2_5=vl;bk_2_5=4u;} }
+        d_2_5=bs_2_5; c_2_5=bk_2_5;
+    }
+    if(n>6u){
+        float bs_3_6=-1e30; uint bk_3_6=4u;
+        { float sc=OrientV(_PolyBuf[base+3u],_PolyBuf[base+4u],_PolyBuf[base+6u]); float vl=min(min(1e30,d_4_6),sc); if(vl>bs_3_6){bs_3_6=vl;bk_3_6=4u;} }
+        { float sc=OrientV(_PolyBuf[base+3u],_PolyBuf[base+5u],_PolyBuf[base+6u]); float vl=min(min(d_3_5,1e30),sc); if(vl>bs_3_6){bs_3_6=vl;bk_3_6=5u;} }
+        d_3_6=bs_3_6; c_3_6=bk_3_6;
+    }
+    if(n>7u){
+        float bs_4_7=-1e30; uint bk_4_7=5u;
+        { float sc=OrientV(_PolyBuf[base+4u],_PolyBuf[base+5u],_PolyBuf[base+7u]); float vl=min(min(1e30,d_5_7),sc); if(vl>bs_4_7){bs_4_7=vl;bk_4_7=5u;} }
+        { float sc=OrientV(_PolyBuf[base+4u],_PolyBuf[base+6u],_PolyBuf[base+7u]); float vl=min(min(d_4_6,1e30),sc); if(vl>bs_4_7){bs_4_7=vl;bk_4_7=6u;} }
+        d_4_7=bs_4_7; c_4_7=bk_4_7;
+    }
+    if(n>4u){
+        float bs_0_4=-1e30; uint bk_0_4=1u;
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+1u],_PolyBuf[base+4u]); float vl=min(min(1e30,d_1_4),sc); if(vl>bs_0_4){bs_0_4=vl;bk_0_4=1u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+2u],_PolyBuf[base+4u]); float vl=min(min(d_0_2,d_2_4),sc); if(vl>bs_0_4){bs_0_4=vl;bk_0_4=2u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+3u],_PolyBuf[base+4u]); float vl=min(min(d_0_3,1e30),sc); if(vl>bs_0_4){bs_0_4=vl;bk_0_4=3u;} }
+        d_0_4=bs_0_4; c_0_4=bk_0_4;
+    }
+    if(n>5u){
+        float bs_1_5=-1e30; uint bk_1_5=2u;
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+2u],_PolyBuf[base+5u]); float vl=min(min(1e30,d_2_5),sc); if(vl>bs_1_5){bs_1_5=vl;bk_1_5=2u;} }
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+3u],_PolyBuf[base+5u]); float vl=min(min(d_1_3,d_3_5),sc); if(vl>bs_1_5){bs_1_5=vl;bk_1_5=3u;} }
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+4u],_PolyBuf[base+5u]); float vl=min(min(d_1_4,1e30),sc); if(vl>bs_1_5){bs_1_5=vl;bk_1_5=4u;} }
+        d_1_5=bs_1_5; c_1_5=bk_1_5;
+    }
+    if(n>6u){
+        float bs_2_6=-1e30; uint bk_2_6=3u;
+        { float sc=OrientV(_PolyBuf[base+2u],_PolyBuf[base+3u],_PolyBuf[base+6u]); float vl=min(min(1e30,d_3_6),sc); if(vl>bs_2_6){bs_2_6=vl;bk_2_6=3u;} }
+        { float sc=OrientV(_PolyBuf[base+2u],_PolyBuf[base+4u],_PolyBuf[base+6u]); float vl=min(min(d_2_4,d_4_6),sc); if(vl>bs_2_6){bs_2_6=vl;bk_2_6=4u;} }
+        { float sc=OrientV(_PolyBuf[base+2u],_PolyBuf[base+5u],_PolyBuf[base+6u]); float vl=min(min(d_2_5,1e30),sc); if(vl>bs_2_6){bs_2_6=vl;bk_2_6=5u;} }
+        d_2_6=bs_2_6; c_2_6=bk_2_6;
+    }
+    if(n>7u){
+        float bs_3_7=-1e30; uint bk_3_7=4u;
+        { float sc=OrientV(_PolyBuf[base+3u],_PolyBuf[base+4u],_PolyBuf[base+7u]); float vl=min(min(1e30,d_4_7),sc); if(vl>bs_3_7){bs_3_7=vl;bk_3_7=4u;} }
+        { float sc=OrientV(_PolyBuf[base+3u],_PolyBuf[base+5u],_PolyBuf[base+7u]); float vl=min(min(d_3_5,d_5_7),sc); if(vl>bs_3_7){bs_3_7=vl;bk_3_7=5u;} }
+        { float sc=OrientV(_PolyBuf[base+3u],_PolyBuf[base+6u],_PolyBuf[base+7u]); float vl=min(min(d_3_6,1e30),sc); if(vl>bs_3_7){bs_3_7=vl;bk_3_7=6u;} }
+        d_3_7=bs_3_7; c_3_7=bk_3_7;
+    }
+    if(n>5u){
+        float bs_0_5=-1e30; uint bk_0_5=1u;
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+1u],_PolyBuf[base+5u]); float vl=min(min(1e30,d_1_5),sc); if(vl>bs_0_5){bs_0_5=vl;bk_0_5=1u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+2u],_PolyBuf[base+5u]); float vl=min(min(d_0_2,d_2_5),sc); if(vl>bs_0_5){bs_0_5=vl;bk_0_5=2u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+3u],_PolyBuf[base+5u]); float vl=min(min(d_0_3,d_3_5),sc); if(vl>bs_0_5){bs_0_5=vl;bk_0_5=3u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+4u],_PolyBuf[base+5u]); float vl=min(min(d_0_4,1e30),sc); if(vl>bs_0_5){bs_0_5=vl;bk_0_5=4u;} }
+        d_0_5=bs_0_5; c_0_5=bk_0_5;
+    }
+    if(n>6u){
+        float bs_1_6=-1e30; uint bk_1_6=2u;
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+2u],_PolyBuf[base+6u]); float vl=min(min(1e30,d_2_6),sc); if(vl>bs_1_6){bs_1_6=vl;bk_1_6=2u;} }
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+3u],_PolyBuf[base+6u]); float vl=min(min(d_1_3,d_3_6),sc); if(vl>bs_1_6){bs_1_6=vl;bk_1_6=3u;} }
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+4u],_PolyBuf[base+6u]); float vl=min(min(d_1_4,d_4_6),sc); if(vl>bs_1_6){bs_1_6=vl;bk_1_6=4u;} }
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+5u],_PolyBuf[base+6u]); float vl=min(min(d_1_5,1e30),sc); if(vl>bs_1_6){bs_1_6=vl;bk_1_6=5u;} }
+        d_1_6=bs_1_6; c_1_6=bk_1_6;
+    }
+    if(n>7u){
+        float bs_2_7=-1e30; uint bk_2_7=3u;
+        { float sc=OrientV(_PolyBuf[base+2u],_PolyBuf[base+3u],_PolyBuf[base+7u]); float vl=min(min(1e30,d_3_7),sc); if(vl>bs_2_7){bs_2_7=vl;bk_2_7=3u;} }
+        { float sc=OrientV(_PolyBuf[base+2u],_PolyBuf[base+4u],_PolyBuf[base+7u]); float vl=min(min(d_2_4,d_4_7),sc); if(vl>bs_2_7){bs_2_7=vl;bk_2_7=4u;} }
+        { float sc=OrientV(_PolyBuf[base+2u],_PolyBuf[base+5u],_PolyBuf[base+7u]); float vl=min(min(d_2_5,d_5_7),sc); if(vl>bs_2_7){bs_2_7=vl;bk_2_7=5u;} }
+        { float sc=OrientV(_PolyBuf[base+2u],_PolyBuf[base+6u],_PolyBuf[base+7u]); float vl=min(min(d_2_6,1e30),sc); if(vl>bs_2_7){bs_2_7=vl;bk_2_7=6u;} }
+        d_2_7=bs_2_7; c_2_7=bk_2_7;
+    }
+    if(n>6u){
+        float bs_0_6=-1e30; uint bk_0_6=1u;
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+1u],_PolyBuf[base+6u]); float vl=min(min(1e30,d_1_6),sc); if(vl>bs_0_6){bs_0_6=vl;bk_0_6=1u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+2u],_PolyBuf[base+6u]); float vl=min(min(d_0_2,d_2_6),sc); if(vl>bs_0_6){bs_0_6=vl;bk_0_6=2u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+3u],_PolyBuf[base+6u]); float vl=min(min(d_0_3,d_3_6),sc); if(vl>bs_0_6){bs_0_6=vl;bk_0_6=3u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+4u],_PolyBuf[base+6u]); float vl=min(min(d_0_4,d_4_6),sc); if(vl>bs_0_6){bs_0_6=vl;bk_0_6=4u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+5u],_PolyBuf[base+6u]); float vl=min(min(d_0_5,1e30),sc); if(vl>bs_0_6){bs_0_6=vl;bk_0_6=5u;} }
+        d_0_6=bs_0_6; c_0_6=bk_0_6;
+    }
+    if(n>7u){
+        float bs_1_7=-1e30; uint bk_1_7=2u;
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+2u],_PolyBuf[base+7u]); float vl=min(min(1e30,d_2_7),sc); if(vl>bs_1_7){bs_1_7=vl;bk_1_7=2u;} }
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+3u],_PolyBuf[base+7u]); float vl=min(min(d_1_3,d_3_7),sc); if(vl>bs_1_7){bs_1_7=vl;bk_1_7=3u;} }
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+4u],_PolyBuf[base+7u]); float vl=min(min(d_1_4,d_4_7),sc); if(vl>bs_1_7){bs_1_7=vl;bk_1_7=4u;} }
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+5u],_PolyBuf[base+7u]); float vl=min(min(d_1_5,d_5_7),sc); if(vl>bs_1_7){bs_1_7=vl;bk_1_7=5u;} }
+        { float sc=OrientV(_PolyBuf[base+1u],_PolyBuf[base+6u],_PolyBuf[base+7u]); float vl=min(min(d_1_6,1e30),sc); if(vl>bs_1_7){bs_1_7=vl;bk_1_7=6u;} }
+        d_1_7=bs_1_7; c_1_7=bk_1_7;
+    }
+    if(n>7u){
+        float bs_0_7=-1e30; uint bk_0_7=1u;
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+1u],_PolyBuf[base+7u]); float vl=min(min(1e30,d_1_7),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=1u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+2u],_PolyBuf[base+7u]); float vl=min(min(d_0_2,d_2_7),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=2u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+3u],_PolyBuf[base+7u]); float vl=min(min(d_0_3,d_3_7),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=3u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+4u],_PolyBuf[base+7u]); float vl=min(min(d_0_4,d_4_7),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=4u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+5u],_PolyBuf[base+7u]); float vl=min(min(d_0_5,d_5_7),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=5u;} }
+        { float sc=OrientV(_PolyBuf[base+0u],_PolyBuf[base+6u],_PolyBuf[base+7u]); float vl=min(min(d_0_6,1e30),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=6u;} }
+        d_0_7=bs_0_7; c_0_7=bk_0_7;
+    }
+    bool r_0_1=false;
+    bool r_0_2=false;
+    bool r_1_2=false;
+    bool r_0_3=false;
+    bool r_1_3=false;
+    bool r_2_3=false;
+    bool r_0_4=false;
+    bool r_1_4=false;
+    bool r_2_4=false;
+    bool r_3_4=false;
+    bool r_0_5=false;
+    bool r_1_5=false;
+    bool r_2_5=false;
+    bool r_3_5=false;
+    bool r_4_5=false;
+    bool r_0_6=false;
+    bool r_1_6=false;
+    bool r_2_6=false;
+    bool r_3_6=false;
+    bool r_4_6=false;
+    bool r_5_6=false;
+    bool r_0_7=false;
+    bool r_1_7=false;
+    bool r_2_7=false;
+    bool r_3_7=false;
+    bool r_4_7=false;
+    bool r_5_7=false;
+    bool r_6_7=false;
+    if(n==3u) r_0_2=true;
+    else if(n==4u) r_0_3=true;
+    else if(n==5u) r_0_4=true;
+    else if(n==6u) r_0_5=true;
+    else if(n==7u) r_0_6=true;
+    else if(n==8u) r_0_7=true;
+    if(n>7u && r_0_7){ uint kk_0_7=c_0_7;
+        if(kk_0_7==1u){
+            r_1_7=true;
+        }
+        if(kk_0_7==2u){
+            r_0_2=true;
+            r_2_7=true;
+        }
+        if(kk_0_7==3u){
+            r_0_3=true;
+            r_3_7=true;
+        }
+        if(kk_0_7==4u){
+            r_0_4=true;
+            r_4_7=true;
+        }
+        if(kk_0_7==5u){
+            r_0_5=true;
+            r_5_7=true;
+        }
+        if(kk_0_7==6u){
+            r_0_6=true;
+        }
+    }
+    if(n>6u && r_0_6){ uint kk_0_6=c_0_6;
+        if(kk_0_6==1u){
+            r_1_6=true;
+        }
+        if(kk_0_6==2u){
+            r_0_2=true;
+            r_2_6=true;
+        }
+        if(kk_0_6==3u){
+            r_0_3=true;
+            r_3_6=true;
+        }
+        if(kk_0_6==4u){
+            r_0_4=true;
+            r_4_6=true;
+        }
+        if(kk_0_6==5u){
+            r_0_5=true;
+        }
+    }
+    if(n>7u && r_1_7){ uint kk_1_7=c_1_7;
+        if(kk_1_7==2u){
+            r_2_7=true;
+        }
+        if(kk_1_7==3u){
+            r_1_3=true;
+            r_3_7=true;
+        }
+        if(kk_1_7==4u){
+            r_1_4=true;
+            r_4_7=true;
+        }
+        if(kk_1_7==5u){
+            r_1_5=true;
+            r_5_7=true;
+        }
+        if(kk_1_7==6u){
+            r_1_6=true;
+        }
+    }
+    if(n>5u && r_0_5){ uint kk_0_5=c_0_5;
+        if(kk_0_5==1u){
+            r_1_5=true;
+        }
+        if(kk_0_5==2u){
+            r_0_2=true;
+            r_2_5=true;
+        }
+        if(kk_0_5==3u){
+            r_0_3=true;
+            r_3_5=true;
+        }
+        if(kk_0_5==4u){
+            r_0_4=true;
+        }
+    }
+    if(n>6u && r_1_6){ uint kk_1_6=c_1_6;
+        if(kk_1_6==2u){
+            r_2_6=true;
+        }
+        if(kk_1_6==3u){
+            r_1_3=true;
+            r_3_6=true;
+        }
+        if(kk_1_6==4u){
+            r_1_4=true;
+            r_4_6=true;
+        }
+        if(kk_1_6==5u){
+            r_1_5=true;
+        }
+    }
+    if(n>7u && r_2_7){ uint kk_2_7=c_2_7;
+        if(kk_2_7==3u){
+            r_3_7=true;
+        }
+        if(kk_2_7==4u){
+            r_2_4=true;
+            r_4_7=true;
+        }
+        if(kk_2_7==5u){
+            r_2_5=true;
+            r_5_7=true;
+        }
+        if(kk_2_7==6u){
+            r_2_6=true;
+        }
+    }
+    if(n>4u && r_0_4){ uint kk_0_4=c_0_4;
+        if(kk_0_4==1u){
+            r_1_4=true;
+        }
+        if(kk_0_4==2u){
+            r_0_2=true;
+            r_2_4=true;
+        }
+        if(kk_0_4==3u){
+            r_0_3=true;
+        }
+    }
+    if(n>5u && r_1_5){ uint kk_1_5=c_1_5;
+        if(kk_1_5==2u){
+            r_2_5=true;
+        }
+        if(kk_1_5==3u){
+            r_1_3=true;
+            r_3_5=true;
+        }
+        if(kk_1_5==4u){
+            r_1_4=true;
+        }
+    }
+    if(n>6u && r_2_6){ uint kk_2_6=c_2_6;
+        if(kk_2_6==3u){
+            r_3_6=true;
+        }
+        if(kk_2_6==4u){
+            r_2_4=true;
+            r_4_6=true;
+        }
+        if(kk_2_6==5u){
+            r_2_5=true;
+        }
+    }
+    if(n>7u && r_3_7){ uint kk_3_7=c_3_7;
+        if(kk_3_7==4u){
+            r_4_7=true;
+        }
+        if(kk_3_7==5u){
+            r_3_5=true;
+            r_5_7=true;
+        }
+        if(kk_3_7==6u){
+            r_3_6=true;
+        }
+    }
+    if(n>3u && r_0_3){ uint kk_0_3=c_0_3;
+        if(kk_0_3==1u){
+            r_1_3=true;
+        }
+        if(kk_0_3==2u){
+            r_0_2=true;
+        }
+    }
+    if(n>4u && r_1_4){ uint kk_1_4=c_1_4;
+        if(kk_1_4==2u){
+            r_2_4=true;
+        }
+        if(kk_1_4==3u){
+            r_1_3=true;
+        }
+    }
+    if(n>5u && r_2_5){ uint kk_2_5=c_2_5;
+        if(kk_2_5==3u){
+            r_3_5=true;
+        }
+        if(kk_2_5==4u){
+            r_2_4=true;
+        }
+    }
+    if(n>6u && r_3_6){ uint kk_3_6=c_3_6;
+        if(kk_3_6==4u){
+            r_4_6=true;
+        }
+        if(kk_3_6==5u){
+            r_3_5=true;
+        }
+    }
+    if(n>7u && r_4_7){ uint kk_4_7=c_4_7;
+        if(kk_4_7==5u){
+            r_5_7=true;
+        }
+        if(kk_4_7==6u){
+            r_4_6=true;
+        }
+    }
+    if(n>2u && r_0_2){
+        uint kk_0_2=c_0_2; uint pa=_PolyBuf[base+0u]; uint pc=_PolyBuf[base+2u];
+        if(kk_0_2==1u){ uint pb=_PolyBuf[base+1u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>3u && r_1_3){
+        uint kk_1_3=c_1_3; uint pa=_PolyBuf[base+1u]; uint pc=_PolyBuf[base+3u];
+        if(kk_1_3==2u){ uint pb=_PolyBuf[base+2u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>4u && r_2_4){
+        uint kk_2_4=c_2_4; uint pa=_PolyBuf[base+2u]; uint pc=_PolyBuf[base+4u];
+        if(kk_2_4==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>5u && r_3_5){
+        uint kk_3_5=c_3_5; uint pa=_PolyBuf[base+3u]; uint pc=_PolyBuf[base+5u];
+        if(kk_3_5==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>6u && r_4_6){
+        uint kk_4_6=c_4_6; uint pa=_PolyBuf[base+4u]; uint pc=_PolyBuf[base+6u];
+        if(kk_4_6==5u){ uint pb=_PolyBuf[base+5u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_5_7){
+        uint kk_5_7=c_5_7; uint pa=_PolyBuf[base+5u]; uint pc=_PolyBuf[base+7u];
+        if(kk_5_7==6u){ uint pb=_PolyBuf[base+6u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>3u && r_0_3){
+        uint kk_0_3=c_0_3; uint pa=_PolyBuf[base+0u]; uint pc=_PolyBuf[base+3u];
+        if(kk_0_3==1u){ uint pb=_PolyBuf[base+1u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_3==2u){ uint pb=_PolyBuf[base+2u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>4u && r_1_4){
+        uint kk_1_4=c_1_4; uint pa=_PolyBuf[base+1u]; uint pc=_PolyBuf[base+4u];
+        if(kk_1_4==2u){ uint pb=_PolyBuf[base+2u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_4==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>5u && r_2_5){
+        uint kk_2_5=c_2_5; uint pa=_PolyBuf[base+2u]; uint pc=_PolyBuf[base+5u];
+        if(kk_2_5==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_5==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>6u && r_3_6){
+        uint kk_3_6=c_3_6; uint pa=_PolyBuf[base+3u]; uint pc=_PolyBuf[base+6u];
+        if(kk_3_6==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_6==5u){ uint pb=_PolyBuf[base+5u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_4_7){
+        uint kk_4_7=c_4_7; uint pa=_PolyBuf[base+4u]; uint pc=_PolyBuf[base+7u];
+        if(kk_4_7==5u){ uint pb=_PolyBuf[base+5u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_4_7==6u){ uint pb=_PolyBuf[base+6u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>4u && r_0_4){
+        uint kk_0_4=c_0_4; uint pa=_PolyBuf[base+0u]; uint pc=_PolyBuf[base+4u];
+        if(kk_0_4==1u){ uint pb=_PolyBuf[base+1u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_4==2u){ uint pb=_PolyBuf[base+2u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_4==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>5u && r_1_5){
+        uint kk_1_5=c_1_5; uint pa=_PolyBuf[base+1u]; uint pc=_PolyBuf[base+5u];
+        if(kk_1_5==2u){ uint pb=_PolyBuf[base+2u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_5==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_5==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>6u && r_2_6){
+        uint kk_2_6=c_2_6; uint pa=_PolyBuf[base+2u]; uint pc=_PolyBuf[base+6u];
+        if(kk_2_6==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_6==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_6==5u){ uint pb=_PolyBuf[base+5u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_3_7){
+        uint kk_3_7=c_3_7; uint pa=_PolyBuf[base+3u]; uint pc=_PolyBuf[base+7u];
+        if(kk_3_7==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_7==5u){ uint pb=_PolyBuf[base+5u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_7==6u){ uint pb=_PolyBuf[base+6u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>5u && r_0_5){
+        uint kk_0_5=c_0_5; uint pa=_PolyBuf[base+0u]; uint pc=_PolyBuf[base+5u];
+        if(kk_0_5==1u){ uint pb=_PolyBuf[base+1u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_5==2u){ uint pb=_PolyBuf[base+2u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_5==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_5==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>6u && r_1_6){
+        uint kk_1_6=c_1_6; uint pa=_PolyBuf[base+1u]; uint pc=_PolyBuf[base+6u];
+        if(kk_1_6==2u){ uint pb=_PolyBuf[base+2u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_6==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_6==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_6==5u){ uint pb=_PolyBuf[base+5u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_2_7){
+        uint kk_2_7=c_2_7; uint pa=_PolyBuf[base+2u]; uint pc=_PolyBuf[base+7u];
+        if(kk_2_7==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_7==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_7==5u){ uint pb=_PolyBuf[base+5u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_7==6u){ uint pb=_PolyBuf[base+6u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>6u && r_0_6){
+        uint kk_0_6=c_0_6; uint pa=_PolyBuf[base+0u]; uint pc=_PolyBuf[base+6u];
+        if(kk_0_6==1u){ uint pb=_PolyBuf[base+1u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_6==2u){ uint pb=_PolyBuf[base+2u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_6==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_6==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_6==5u){ uint pb=_PolyBuf[base+5u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_1_7){
+        uint kk_1_7=c_1_7; uint pa=_PolyBuf[base+1u]; uint pc=_PolyBuf[base+7u];
+        if(kk_1_7==2u){ uint pb=_PolyBuf[base+2u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_7==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_7==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_7==5u){ uint pb=_PolyBuf[base+5u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_7==6u){ uint pb=_PolyBuf[base+6u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_0_7){
+        uint kk_0_7=c_0_7; uint pa=_PolyBuf[base+0u]; uint pc=_PolyBuf[base+7u];
+        if(kk_0_7==1u){ uint pb=_PolyBuf[base+1u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_7==2u){ uint pb=_PolyBuf[base+2u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_7==3u){ uint pb=_PolyBuf[base+3u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_7==4u){ uint pb=_PolyBuf[base+4u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_7==5u){ uint pb=_PolyBuf[base+5u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_7==6u){ uint pb=_PolyBuf[base+6u]; if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+}
+struct Poly10 { uint v0; uint v1; uint v2; uint v3; uint v4; uint v5; uint v6; uint v7; uint v8; uint v9; };
+uint Get10(Poly10 p,uint i){
+    if(i==0u)return p.v0;
+    else if(i==1u)return p.v1;
+    else if(i==2u)return p.v2;
+    else if(i==3u)return p.v3;
+    else if(i==4u)return p.v4;
+    else if(i==5u)return p.v5;
+    else if(i==6u)return p.v6;
+    else if(i==7u)return p.v7;
+    else if(i==8u)return p.v8;
+    else if(i==9u)return p.v9;
+    return 0u;
+}
+void Set10(inout Poly10 p,uint i,uint v){
+    if(i==0u)p.v0=v;
+    else if(i==1u)p.v1=v;
+    else if(i==2u)p.v2=v;
+    else if(i==3u)p.v3=v;
+    else if(i==4u)p.v4=v;
+    else if(i==5u)p.v5=v;
+    else if(i==6u)p.v6=v;
+    else if(i==7u)p.v7=v;
+    else if(i==8u)p.v8=v;
+    else if(i==9u)p.v9=v;
+}
+bool IsDup10(Poly10 p,uint n){
+    for(uint i=0;i<n;i++){
+        for(uint j=i+1;j<n;j++){ if(Get10(p,i)==Get10(p,j))return true; }
+    }
+    return false;
+}
+void Triangulate10(Poly10 p,uint n,uint dst,bool write){
+    float d_0_1=1e30;
+    uint c_0_1=0u;
+    float d_0_2=-1e30;
+    uint c_0_2=0u;
+    float d_1_2=1e30;
+    uint c_1_2=0u;
+    float d_0_3=-1e30;
+    uint c_0_3=0u;
+    float d_1_3=-1e30;
+    uint c_1_3=0u;
+    float d_2_3=1e30;
+    uint c_2_3=0u;
+    float d_0_4=-1e30;
+    uint c_0_4=0u;
+    float d_1_4=-1e30;
+    uint c_1_4=0u;
+    float d_2_4=-1e30;
+    uint c_2_4=0u;
+    float d_3_4=1e30;
+    uint c_3_4=0u;
+    float d_0_5=-1e30;
+    uint c_0_5=0u;
+    float d_1_5=-1e30;
+    uint c_1_5=0u;
+    float d_2_5=-1e30;
+    uint c_2_5=0u;
+    float d_3_5=-1e30;
+    uint c_3_5=0u;
+    float d_4_5=1e30;
+    uint c_4_5=0u;
+    float d_0_6=-1e30;
+    uint c_0_6=0u;
+    float d_1_6=-1e30;
+    uint c_1_6=0u;
+    float d_2_6=-1e30;
+    uint c_2_6=0u;
+    float d_3_6=-1e30;
+    uint c_3_6=0u;
+    float d_4_6=-1e30;
+    uint c_4_6=0u;
+    float d_5_6=1e30;
+    uint c_5_6=0u;
+    float d_0_7=-1e30;
+    uint c_0_7=0u;
+    float d_1_7=-1e30;
+    uint c_1_7=0u;
+    float d_2_7=-1e30;
+    uint c_2_7=0u;
+    float d_3_7=-1e30;
+    uint c_3_7=0u;
+    float d_4_7=-1e30;
+    uint c_4_7=0u;
+    float d_5_7=-1e30;
+    uint c_5_7=0u;
+    float d_6_7=1e30;
+    uint c_6_7=0u;
+    float d_0_8=-1e30;
+    uint c_0_8=0u;
+    float d_1_8=-1e30;
+    uint c_1_8=0u;
+    float d_2_8=-1e30;
+    uint c_2_8=0u;
+    float d_3_8=-1e30;
+    uint c_3_8=0u;
+    float d_4_8=-1e30;
+    uint c_4_8=0u;
+    float d_5_8=-1e30;
+    uint c_5_8=0u;
+    float d_6_8=-1e30;
+    uint c_6_8=0u;
+    float d_7_8=1e30;
+    uint c_7_8=0u;
+    float d_0_9=-1e30;
+    uint c_0_9=0u;
+    float d_1_9=-1e30;
+    uint c_1_9=0u;
+    float d_2_9=-1e30;
+    uint c_2_9=0u;
+    float d_3_9=-1e30;
+    uint c_3_9=0u;
+    float d_4_9=-1e30;
+    uint c_4_9=0u;
+    float d_5_9=-1e30;
+    uint c_5_9=0u;
+    float d_6_9=-1e30;
+    uint c_6_9=0u;
+    float d_7_9=-1e30;
+    uint c_7_9=0u;
+    float d_8_9=1e30;
+    uint c_8_9=0u;
+    uint d=dst;
+    if(n>2u){
+        d_0_2=OrientV(Get10(p,0u),Get10(p,1u),Get10(p,2u));
+        c_0_2=1u;
+    }
+    if(n>3u){
+        d_1_3=OrientV(Get10(p,1u),Get10(p,2u),Get10(p,3u));
+        c_1_3=2u;
+    }
+    if(n>4u){
+        d_2_4=OrientV(Get10(p,2u),Get10(p,3u),Get10(p,4u));
+        c_2_4=3u;
+    }
+    if(n>5u){
+        d_3_5=OrientV(Get10(p,3u),Get10(p,4u),Get10(p,5u));
+        c_3_5=4u;
+    }
+    if(n>6u){
+        d_4_6=OrientV(Get10(p,4u),Get10(p,5u),Get10(p,6u));
+        c_4_6=5u;
+    }
+    if(n>7u){
+        d_5_7=OrientV(Get10(p,5u),Get10(p,6u),Get10(p,7u));
+        c_5_7=6u;
+    }
+    if(n>8u){
+        d_6_8=OrientV(Get10(p,6u),Get10(p,7u),Get10(p,8u));
+        c_6_8=7u;
+    }
+    if(n>9u){
+        d_7_9=OrientV(Get10(p,7u),Get10(p,8u),Get10(p,9u));
+        c_7_9=8u;
+    }
+    if(n>3u){
+        float bs_0_3=-1e30; uint bk_0_3=1u;
+        { float sc=OrientV(Get10(p,0u),Get10(p,1u),Get10(p,3u)); float vl=min(min(1e30,d_1_3),sc); if(vl>bs_0_3){bs_0_3=vl;bk_0_3=1u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,2u),Get10(p,3u)); float vl=min(min(d_0_2,1e30),sc); if(vl>bs_0_3){bs_0_3=vl;bk_0_3=2u;} }
+        d_0_3=bs_0_3; c_0_3=bk_0_3;
+    }
+    if(n>4u){
+        float bs_1_4=-1e30; uint bk_1_4=2u;
+        { float sc=OrientV(Get10(p,1u),Get10(p,2u),Get10(p,4u)); float vl=min(min(1e30,d_2_4),sc); if(vl>bs_1_4){bs_1_4=vl;bk_1_4=2u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,3u),Get10(p,4u)); float vl=min(min(d_1_3,1e30),sc); if(vl>bs_1_4){bs_1_4=vl;bk_1_4=3u;} }
+        d_1_4=bs_1_4; c_1_4=bk_1_4;
+    }
+    if(n>5u){
+        float bs_2_5=-1e30; uint bk_2_5=3u;
+        { float sc=OrientV(Get10(p,2u),Get10(p,3u),Get10(p,5u)); float vl=min(min(1e30,d_3_5),sc); if(vl>bs_2_5){bs_2_5=vl;bk_2_5=3u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,4u),Get10(p,5u)); float vl=min(min(d_2_4,1e30),sc); if(vl>bs_2_5){bs_2_5=vl;bk_2_5=4u;} }
+        d_2_5=bs_2_5; c_2_5=bk_2_5;
+    }
+    if(n>6u){
+        float bs_3_6=-1e30; uint bk_3_6=4u;
+        { float sc=OrientV(Get10(p,3u),Get10(p,4u),Get10(p,6u)); float vl=min(min(1e30,d_4_6),sc); if(vl>bs_3_6){bs_3_6=vl;bk_3_6=4u;} }
+        { float sc=OrientV(Get10(p,3u),Get10(p,5u),Get10(p,6u)); float vl=min(min(d_3_5,1e30),sc); if(vl>bs_3_6){bs_3_6=vl;bk_3_6=5u;} }
+        d_3_6=bs_3_6; c_3_6=bk_3_6;
+    }
+    if(n>7u){
+        float bs_4_7=-1e30; uint bk_4_7=5u;
+        { float sc=OrientV(Get10(p,4u),Get10(p,5u),Get10(p,7u)); float vl=min(min(1e30,d_5_7),sc); if(vl>bs_4_7){bs_4_7=vl;bk_4_7=5u;} }
+        { float sc=OrientV(Get10(p,4u),Get10(p,6u),Get10(p,7u)); float vl=min(min(d_4_6,1e30),sc); if(vl>bs_4_7){bs_4_7=vl;bk_4_7=6u;} }
+        d_4_7=bs_4_7; c_4_7=bk_4_7;
+    }
+    if(n>8u){
+        float bs_5_8=-1e30; uint bk_5_8=6u;
+        { float sc=OrientV(Get10(p,5u),Get10(p,6u),Get10(p,8u)); float vl=min(min(1e30,d_6_8),sc); if(vl>bs_5_8){bs_5_8=vl;bk_5_8=6u;} }
+        { float sc=OrientV(Get10(p,5u),Get10(p,7u),Get10(p,8u)); float vl=min(min(d_5_7,1e30),sc); if(vl>bs_5_8){bs_5_8=vl;bk_5_8=7u;} }
+        d_5_8=bs_5_8; c_5_8=bk_5_8;
+    }
+    if(n>9u){
+        float bs_6_9=-1e30; uint bk_6_9=7u;
+        { float sc=OrientV(Get10(p,6u),Get10(p,7u),Get10(p,9u)); float vl=min(min(1e30,d_7_9),sc); if(vl>bs_6_9){bs_6_9=vl;bk_6_9=7u;} }
+        { float sc=OrientV(Get10(p,6u),Get10(p,8u),Get10(p,9u)); float vl=min(min(d_6_8,1e30),sc); if(vl>bs_6_9){bs_6_9=vl;bk_6_9=8u;} }
+        d_6_9=bs_6_9; c_6_9=bk_6_9;
+    }
+    if(n>4u){
+        float bs_0_4=-1e30; uint bk_0_4=1u;
+        { float sc=OrientV(Get10(p,0u),Get10(p,1u),Get10(p,4u)); float vl=min(min(1e30,d_1_4),sc); if(vl>bs_0_4){bs_0_4=vl;bk_0_4=1u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,2u),Get10(p,4u)); float vl=min(min(d_0_2,d_2_4),sc); if(vl>bs_0_4){bs_0_4=vl;bk_0_4=2u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,3u),Get10(p,4u)); float vl=min(min(d_0_3,1e30),sc); if(vl>bs_0_4){bs_0_4=vl;bk_0_4=3u;} }
+        d_0_4=bs_0_4; c_0_4=bk_0_4;
+    }
+    if(n>5u){
+        float bs_1_5=-1e30; uint bk_1_5=2u;
+        { float sc=OrientV(Get10(p,1u),Get10(p,2u),Get10(p,5u)); float vl=min(min(1e30,d_2_5),sc); if(vl>bs_1_5){bs_1_5=vl;bk_1_5=2u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,3u),Get10(p,5u)); float vl=min(min(d_1_3,d_3_5),sc); if(vl>bs_1_5){bs_1_5=vl;bk_1_5=3u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,4u),Get10(p,5u)); float vl=min(min(d_1_4,1e30),sc); if(vl>bs_1_5){bs_1_5=vl;bk_1_5=4u;} }
+        d_1_5=bs_1_5; c_1_5=bk_1_5;
+    }
+    if(n>6u){
+        float bs_2_6=-1e30; uint bk_2_6=3u;
+        { float sc=OrientV(Get10(p,2u),Get10(p,3u),Get10(p,6u)); float vl=min(min(1e30,d_3_6),sc); if(vl>bs_2_6){bs_2_6=vl;bk_2_6=3u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,4u),Get10(p,6u)); float vl=min(min(d_2_4,d_4_6),sc); if(vl>bs_2_6){bs_2_6=vl;bk_2_6=4u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,5u),Get10(p,6u)); float vl=min(min(d_2_5,1e30),sc); if(vl>bs_2_6){bs_2_6=vl;bk_2_6=5u;} }
+        d_2_6=bs_2_6; c_2_6=bk_2_6;
+    }
+    if(n>7u){
+        float bs_3_7=-1e30; uint bk_3_7=4u;
+        { float sc=OrientV(Get10(p,3u),Get10(p,4u),Get10(p,7u)); float vl=min(min(1e30,d_4_7),sc); if(vl>bs_3_7){bs_3_7=vl;bk_3_7=4u;} }
+        { float sc=OrientV(Get10(p,3u),Get10(p,5u),Get10(p,7u)); float vl=min(min(d_3_5,d_5_7),sc); if(vl>bs_3_7){bs_3_7=vl;bk_3_7=5u;} }
+        { float sc=OrientV(Get10(p,3u),Get10(p,6u),Get10(p,7u)); float vl=min(min(d_3_6,1e30),sc); if(vl>bs_3_7){bs_3_7=vl;bk_3_7=6u;} }
+        d_3_7=bs_3_7; c_3_7=bk_3_7;
+    }
+    if(n>8u){
+        float bs_4_8=-1e30; uint bk_4_8=5u;
+        { float sc=OrientV(Get10(p,4u),Get10(p,5u),Get10(p,8u)); float vl=min(min(1e30,d_5_8),sc); if(vl>bs_4_8){bs_4_8=vl;bk_4_8=5u;} }
+        { float sc=OrientV(Get10(p,4u),Get10(p,6u),Get10(p,8u)); float vl=min(min(d_4_6,d_6_8),sc); if(vl>bs_4_8){bs_4_8=vl;bk_4_8=6u;} }
+        { float sc=OrientV(Get10(p,4u),Get10(p,7u),Get10(p,8u)); float vl=min(min(d_4_7,1e30),sc); if(vl>bs_4_8){bs_4_8=vl;bk_4_8=7u;} }
+        d_4_8=bs_4_8; c_4_8=bk_4_8;
+    }
+    if(n>9u){
+        float bs_5_9=-1e30; uint bk_5_9=6u;
+        { float sc=OrientV(Get10(p,5u),Get10(p,6u),Get10(p,9u)); float vl=min(min(1e30,d_6_9),sc); if(vl>bs_5_9){bs_5_9=vl;bk_5_9=6u;} }
+        { float sc=OrientV(Get10(p,5u),Get10(p,7u),Get10(p,9u)); float vl=min(min(d_5_7,d_7_9),sc); if(vl>bs_5_9){bs_5_9=vl;bk_5_9=7u;} }
+        { float sc=OrientV(Get10(p,5u),Get10(p,8u),Get10(p,9u)); float vl=min(min(d_5_8,1e30),sc); if(vl>bs_5_9){bs_5_9=vl;bk_5_9=8u;} }
+        d_5_9=bs_5_9; c_5_9=bk_5_9;
+    }
+    if(n>5u){
+        float bs_0_5=-1e30; uint bk_0_5=1u;
+        { float sc=OrientV(Get10(p,0u),Get10(p,1u),Get10(p,5u)); float vl=min(min(1e30,d_1_5),sc); if(vl>bs_0_5){bs_0_5=vl;bk_0_5=1u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,2u),Get10(p,5u)); float vl=min(min(d_0_2,d_2_5),sc); if(vl>bs_0_5){bs_0_5=vl;bk_0_5=2u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,3u),Get10(p,5u)); float vl=min(min(d_0_3,d_3_5),sc); if(vl>bs_0_5){bs_0_5=vl;bk_0_5=3u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,4u),Get10(p,5u)); float vl=min(min(d_0_4,1e30),sc); if(vl>bs_0_5){bs_0_5=vl;bk_0_5=4u;} }
+        d_0_5=bs_0_5; c_0_5=bk_0_5;
+    }
+    if(n>6u){
+        float bs_1_6=-1e30; uint bk_1_6=2u;
+        { float sc=OrientV(Get10(p,1u),Get10(p,2u),Get10(p,6u)); float vl=min(min(1e30,d_2_6),sc); if(vl>bs_1_6){bs_1_6=vl;bk_1_6=2u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,3u),Get10(p,6u)); float vl=min(min(d_1_3,d_3_6),sc); if(vl>bs_1_6){bs_1_6=vl;bk_1_6=3u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,4u),Get10(p,6u)); float vl=min(min(d_1_4,d_4_6),sc); if(vl>bs_1_6){bs_1_6=vl;bk_1_6=4u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,5u),Get10(p,6u)); float vl=min(min(d_1_5,1e30),sc); if(vl>bs_1_6){bs_1_6=vl;bk_1_6=5u;} }
+        d_1_6=bs_1_6; c_1_6=bk_1_6;
+    }
+    if(n>7u){
+        float bs_2_7=-1e30; uint bk_2_7=3u;
+        { float sc=OrientV(Get10(p,2u),Get10(p,3u),Get10(p,7u)); float vl=min(min(1e30,d_3_7),sc); if(vl>bs_2_7){bs_2_7=vl;bk_2_7=3u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,4u),Get10(p,7u)); float vl=min(min(d_2_4,d_4_7),sc); if(vl>bs_2_7){bs_2_7=vl;bk_2_7=4u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,5u),Get10(p,7u)); float vl=min(min(d_2_5,d_5_7),sc); if(vl>bs_2_7){bs_2_7=vl;bk_2_7=5u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,6u),Get10(p,7u)); float vl=min(min(d_2_6,1e30),sc); if(vl>bs_2_7){bs_2_7=vl;bk_2_7=6u;} }
+        d_2_7=bs_2_7; c_2_7=bk_2_7;
+    }
+    if(n>8u){
+        float bs_3_8=-1e30; uint bk_3_8=4u;
+        { float sc=OrientV(Get10(p,3u),Get10(p,4u),Get10(p,8u)); float vl=min(min(1e30,d_4_8),sc); if(vl>bs_3_8){bs_3_8=vl;bk_3_8=4u;} }
+        { float sc=OrientV(Get10(p,3u),Get10(p,5u),Get10(p,8u)); float vl=min(min(d_3_5,d_5_8),sc); if(vl>bs_3_8){bs_3_8=vl;bk_3_8=5u;} }
+        { float sc=OrientV(Get10(p,3u),Get10(p,6u),Get10(p,8u)); float vl=min(min(d_3_6,d_6_8),sc); if(vl>bs_3_8){bs_3_8=vl;bk_3_8=6u;} }
+        { float sc=OrientV(Get10(p,3u),Get10(p,7u),Get10(p,8u)); float vl=min(min(d_3_7,1e30),sc); if(vl>bs_3_8){bs_3_8=vl;bk_3_8=7u;} }
+        d_3_8=bs_3_8; c_3_8=bk_3_8;
+    }
+    if(n>9u){
+        float bs_4_9=-1e30; uint bk_4_9=5u;
+        { float sc=OrientV(Get10(p,4u),Get10(p,5u),Get10(p,9u)); float vl=min(min(1e30,d_5_9),sc); if(vl>bs_4_9){bs_4_9=vl;bk_4_9=5u;} }
+        { float sc=OrientV(Get10(p,4u),Get10(p,6u),Get10(p,9u)); float vl=min(min(d_4_6,d_6_9),sc); if(vl>bs_4_9){bs_4_9=vl;bk_4_9=6u;} }
+        { float sc=OrientV(Get10(p,4u),Get10(p,7u),Get10(p,9u)); float vl=min(min(d_4_7,d_7_9),sc); if(vl>bs_4_9){bs_4_9=vl;bk_4_9=7u;} }
+        { float sc=OrientV(Get10(p,4u),Get10(p,8u),Get10(p,9u)); float vl=min(min(d_4_8,1e30),sc); if(vl>bs_4_9){bs_4_9=vl;bk_4_9=8u;} }
+        d_4_9=bs_4_9; c_4_9=bk_4_9;
+    }
+    if(n>6u){
+        float bs_0_6=-1e30; uint bk_0_6=1u;
+        { float sc=OrientV(Get10(p,0u),Get10(p,1u),Get10(p,6u)); float vl=min(min(1e30,d_1_6),sc); if(vl>bs_0_6){bs_0_6=vl;bk_0_6=1u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,2u),Get10(p,6u)); float vl=min(min(d_0_2,d_2_6),sc); if(vl>bs_0_6){bs_0_6=vl;bk_0_6=2u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,3u),Get10(p,6u)); float vl=min(min(d_0_3,d_3_6),sc); if(vl>bs_0_6){bs_0_6=vl;bk_0_6=3u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,4u),Get10(p,6u)); float vl=min(min(d_0_4,d_4_6),sc); if(vl>bs_0_6){bs_0_6=vl;bk_0_6=4u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,5u),Get10(p,6u)); float vl=min(min(d_0_5,1e30),sc); if(vl>bs_0_6){bs_0_6=vl;bk_0_6=5u;} }
+        d_0_6=bs_0_6; c_0_6=bk_0_6;
+    }
+    if(n>7u){
+        float bs_1_7=-1e30; uint bk_1_7=2u;
+        { float sc=OrientV(Get10(p,1u),Get10(p,2u),Get10(p,7u)); float vl=min(min(1e30,d_2_7),sc); if(vl>bs_1_7){bs_1_7=vl;bk_1_7=2u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,3u),Get10(p,7u)); float vl=min(min(d_1_3,d_3_7),sc); if(vl>bs_1_7){bs_1_7=vl;bk_1_7=3u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,4u),Get10(p,7u)); float vl=min(min(d_1_4,d_4_7),sc); if(vl>bs_1_7){bs_1_7=vl;bk_1_7=4u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,5u),Get10(p,7u)); float vl=min(min(d_1_5,d_5_7),sc); if(vl>bs_1_7){bs_1_7=vl;bk_1_7=5u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,6u),Get10(p,7u)); float vl=min(min(d_1_6,1e30),sc); if(vl>bs_1_7){bs_1_7=vl;bk_1_7=6u;} }
+        d_1_7=bs_1_7; c_1_7=bk_1_7;
+    }
+    if(n>8u){
+        float bs_2_8=-1e30; uint bk_2_8=3u;
+        { float sc=OrientV(Get10(p,2u),Get10(p,3u),Get10(p,8u)); float vl=min(min(1e30,d_3_8),sc); if(vl>bs_2_8){bs_2_8=vl;bk_2_8=3u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,4u),Get10(p,8u)); float vl=min(min(d_2_4,d_4_8),sc); if(vl>bs_2_8){bs_2_8=vl;bk_2_8=4u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,5u),Get10(p,8u)); float vl=min(min(d_2_5,d_5_8),sc); if(vl>bs_2_8){bs_2_8=vl;bk_2_8=5u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,6u),Get10(p,8u)); float vl=min(min(d_2_6,d_6_8),sc); if(vl>bs_2_8){bs_2_8=vl;bk_2_8=6u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,7u),Get10(p,8u)); float vl=min(min(d_2_7,1e30),sc); if(vl>bs_2_8){bs_2_8=vl;bk_2_8=7u;} }
+        d_2_8=bs_2_8; c_2_8=bk_2_8;
+    }
+    if(n>9u){
+        float bs_3_9=-1e30; uint bk_3_9=4u;
+        { float sc=OrientV(Get10(p,3u),Get10(p,4u),Get10(p,9u)); float vl=min(min(1e30,d_4_9),sc); if(vl>bs_3_9){bs_3_9=vl;bk_3_9=4u;} }
+        { float sc=OrientV(Get10(p,3u),Get10(p,5u),Get10(p,9u)); float vl=min(min(d_3_5,d_5_9),sc); if(vl>bs_3_9){bs_3_9=vl;bk_3_9=5u;} }
+        { float sc=OrientV(Get10(p,3u),Get10(p,6u),Get10(p,9u)); float vl=min(min(d_3_6,d_6_9),sc); if(vl>bs_3_9){bs_3_9=vl;bk_3_9=6u;} }
+        { float sc=OrientV(Get10(p,3u),Get10(p,7u),Get10(p,9u)); float vl=min(min(d_3_7,d_7_9),sc); if(vl>bs_3_9){bs_3_9=vl;bk_3_9=7u;} }
+        { float sc=OrientV(Get10(p,3u),Get10(p,8u),Get10(p,9u)); float vl=min(min(d_3_8,1e30),sc); if(vl>bs_3_9){bs_3_9=vl;bk_3_9=8u;} }
+        d_3_9=bs_3_9; c_3_9=bk_3_9;
+    }
+    if(n>7u){
+        float bs_0_7=-1e30; uint bk_0_7=1u;
+        { float sc=OrientV(Get10(p,0u),Get10(p,1u),Get10(p,7u)); float vl=min(min(1e30,d_1_7),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=1u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,2u),Get10(p,7u)); float vl=min(min(d_0_2,d_2_7),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=2u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,3u),Get10(p,7u)); float vl=min(min(d_0_3,d_3_7),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=3u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,4u),Get10(p,7u)); float vl=min(min(d_0_4,d_4_7),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=4u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,5u),Get10(p,7u)); float vl=min(min(d_0_5,d_5_7),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=5u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,6u),Get10(p,7u)); float vl=min(min(d_0_6,1e30),sc); if(vl>bs_0_7){bs_0_7=vl;bk_0_7=6u;} }
+        d_0_7=bs_0_7; c_0_7=bk_0_7;
+    }
+    if(n>8u){
+        float bs_1_8=-1e30; uint bk_1_8=2u;
+        { float sc=OrientV(Get10(p,1u),Get10(p,2u),Get10(p,8u)); float vl=min(min(1e30,d_2_8),sc); if(vl>bs_1_8){bs_1_8=vl;bk_1_8=2u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,3u),Get10(p,8u)); float vl=min(min(d_1_3,d_3_8),sc); if(vl>bs_1_8){bs_1_8=vl;bk_1_8=3u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,4u),Get10(p,8u)); float vl=min(min(d_1_4,d_4_8),sc); if(vl>bs_1_8){bs_1_8=vl;bk_1_8=4u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,5u),Get10(p,8u)); float vl=min(min(d_1_5,d_5_8),sc); if(vl>bs_1_8){bs_1_8=vl;bk_1_8=5u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,6u),Get10(p,8u)); float vl=min(min(d_1_6,d_6_8),sc); if(vl>bs_1_8){bs_1_8=vl;bk_1_8=6u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,7u),Get10(p,8u)); float vl=min(min(d_1_7,1e30),sc); if(vl>bs_1_8){bs_1_8=vl;bk_1_8=7u;} }
+        d_1_8=bs_1_8; c_1_8=bk_1_8;
+    }
+    if(n>9u){
+        float bs_2_9=-1e30; uint bk_2_9=3u;
+        { float sc=OrientV(Get10(p,2u),Get10(p,3u),Get10(p,9u)); float vl=min(min(1e30,d_3_9),sc); if(vl>bs_2_9){bs_2_9=vl;bk_2_9=3u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,4u),Get10(p,9u)); float vl=min(min(d_2_4,d_4_9),sc); if(vl>bs_2_9){bs_2_9=vl;bk_2_9=4u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,5u),Get10(p,9u)); float vl=min(min(d_2_5,d_5_9),sc); if(vl>bs_2_9){bs_2_9=vl;bk_2_9=5u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,6u),Get10(p,9u)); float vl=min(min(d_2_6,d_6_9),sc); if(vl>bs_2_9){bs_2_9=vl;bk_2_9=6u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,7u),Get10(p,9u)); float vl=min(min(d_2_7,d_7_9),sc); if(vl>bs_2_9){bs_2_9=vl;bk_2_9=7u;} }
+        { float sc=OrientV(Get10(p,2u),Get10(p,8u),Get10(p,9u)); float vl=min(min(d_2_8,1e30),sc); if(vl>bs_2_9){bs_2_9=vl;bk_2_9=8u;} }
+        d_2_9=bs_2_9; c_2_9=bk_2_9;
+    }
+    if(n>8u){
+        float bs_0_8=-1e30; uint bk_0_8=1u;
+        { float sc=OrientV(Get10(p,0u),Get10(p,1u),Get10(p,8u)); float vl=min(min(1e30,d_1_8),sc); if(vl>bs_0_8){bs_0_8=vl;bk_0_8=1u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,2u),Get10(p,8u)); float vl=min(min(d_0_2,d_2_8),sc); if(vl>bs_0_8){bs_0_8=vl;bk_0_8=2u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,3u),Get10(p,8u)); float vl=min(min(d_0_3,d_3_8),sc); if(vl>bs_0_8){bs_0_8=vl;bk_0_8=3u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,4u),Get10(p,8u)); float vl=min(min(d_0_4,d_4_8),sc); if(vl>bs_0_8){bs_0_8=vl;bk_0_8=4u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,5u),Get10(p,8u)); float vl=min(min(d_0_5,d_5_8),sc); if(vl>bs_0_8){bs_0_8=vl;bk_0_8=5u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,6u),Get10(p,8u)); float vl=min(min(d_0_6,d_6_8),sc); if(vl>bs_0_8){bs_0_8=vl;bk_0_8=6u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,7u),Get10(p,8u)); float vl=min(min(d_0_7,1e30),sc); if(vl>bs_0_8){bs_0_8=vl;bk_0_8=7u;} }
+        d_0_8=bs_0_8; c_0_8=bk_0_8;
+    }
+    if(n>9u){
+        float bs_1_9=-1e30; uint bk_1_9=2u;
+        { float sc=OrientV(Get10(p,1u),Get10(p,2u),Get10(p,9u)); float vl=min(min(1e30,d_2_9),sc); if(vl>bs_1_9){bs_1_9=vl;bk_1_9=2u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,3u),Get10(p,9u)); float vl=min(min(d_1_3,d_3_9),sc); if(vl>bs_1_9){bs_1_9=vl;bk_1_9=3u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,4u),Get10(p,9u)); float vl=min(min(d_1_4,d_4_9),sc); if(vl>bs_1_9){bs_1_9=vl;bk_1_9=4u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,5u),Get10(p,9u)); float vl=min(min(d_1_5,d_5_9),sc); if(vl>bs_1_9){bs_1_9=vl;bk_1_9=5u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,6u),Get10(p,9u)); float vl=min(min(d_1_6,d_6_9),sc); if(vl>bs_1_9){bs_1_9=vl;bk_1_9=6u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,7u),Get10(p,9u)); float vl=min(min(d_1_7,d_7_9),sc); if(vl>bs_1_9){bs_1_9=vl;bk_1_9=7u;} }
+        { float sc=OrientV(Get10(p,1u),Get10(p,8u),Get10(p,9u)); float vl=min(min(d_1_8,1e30),sc); if(vl>bs_1_9){bs_1_9=vl;bk_1_9=8u;} }
+        d_1_9=bs_1_9; c_1_9=bk_1_9;
+    }
+    if(n>9u){
+        float bs_0_9=-1e30; uint bk_0_9=1u;
+        { float sc=OrientV(Get10(p,0u),Get10(p,1u),Get10(p,9u)); float vl=min(min(1e30,d_1_9),sc); if(vl>bs_0_9){bs_0_9=vl;bk_0_9=1u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,2u),Get10(p,9u)); float vl=min(min(d_0_2,d_2_9),sc); if(vl>bs_0_9){bs_0_9=vl;bk_0_9=2u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,3u),Get10(p,9u)); float vl=min(min(d_0_3,d_3_9),sc); if(vl>bs_0_9){bs_0_9=vl;bk_0_9=3u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,4u),Get10(p,9u)); float vl=min(min(d_0_4,d_4_9),sc); if(vl>bs_0_9){bs_0_9=vl;bk_0_9=4u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,5u),Get10(p,9u)); float vl=min(min(d_0_5,d_5_9),sc); if(vl>bs_0_9){bs_0_9=vl;bk_0_9=5u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,6u),Get10(p,9u)); float vl=min(min(d_0_6,d_6_9),sc); if(vl>bs_0_9){bs_0_9=vl;bk_0_9=6u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,7u),Get10(p,9u)); float vl=min(min(d_0_7,d_7_9),sc); if(vl>bs_0_9){bs_0_9=vl;bk_0_9=7u;} }
+        { float sc=OrientV(Get10(p,0u),Get10(p,8u),Get10(p,9u)); float vl=min(min(d_0_8,1e30),sc); if(vl>bs_0_9){bs_0_9=vl;bk_0_9=8u;} }
+        d_0_9=bs_0_9; c_0_9=bk_0_9;
+    }
+    bool r_0_1=false;
+    bool r_0_2=false;
+    bool r_1_2=false;
+    bool r_0_3=false;
+    bool r_1_3=false;
+    bool r_2_3=false;
+    bool r_0_4=false;
+    bool r_1_4=false;
+    bool r_2_4=false;
+    bool r_3_4=false;
+    bool r_0_5=false;
+    bool r_1_5=false;
+    bool r_2_5=false;
+    bool r_3_5=false;
+    bool r_4_5=false;
+    bool r_0_6=false;
+    bool r_1_6=false;
+    bool r_2_6=false;
+    bool r_3_6=false;
+    bool r_4_6=false;
+    bool r_5_6=false;
+    bool r_0_7=false;
+    bool r_1_7=false;
+    bool r_2_7=false;
+    bool r_3_7=false;
+    bool r_4_7=false;
+    bool r_5_7=false;
+    bool r_6_7=false;
+    bool r_0_8=false;
+    bool r_1_8=false;
+    bool r_2_8=false;
+    bool r_3_8=false;
+    bool r_4_8=false;
+    bool r_5_8=false;
+    bool r_6_8=false;
+    bool r_7_8=false;
+    bool r_0_9=false;
+    bool r_1_9=false;
+    bool r_2_9=false;
+    bool r_3_9=false;
+    bool r_4_9=false;
+    bool r_5_9=false;
+    bool r_6_9=false;
+    bool r_7_9=false;
+    bool r_8_9=false;
+    if(n==3u) r_0_2=true;
+    else if(n==4u) r_0_3=true;
+    else if(n==5u) r_0_4=true;
+    else if(n==6u) r_0_5=true;
+    else if(n==7u) r_0_6=true;
+    else if(n==8u) r_0_7=true;
+    else if(n==9u) r_0_8=true;
+    else if(n==10u) r_0_9=true;
+    if(n>9u && r_0_9){ uint kk_0_9=c_0_9;
+        if(kk_0_9==1u){
+            r_1_9=true;
+        }
+        if(kk_0_9==2u){
+            r_0_2=true;
+            r_2_9=true;
+        }
+        if(kk_0_9==3u){
+            r_0_3=true;
+            r_3_9=true;
+        }
+        if(kk_0_9==4u){
+            r_0_4=true;
+            r_4_9=true;
+        }
+        if(kk_0_9==5u){
+            r_0_5=true;
+            r_5_9=true;
+        }
+        if(kk_0_9==6u){
+            r_0_6=true;
+            r_6_9=true;
+        }
+        if(kk_0_9==7u){
+            r_0_7=true;
+            r_7_9=true;
+        }
+        if(kk_0_9==8u){
+            r_0_8=true;
+        }
+    }
+    if(n>8u && r_0_8){ uint kk_0_8=c_0_8;
+        if(kk_0_8==1u){
+            r_1_8=true;
+        }
+        if(kk_0_8==2u){
+            r_0_2=true;
+            r_2_8=true;
+        }
+        if(kk_0_8==3u){
+            r_0_3=true;
+            r_3_8=true;
+        }
+        if(kk_0_8==4u){
+            r_0_4=true;
+            r_4_8=true;
+        }
+        if(kk_0_8==5u){
+            r_0_5=true;
+            r_5_8=true;
+        }
+        if(kk_0_8==6u){
+            r_0_6=true;
+            r_6_8=true;
+        }
+        if(kk_0_8==7u){
+            r_0_7=true;
+        }
+    }
+    if(n>9u && r_1_9){ uint kk_1_9=c_1_9;
+        if(kk_1_9==2u){
+            r_2_9=true;
+        }
+        if(kk_1_9==3u){
+            r_1_3=true;
+            r_3_9=true;
+        }
+        if(kk_1_9==4u){
+            r_1_4=true;
+            r_4_9=true;
+        }
+        if(kk_1_9==5u){
+            r_1_5=true;
+            r_5_9=true;
+        }
+        if(kk_1_9==6u){
+            r_1_6=true;
+            r_6_9=true;
+        }
+        if(kk_1_9==7u){
+            r_1_7=true;
+            r_7_9=true;
+        }
+        if(kk_1_9==8u){
+            r_1_8=true;
+        }
+    }
+    if(n>7u && r_0_7){ uint kk_0_7=c_0_7;
+        if(kk_0_7==1u){
+            r_1_7=true;
+        }
+        if(kk_0_7==2u){
+            r_0_2=true;
+            r_2_7=true;
+        }
+        if(kk_0_7==3u){
+            r_0_3=true;
+            r_3_7=true;
+        }
+        if(kk_0_7==4u){
+            r_0_4=true;
+            r_4_7=true;
+        }
+        if(kk_0_7==5u){
+            r_0_5=true;
+            r_5_7=true;
+        }
+        if(kk_0_7==6u){
+            r_0_6=true;
+        }
+    }
+    if(n>8u && r_1_8){ uint kk_1_8=c_1_8;
+        if(kk_1_8==2u){
+            r_2_8=true;
+        }
+        if(kk_1_8==3u){
+            r_1_3=true;
+            r_3_8=true;
+        }
+        if(kk_1_8==4u){
+            r_1_4=true;
+            r_4_8=true;
+        }
+        if(kk_1_8==5u){
+            r_1_5=true;
+            r_5_8=true;
+        }
+        if(kk_1_8==6u){
+            r_1_6=true;
+            r_6_8=true;
+        }
+        if(kk_1_8==7u){
+            r_1_7=true;
+        }
+    }
+    if(n>9u && r_2_9){ uint kk_2_9=c_2_9;
+        if(kk_2_9==3u){
+            r_3_9=true;
+        }
+        if(kk_2_9==4u){
+            r_2_4=true;
+            r_4_9=true;
+        }
+        if(kk_2_9==5u){
+            r_2_5=true;
+            r_5_9=true;
+        }
+        if(kk_2_9==6u){
+            r_2_6=true;
+            r_6_9=true;
+        }
+        if(kk_2_9==7u){
+            r_2_7=true;
+            r_7_9=true;
+        }
+        if(kk_2_9==8u){
+            r_2_8=true;
+        }
+    }
+    if(n>6u && r_0_6){ uint kk_0_6=c_0_6;
+        if(kk_0_6==1u){
+            r_1_6=true;
+        }
+        if(kk_0_6==2u){
+            r_0_2=true;
+            r_2_6=true;
+        }
+        if(kk_0_6==3u){
+            r_0_3=true;
+            r_3_6=true;
+        }
+        if(kk_0_6==4u){
+            r_0_4=true;
+            r_4_6=true;
+        }
+        if(kk_0_6==5u){
+            r_0_5=true;
+        }
+    }
+    if(n>7u && r_1_7){ uint kk_1_7=c_1_7;
+        if(kk_1_7==2u){
+            r_2_7=true;
+        }
+        if(kk_1_7==3u){
+            r_1_3=true;
+            r_3_7=true;
+        }
+        if(kk_1_7==4u){
+            r_1_4=true;
+            r_4_7=true;
+        }
+        if(kk_1_7==5u){
+            r_1_5=true;
+            r_5_7=true;
+        }
+        if(kk_1_7==6u){
+            r_1_6=true;
+        }
+    }
+    if(n>8u && r_2_8){ uint kk_2_8=c_2_8;
+        if(kk_2_8==3u){
+            r_3_8=true;
+        }
+        if(kk_2_8==4u){
+            r_2_4=true;
+            r_4_8=true;
+        }
+        if(kk_2_8==5u){
+            r_2_5=true;
+            r_5_8=true;
+        }
+        if(kk_2_8==6u){
+            r_2_6=true;
+            r_6_8=true;
+        }
+        if(kk_2_8==7u){
+            r_2_7=true;
+        }
+    }
+    if(n>9u && r_3_9){ uint kk_3_9=c_3_9;
+        if(kk_3_9==4u){
+            r_4_9=true;
+        }
+        if(kk_3_9==5u){
+            r_3_5=true;
+            r_5_9=true;
+        }
+        if(kk_3_9==6u){
+            r_3_6=true;
+            r_6_9=true;
+        }
+        if(kk_3_9==7u){
+            r_3_7=true;
+            r_7_9=true;
+        }
+        if(kk_3_9==8u){
+            r_3_8=true;
+        }
+    }
+    if(n>5u && r_0_5){ uint kk_0_5=c_0_5;
+        if(kk_0_5==1u){
+            r_1_5=true;
+        }
+        if(kk_0_5==2u){
+            r_0_2=true;
+            r_2_5=true;
+        }
+        if(kk_0_5==3u){
+            r_0_3=true;
+            r_3_5=true;
+        }
+        if(kk_0_5==4u){
+            r_0_4=true;
+        }
+    }
+    if(n>6u && r_1_6){ uint kk_1_6=c_1_6;
+        if(kk_1_6==2u){
+            r_2_6=true;
+        }
+        if(kk_1_6==3u){
+            r_1_3=true;
+            r_3_6=true;
+        }
+        if(kk_1_6==4u){
+            r_1_4=true;
+            r_4_6=true;
+        }
+        if(kk_1_6==5u){
+            r_1_5=true;
+        }
+    }
+    if(n>7u && r_2_7){ uint kk_2_7=c_2_7;
+        if(kk_2_7==3u){
+            r_3_7=true;
+        }
+        if(kk_2_7==4u){
+            r_2_4=true;
+            r_4_7=true;
+        }
+        if(kk_2_7==5u){
+            r_2_5=true;
+            r_5_7=true;
+        }
+        if(kk_2_7==6u){
+            r_2_6=true;
+        }
+    }
+    if(n>8u && r_3_8){ uint kk_3_8=c_3_8;
+        if(kk_3_8==4u){
+            r_4_8=true;
+        }
+        if(kk_3_8==5u){
+            r_3_5=true;
+            r_5_8=true;
+        }
+        if(kk_3_8==6u){
+            r_3_6=true;
+            r_6_8=true;
+        }
+        if(kk_3_8==7u){
+            r_3_7=true;
+        }
+    }
+    if(n>9u && r_4_9){ uint kk_4_9=c_4_9;
+        if(kk_4_9==5u){
+            r_5_9=true;
+        }
+        if(kk_4_9==6u){
+            r_4_6=true;
+            r_6_9=true;
+        }
+        if(kk_4_9==7u){
+            r_4_7=true;
+            r_7_9=true;
+        }
+        if(kk_4_9==8u){
+            r_4_8=true;
+        }
+    }
+    if(n>4u && r_0_4){ uint kk_0_4=c_0_4;
+        if(kk_0_4==1u){
+            r_1_4=true;
+        }
+        if(kk_0_4==2u){
+            r_0_2=true;
+            r_2_4=true;
+        }
+        if(kk_0_4==3u){
+            r_0_3=true;
+        }
+    }
+    if(n>5u && r_1_5){ uint kk_1_5=c_1_5;
+        if(kk_1_5==2u){
+            r_2_5=true;
+        }
+        if(kk_1_5==3u){
+            r_1_3=true;
+            r_3_5=true;
+        }
+        if(kk_1_5==4u){
+            r_1_4=true;
+        }
+    }
+    if(n>6u && r_2_6){ uint kk_2_6=c_2_6;
+        if(kk_2_6==3u){
+            r_3_6=true;
+        }
+        if(kk_2_6==4u){
+            r_2_4=true;
+            r_4_6=true;
+        }
+        if(kk_2_6==5u){
+            r_2_5=true;
+        }
+    }
+    if(n>7u && r_3_7){ uint kk_3_7=c_3_7;
+        if(kk_3_7==4u){
+            r_4_7=true;
+        }
+        if(kk_3_7==5u){
+            r_3_5=true;
+            r_5_7=true;
+        }
+        if(kk_3_7==6u){
+            r_3_6=true;
+        }
+    }
+    if(n>8u && r_4_8){ uint kk_4_8=c_4_8;
+        if(kk_4_8==5u){
+            r_5_8=true;
+        }
+        if(kk_4_8==6u){
+            r_4_6=true;
+            r_6_8=true;
+        }
+        if(kk_4_8==7u){
+            r_4_7=true;
+        }
+    }
+    if(n>9u && r_5_9){ uint kk_5_9=c_5_9;
+        if(kk_5_9==6u){
+            r_6_9=true;
+        }
+        if(kk_5_9==7u){
+            r_5_7=true;
+            r_7_9=true;
+        }
+        if(kk_5_9==8u){
+            r_5_8=true;
+        }
+    }
+    if(n>3u && r_0_3){ uint kk_0_3=c_0_3;
+        if(kk_0_3==1u){
+            r_1_3=true;
+        }
+        if(kk_0_3==2u){
+            r_0_2=true;
+        }
+    }
+    if(n>4u && r_1_4){ uint kk_1_4=c_1_4;
+        if(kk_1_4==2u){
+            r_2_4=true;
+        }
+        if(kk_1_4==3u){
+            r_1_3=true;
+        }
+    }
+    if(n>5u && r_2_5){ uint kk_2_5=c_2_5;
+        if(kk_2_5==3u){
+            r_3_5=true;
+        }
+        if(kk_2_5==4u){
+            r_2_4=true;
+        }
+    }
+    if(n>6u && r_3_6){ uint kk_3_6=c_3_6;
+        if(kk_3_6==4u){
+            r_4_6=true;
+        }
+        if(kk_3_6==5u){
+            r_3_5=true;
+        }
+    }
+    if(n>7u && r_4_7){ uint kk_4_7=c_4_7;
+        if(kk_4_7==5u){
+            r_5_7=true;
+        }
+        if(kk_4_7==6u){
+            r_4_6=true;
+        }
+    }
+    if(n>8u && r_5_8){ uint kk_5_8=c_5_8;
+        if(kk_5_8==6u){
+            r_6_8=true;
+        }
+        if(kk_5_8==7u){
+            r_5_7=true;
+        }
+    }
+    if(n>9u && r_6_9){ uint kk_6_9=c_6_9;
+        if(kk_6_9==7u){
+            r_7_9=true;
+        }
+        if(kk_6_9==8u){
+            r_6_8=true;
+        }
+    }
+    if(n>2u && r_0_2){
+        uint kk_0_2=c_0_2; uint pa=Get10(p,0u); uint pc=Get10(p,2u);
+        if(kk_0_2==1u){ uint pb=Get10(p,1u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>3u && r_1_3){
+        uint kk_1_3=c_1_3; uint pa=Get10(p,1u); uint pc=Get10(p,3u);
+        if(kk_1_3==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>4u && r_2_4){
+        uint kk_2_4=c_2_4; uint pa=Get10(p,2u); uint pc=Get10(p,4u);
+        if(kk_2_4==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>5u && r_3_5){
+        uint kk_3_5=c_3_5; uint pa=Get10(p,3u); uint pc=Get10(p,5u);
+        if(kk_3_5==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>6u && r_4_6){
+        uint kk_4_6=c_4_6; uint pa=Get10(p,4u); uint pc=Get10(p,6u);
+        if(kk_4_6==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_5_7){
+        uint kk_5_7=c_5_7; uint pa=Get10(p,5u); uint pc=Get10(p,7u);
+        if(kk_5_7==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>8u && r_6_8){
+        uint kk_6_8=c_6_8; uint pa=Get10(p,6u); uint pc=Get10(p,8u);
+        if(kk_6_8==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>9u && r_7_9){
+        uint kk_7_9=c_7_9; uint pa=Get10(p,7u); uint pc=Get10(p,9u);
+        if(kk_7_9==8u){ uint pb=Get10(p,8u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>3u && r_0_3){
+        uint kk_0_3=c_0_3; uint pa=Get10(p,0u); uint pc=Get10(p,3u);
+        if(kk_0_3==1u){ uint pb=Get10(p,1u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_3==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>4u && r_1_4){
+        uint kk_1_4=c_1_4; uint pa=Get10(p,1u); uint pc=Get10(p,4u);
+        if(kk_1_4==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_4==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>5u && r_2_5){
+        uint kk_2_5=c_2_5; uint pa=Get10(p,2u); uint pc=Get10(p,5u);
+        if(kk_2_5==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_5==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>6u && r_3_6){
+        uint kk_3_6=c_3_6; uint pa=Get10(p,3u); uint pc=Get10(p,6u);
+        if(kk_3_6==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_6==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_4_7){
+        uint kk_4_7=c_4_7; uint pa=Get10(p,4u); uint pc=Get10(p,7u);
+        if(kk_4_7==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_4_7==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>8u && r_5_8){
+        uint kk_5_8=c_5_8; uint pa=Get10(p,5u); uint pc=Get10(p,8u);
+        if(kk_5_8==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_5_8==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>9u && r_6_9){
+        uint kk_6_9=c_6_9; uint pa=Get10(p,6u); uint pc=Get10(p,9u);
+        if(kk_6_9==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_6_9==8u){ uint pb=Get10(p,8u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>4u && r_0_4){
+        uint kk_0_4=c_0_4; uint pa=Get10(p,0u); uint pc=Get10(p,4u);
+        if(kk_0_4==1u){ uint pb=Get10(p,1u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_4==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_4==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>5u && r_1_5){
+        uint kk_1_5=c_1_5; uint pa=Get10(p,1u); uint pc=Get10(p,5u);
+        if(kk_1_5==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_5==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_5==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>6u && r_2_6){
+        uint kk_2_6=c_2_6; uint pa=Get10(p,2u); uint pc=Get10(p,6u);
+        if(kk_2_6==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_6==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_6==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_3_7){
+        uint kk_3_7=c_3_7; uint pa=Get10(p,3u); uint pc=Get10(p,7u);
+        if(kk_3_7==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_7==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_7==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>8u && r_4_8){
+        uint kk_4_8=c_4_8; uint pa=Get10(p,4u); uint pc=Get10(p,8u);
+        if(kk_4_8==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_4_8==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_4_8==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>9u && r_5_9){
+        uint kk_5_9=c_5_9; uint pa=Get10(p,5u); uint pc=Get10(p,9u);
+        if(kk_5_9==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_5_9==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_5_9==8u){ uint pb=Get10(p,8u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>5u && r_0_5){
+        uint kk_0_5=c_0_5; uint pa=Get10(p,0u); uint pc=Get10(p,5u);
+        if(kk_0_5==1u){ uint pb=Get10(p,1u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_5==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_5==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_5==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>6u && r_1_6){
+        uint kk_1_6=c_1_6; uint pa=Get10(p,1u); uint pc=Get10(p,6u);
+        if(kk_1_6==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_6==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_6==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_6==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_2_7){
+        uint kk_2_7=c_2_7; uint pa=Get10(p,2u); uint pc=Get10(p,7u);
+        if(kk_2_7==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_7==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_7==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_7==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>8u && r_3_8){
+        uint kk_3_8=c_3_8; uint pa=Get10(p,3u); uint pc=Get10(p,8u);
+        if(kk_3_8==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_8==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_8==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_8==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>9u && r_4_9){
+        uint kk_4_9=c_4_9; uint pa=Get10(p,4u); uint pc=Get10(p,9u);
+        if(kk_4_9==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_4_9==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_4_9==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_4_9==8u){ uint pb=Get10(p,8u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>6u && r_0_6){
+        uint kk_0_6=c_0_6; uint pa=Get10(p,0u); uint pc=Get10(p,6u);
+        if(kk_0_6==1u){ uint pb=Get10(p,1u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_6==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_6==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_6==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_6==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_1_7){
+        uint kk_1_7=c_1_7; uint pa=Get10(p,1u); uint pc=Get10(p,7u);
+        if(kk_1_7==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_7==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_7==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_7==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_7==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>8u && r_2_8){
+        uint kk_2_8=c_2_8; uint pa=Get10(p,2u); uint pc=Get10(p,8u);
+        if(kk_2_8==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_8==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_8==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_8==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_8==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>9u && r_3_9){
+        uint kk_3_9=c_3_9; uint pa=Get10(p,3u); uint pc=Get10(p,9u);
+        if(kk_3_9==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_9==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_9==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_9==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_3_9==8u){ uint pb=Get10(p,8u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>7u && r_0_7){
+        uint kk_0_7=c_0_7; uint pa=Get10(p,0u); uint pc=Get10(p,7u);
+        if(kk_0_7==1u){ uint pb=Get10(p,1u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_7==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_7==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_7==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_7==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_7==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>8u && r_1_8){
+        uint kk_1_8=c_1_8; uint pa=Get10(p,1u); uint pc=Get10(p,8u);
+        if(kk_1_8==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_8==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_8==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_8==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_8==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_8==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>9u && r_2_9){
+        uint kk_2_9=c_2_9; uint pa=Get10(p,2u); uint pc=Get10(p,9u);
+        if(kk_2_9==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_9==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_9==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_9==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_9==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_2_9==8u){ uint pb=Get10(p,8u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>8u && r_0_8){
+        uint kk_0_8=c_0_8; uint pa=Get10(p,0u); uint pc=Get10(p,8u);
+        if(kk_0_8==1u){ uint pb=Get10(p,1u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_8==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_8==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_8==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_8==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_8==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_8==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>9u && r_1_9){
+        uint kk_1_9=c_1_9; uint pa=Get10(p,1u); uint pc=Get10(p,9u);
+        if(kk_1_9==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_9==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_9==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_9==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_9==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_9==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_1_9==8u){ uint pb=Get10(p,8u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+    if(n>9u && r_0_9){
+        uint kk_0_9=c_0_9; uint pa=Get10(p,0u); uint pc=Get10(p,9u);
+        if(kk_0_9==1u){ uint pb=Get10(p,1u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_9==2u){ uint pb=Get10(p,2u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_9==3u){ uint pb=Get10(p,3u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_9==4u){ uint pb=Get10(p,4u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_9==5u){ uint pb=Get10(p,5u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_9==6u){ uint pb=Get10(p,6u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_9==7u){ uint pb=Get10(p,7u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+        else if(kk_0_9==8u){ uint pb=Get10(p,8u); if(write){ _Indices[d++]=pa; _Indices[d++]=pb; _Indices[d++]=pc; } }
+    }
+}
+
+struct Faces6 { uint f0; uint f1; uint f2; uint f3; uint f4; uint f5; };
+uint GetF6(Faces6 p,uint i){
+    if(i==0u)return p.f0; else if(i==1u)return p.f1; else if(i==2u)return p.f2;
+    else if(i==3u)return p.f3; else if(i==4u)return p.f4; else return p.f5;
+}
+void SetF6(inout Faces6 p,uint i,uint v){
+    if(i==0u)p.f0=v; else if(i==1u)p.f1=v; else if(i==2u)p.f2=v;
+    else if(i==3u)p.f3=v; else if(i==4u)p.f4=v; else p.f5=v;
+}
+uint Pop8(uint v){
+    return (v&1u)+((v>>1)&1u)+((v>>2)&1u)+((v>>3)&1u)+
+           ((v>>4)&1u)+((v>>5)&1u)+((v>>6)&1u)+((v>>7)&1u);
+}
+uint OctIndex(uint bx,uint by,uint bz){ return (bx<<2)|(by<<1)|bz; }
+uint OctBits(uint idx){ return ((idx>>2)&1u)|(((idx>>1)&1u)<<1)|((idx&1u)<<2); }
+int GetI3(int3 v,uint i){ return (i==0u)?v.x:((i==1u)?v.y:v.z); }
+float GetF3(float3 v,uint i){ return (i==0u)?v.x:((i==1u)?v.y:v.z); }
+int3 AddI3(int3 v,uint i,int d){
+    if(i==0u)v.x+=d; else if(i==1u)v.y+=d; else v.z+=d;
+    return v;
+}
+uint GetI4(uint4 v,uint i){ return (i==0u)?v.x:((i==1u)?v.y:((i==2u)?v.z:v.w)); }
+int3 OctLow(int3 lo,uint lv,uint idx){
+    uint w=Width(lv); uint h=w>>1;
+    return int3(lo.x+(int)(((idx>>2)&1u)*h),lo.y+(int)(((idx>>1)&1u)*h),lo.z+(int)((idx&1u)*h));
+}
+float3 OctCenter(int3 lo,uint lv,uint idx){
+    uint w=Width(lv); float h=(float)(w>>1);
+    int3 o=OctLow(lo,lv,idx);
+    return float3((float)o.x+h*0.5,(float)o.y+h*0.5,(float)o.z+h*0.5);
+}
+bool InsideF(float3 p){
+    if(_FieldMode==0) {
+        float3 d=p-float3(2048.0,2048.0,2048.0);
+        return dot(d,d)<4000000.0;
+    }
+    return FieldDensityCentered(p-float3(2048.0,2048.0,2048.0))<0.0;
+}
+bool HasQefSamples(int3 lo,uint lv){
+    uint w=Width(lv);
+    uint sub=max(2u,(uint)_QefSubdiv);
+    float h=(float)w/(float)sub;
+    for(uint axis=0;axis<3;axis++){
+        uint u=(axis+1)%3,v=(axis+2)%3;
+        for(uint a=0;a<sub;a++)for(uint b=0;b<=sub;b++)for(uint c=0;c<=sub;c++){
+            if(b!=0 && b!=sub && c!=0 && c!=sub)continue;
+            float3 p=(float3)lo;p[axis]+=(float)a*h;p[u]+=(float)b*h;p[v]+=(float)c*h;
+            float3 q=p;q[axis]+=h;
+            if(InsideF3(p)!=InsideF3(q))return true;
+        }
+    }
+    return false;
+}
+bool ComputeQef(int3 lo,uint lv,out float4 vertex){
+    uint w=Width(lv);
+    uint sub=max(2u,(uint)_QefSubdiv);
+    float h=(float)w/(float)sub;
+    float3x3 A=(float3x3)0;float3 rhs=0,mass=0;uint count=0;
+    for(uint axis=0;axis<3;axis++){
+        uint u=(axis+1)%3,v=(axis+2)%3;
+        for(uint a=0;a<sub;a++)for(uint b=0;b<=sub;b++)for(uint c=0;c<=sub;c++){
+            if(b!=0 && b!=sub && c!=0 && c!=sub)continue;
+            float3 p=(float3)lo;p[axis]+=(float)a*h;p[u]+=(float)b*h;p[v]+=(float)c*h;
+            float3 q=p;q[axis]+=h;
+            AddPlaneF(p,q,(float3)lo,(float)w,A,rhs,mass,count);
+        }
+    }
+    vertex=float4(0,0,0,0);
+    if(count==0)return false;
+    mass/=count;
+    float lambda=0.05*count;
+    A[0][0]+=lambda;A[1][1]+=lambda;A[2][2]+=lambda;rhs+=lambda*mass;
+    float step=1.0/(A[0][0]+A[1][1]+A[2][2]);
+    float3 x=clamp(mass,0.0001,0.9999);
+    for(uint iter=0;iter<24;iter++)
+        x=clamp(x-step*(mul(A,x)-rhs),0.0001,0.9999);
+    vertex=float4(((float3)lo+x*w-2048.0)*0.25,(float)lv);
+    return true;
+}
+uint LookupCellRO(int3 q){
+    if(any(q<0) || any(q>=16384))return NONE;
+    for(int l=_MaxExtractLod;l>=_MinExtractLod;l--){
+        uint w=Width((uint)l); int step=(int)(4u*w);
+        int3 lo=int3((q.x/step)*(int)w,(q.y/step)*(int)w,(q.z/step)*(int)w);
+        uint4 key=uint4((uint)lo.x,(uint)lo.y,(uint)lo.z,(uint)l);
+        uint h=HashKey(key);
+        for(uint p=0;p<256;p++){
+            uint v=_HashSlotsRO[h]; if(v==0)break;
+            uint ci=v-1;
+            if(ci<_State[3] && ci<(uint)_SurfaceCapacity && all(_CellKeysRO[ci]==key))return ci;
+            h=(h+1)&HASH_MASK;
+        }
+    }
+    return NONE;
+}
+uint IncidentRO(int3 p,uint axis,uint span,out uint4 cells){
+    uint u=(axis+1)%3,v=(axis+2)%3,minW=0xffffffffu;
+    for(uint k=0;k<4;k++){
+        int3 q=4*p; q=AddI3(q,axis,(int)(2*span));
+        q=AddI3(q,u,(k==1 || k==2)?1:-1); q=AddI3(q,v,(k>=2)?1:-1);
+        uint ci=LookupCellRO(q);
+        if(k==0u)cells.x=ci; else if(k==1u)cells.y=ci; else if(k==2u)cells.z=ci; else cells.w=ci;
+        if(ci!=NONE)minW=min(minW,Width(_CellKeysRO[ci].w));
+    }
+    return minW;
+}
+uint FineQuadMaskE(int3 lo,uint lv){
+    uint w=Width(lv);
+    if(w<=1 || lv>=14)return 0u;
+    uint mask=0u;
+    for(uint d=0;d<3;d++){
+        uint u=(d+1)%3,v=(d+2)%3;
+        for(uint side=0;side<2;side++)for(uint su=0;su<2;su++)for(uint sv=0;sv<2;sv++){
+            int3 q=AddI3(AddI3(AddI3(4*lo,u,(int)((2*su+1)*w)),v,(int)((2*sv+1)*w)),d,(int)(4u*(side?w:0u))+(side?1:-1));
+            uint nb=LookupCellRO(q);
+            if(nb!=NONE && nb<(uint)_SurfaceCapacity && Width(_CellKeysRO[nb].w)<w){
+                uint f=d*2+side;
+                mask|=1u<<(f*4+su*2+sv);
+            }
+        }
+    }
+    return mask;
+}
+bool CoarserNeighborRO(int3 lo,uint w){
+    if(w<=1u || w>=8192u)return false;
+    for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        for(uint side=0;side<2u;side++)for(uint a=0;a<2u;a++)for(uint b=0;b<2u;b++){
+            int3 p=lo;p[axis]+=(int)(side?w:0);
+            p[u]+=(int)(((a*2u+1u)*w)/4u);p[v]+=(int)(((b*2u+1u)*w)/4u);
+            int3 q=4*p;q[axis]+=side?1:-1;
+            uint nb=LookupCellRO(q);
+            if(nb!=NONE && nb<(uint)_SurfaceCapacity && Width(_CellKeysRO[nb].w)>w)return true;
+        }
+    }
+    for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        for(uint su=0;su<2u;su++)for(uint sv=0;sv<2u;sv++){
+            int3 p=lo;p[axis]+=(int)(w/2u);p[u]+=su?(int)w:0;p[v]+=sv?(int)w:0;
+            int3 q=4*p;q[u]+=su?1:-1;q[v]+=sv?1:-1;
+            uint nb=LookupCellRO(q);
+            if(nb!=NONE && nb<(uint)_SurfaceCapacity && Width(_CellKeysRO[nb].w)>w)return true;
+        }
+    }
+    for(uint c=0;c<8u;c++){
+        int3 p=lo;
+        for(uint axis=0;axis<3u;axis++)if((c>>axis)&1u)p[axis]+=(int)w;
+        int3 q=4*p;
+        for(uint axis=0;axis<3u;axis++)q[axis]+=((c>>axis)&1u)?1:-1;
+        uint nb=LookupCellRO(q);
+        if(nb!=NONE && nb<(uint)_SurfaceCapacity && Width(_CellKeysRO[nb].w)>w)return true;
+    }
+    return false;
+}
+bool InsideRefine(float3 p){ return FieldDensityCentered(p-2048.0)<0.0; }
+// Conservative local complexity detector. It evaluates a 3x3x3 sign lattice and
+// five samples on each of the twelve cell edges. It never inspects QEF output
+// or emitted triangles, and it never changes vertices directly.
+bool CellComplexRefine(int3 lo,uint lv){
+    uint w=Width(lv);
+    bool g[27];
+    float h=(float)(w>>1u);
+    for(uint z=0;z<3u;z++)for(uint y=0;y<3u;y++)for(uint x=0;x<3u;x++){
+        float3 p=(float3)lo+float3((float)x*h,(float)y*h,(float)z*h);
+        g[x+3u*y+9u*z]=InsideRefine(p);
+    }
+    for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        for(uint b=0;b<2u;b++)for(uint c=0;c<2u;c++){
+            float3 p0=(float3)lo;
+            p0[u]+=(float)(b*w);p0[v]+=(float)(c*w);
+            bool prev=InsideRefine(p0);uint changes=0u;
+            for(uint s=1u;s<5u;s++){
+                float3 p=p0; p[axis]+=(float)w*(float)s*0.25;
+                bool cur=InsideRefine(p);
+                if(cur!=prev)changes++;
+                prev=cur;
+            }
+            if(changes>1u)return true;
+        }
+    }
+    uint inLab[27];uint outLab[27];
+    for(uint i=0;i<27u;i++){
+        inLab[i]=g[i]?(i+1u):0u;
+        outLab[i]=g[i]?0u:(i+1u);
+    }
+    for(uint it=0;it<6u;it++){
+        for(uint i=0;i<27u;i++){
+            uint x=i%3u;uint y=(i/3u)%3u;uint z=i/9u;
+            uint a=inLab[i];
+            if(a!=0u){
+                uint n;
+                if(x>0u){n=inLab[i-1u];if(n!=0u)a=min(a,n);}
+                if(x<2u){n=inLab[i+1u];if(n!=0u)a=min(a,n);}
+                if(y>0u){n=inLab[i-3u];if(n!=0u)a=min(a,n);}
+                if(y<2u){n=inLab[i+3u];if(n!=0u)a=min(a,n);}
+                if(z>0u){n=inLab[i-9u];if(n!=0u)a=min(a,n);}
+                if(z<2u){n=inLab[i+9u];if(n!=0u)a=min(a,n);}
+                inLab[i]=a;
+            }
+            uint b=outLab[i];
+            if(b!=0u){
+                uint n;
+                if(x>0u){n=outLab[i-1u];if(n!=0u)b=min(b,n);}
+                if(x<2u){n=outLab[i+1u];if(n!=0u)b=min(b,n);}
+                if(y>0u){n=outLab[i-3u];if(n!=0u)b=min(b,n);}
+                if(y<2u){n=outLab[i+3u];if(n!=0u)b=min(b,n);}
+                if(z>0u){n=outLab[i-9u];if(n!=0u)b=min(b,n);}
+                if(z<2u){n=outLab[i+9u];if(n!=0u)b=min(b,n);}
+                outLab[i]=b;
+            }
+        }
+    }
+    uint inComp=0u;uint outComp=0u;
+    for(uint i=0;i<27u;i++){
+        if(inLab[i]!=0u){bool seen=false;for(uint j=0;j<i;j++)if(inLab[j]==inLab[i])seen=true;if(!seen)inComp++;}
+        if(outLab[i]!=0u){bool seen=false;for(uint j=0;j<i;j++)if(outLab[j]==outLab[i])seen=true;if(!seen)outComp++;}
+    }
+    return inComp>1u || outComp>1u;
+}
+[numthreads(256,1,1)]
+void MarkRefine(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base,mark=0u;
+    if(i<_State[3] && i<(uint)_SurfaceCapacity && _State[2]==0u){
+        uint4 k=_CellKeys[i];
+        if(_RefineMode==0)mark=1u;
+        else if(SurfaceBoxKey(k)){
+            if(CellComplexRefine(int3(k.xyz),k.w)){
+                uint ig;InterlockedAdd(_RefineStats[0],1u,ig);
+                if(k.w>=14u){mark=1u;InterlockedAdd(_RefineStats[3],1u,ig);}
+                else{mark=8u;}
+            } else mark=(_FieldMode!=0 && !HasQefSamples(int3(k.xyz),k.w))?2u:1u;
+        }
+    }
+    if(i<(uint)_SurfaceCapacity)_Marks[i]=mark;
+    uint contrib=mark==8u?8u:(mark!=0u?1u:0u);
+    Inclusive(lane,contrib);
+    if(lane==255u && group.x+(uint)_Base/256u<(uint)_SurfaceGroups)
+        _Groups[group.x+(uint)_Base/256u]=Scan[255];
+}
+bool FinerMarkedNeighborRO(uint4 key){
+    int3 lo=int3(key.xyz);uint w=Width(key.w);
+    if(w<=1u || key.w>=14u)return false;
+    for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        for(uint side=0;side<2u;side++)for(uint a=0;a<2u;a++)for(uint b=0;b<2u;b++){
+            int3 p=lo;p[axis]+=(int)(side?w:0);
+            p[u]+=(int)(((a*2u+1u)*w)/4u);p[v]+=(int)(((b*2u+1u)*w)/4u);
+            int3 q=4*p;q[axis]+=side?1:-1;
+            uint nb=LookupCellRO(q);
+            if(nb!=NONE && nb<_State[3] && nb<(uint)_SurfaceCapacity && _Marks[nb]==8u && Width(_CellKeysRO[nb].w)<w)return true;
+        }
+    }
+    for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        for(uint su=0;su<2u;su++)for(uint sv=0;sv<2u;sv++){
+            for(uint sm=0;sm<2u;sm++){
+                int3 p=lo;p[axis]+=(int)(((sm*2u+1u)*w)/4u);p[u]+=su?(int)w:0;p[v]+=sv?(int)w:0;
+                int3 q=4*p;q[u]+=su?1:-1;q[v]+=sv?1:-1;
+                uint nb=LookupCellRO(q);
+                if(nb!=NONE && nb<_State[3] && nb<(uint)_SurfaceCapacity && _Marks[nb]==8u && Width(_CellKeysRO[nb].w)<w)return true;
+            }
+        }
+    }
+    for(uint c=0;c<8u;c++){
+        int3 p=lo;
+        for(uint axis=0;axis<3u;axis++)if((c>>axis)&1u)p[axis]+=(int)w;
+        int3 q=4*p;
+        for(uint axis=0;axis<3u;axis++)q[axis]+=((c>>axis)&1u)?1:-1;
+        uint nb=LookupCellRO(q);
+        if(nb!=NONE && nb<_State[3] && nb<(uint)_SurfaceCapacity && _Marks[nb]==8u && Width(_CellKeysRO[nb].w)<w)return true;
+    }
+    return false;
+}
+[numthreads(256,1,1)]
+void PropagateRefine(uint3 id:SV_DispatchThreadID){
+    uint i=id.x+(uint)_Base;
+    if(i<_State[3] && i<(uint)_SurfaceCapacity && _State[2]==0u){
+        uint m=_Marks[i];
+        if(m==8u){
+            uint4 k=_CellKeysRO[i];
+            if(k.w<14u){
+                int w=(int)Width(k.w);int3 lo=int3(k.xyz);
+                for(int oz=-1;oz<=1;oz++)for(int oy=-1;oy<=1;oy++)for(int ox=-1;ox<=1;ox++){
+                    if(ox==0 && oy==0 && oz==0)continue;
+                    int3 q;
+                    q.x=ox<0?4*lo.x-1:(ox>0?4*(lo.x+w)+1:4*lo.x+2*w);
+                    q.y=oy<0?4*lo.y-1:(oy>0?4*(lo.y+w)+1:4*lo.y+2*w);
+                    q.z=oz<0?4*lo.z-1:(oz>0?4*(lo.z+w)+1:4*lo.z+2*w);
+                    uint nb=LookupCellRO(q);
+                    if(nb!=NONE && nb<_State[3] && nb<(uint)_SurfaceCapacity && Width(_CellKeysRO[nb].w)>w && _CellKeysRO[nb].w<14u){
+                        uint old;InterlockedCompareExchange(_Marks[nb],1u,8u,old);
+                        if(old==2u){InterlockedCompareExchange(_Marks[nb],2u,8u,old);}
+                        if(old==1u || old==2u){uint ig;InterlockedAdd(_RefineStats[6],1u,ig);}
+                    }
+                }
+            }
+        } else if(m==2u && _RefineIteration==0){
+            uint4 k=_CellKeysRO[i];
+            if(k.w<14u && FinerMarkedNeighborRO(k)){
+                uint old;InterlockedCompareExchange(_Marks[i],2u,8u,old);
+                if(old==2u){uint ig;InterlockedAdd(_RefineStats[6],1u,ig);}
+            }
+        }
+    }
+}
+[numthreads(256,1,1)]
+void RecountRefine(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base,mark=i<(uint)_SurfaceCapacity?_Marks[i]:0u;
+    uint contrib=mark==8u?8u:(mark!=0u?1u:0u);
+    Inclusive(lane,contrib);
+    if(lane==255u && group.x+(uint)_Base/256u<(uint)_SurfaceGroups)
+        _Groups[group.x+(uint)_Base/256u]=Scan[255];
+}
+[numthreads(256,1,1)]
+void CopyRefineBackup(uint3 id:SV_DispatchThreadID){
+    uint i=id.x+(uint)_Base;
+    if(i<_State[3] && i<(uint)_SurfaceCapacity)_CellKeysOut[i]=_CellKeys[i];
+}
+[numthreads(1,1,1)]
+void RestoreRefineState(uint3 id:SV_DispatchThreadID){
+    if(id.x==0u){_State[1]=(uint)_RestoreCellCount;_State[3]=(uint)_RestoreCellCount;}
+}
+[numthreads(256,1,1)]
+void ScanRefine(uint lane:SV_GroupIndex){
+    uint chunk=((uint)_SurfaceGroups+255u)/256u,first=lane*chunk,end=min(first+chunk,(uint)_SurfaceGroups),sum=0u;
+    for(uint j=first;j<end;j++)sum+=_Groups[j];
+    Inclusive(lane,sum);uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){
+        uint v=_Groups[j];_Groups[j]=prefix;prefix+=v;
+    }
+    if(lane==255u)_State[1]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScatterRefine(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base,ms=i<(uint)_SurfaceCapacity?_Marks[i]:0u;
+    uint mark=ms==8u?8u:(ms!=0u?1u:0u);
+    Inclusive(lane,mark);
+    if(mark!=0u && _State[2]==0u && i<_State[3]){
+        uint dst=_Groups[group.x+(uint)_Base/256u]+Scan[lane]-mark;
+        if(dst+mark>(uint)_SurfaceCapacity || dst+mark>_State[1]){Error(32);return;}
+        uint4 k=_CellKeys[i];
+        if(ms<8u)_CellKeysOut[dst]=k;
+        else{
+            int3 lo=int3(k.xyz);uint w2=Width(k.w+1u);
+            for(uint ch=0;ch<8u;ch++){
+                int3 c=lo;
+                c.x+=(ch&1u)?(int)w2:0;c.y+=(ch&2u)?(int)w2:0;c.z+=(ch&4u)?(int)w2:0;
+                _CellKeysOut[dst+ch]=uint4((uint)c.x,(uint)c.y,(uint)c.z,k.w+1u);
+            }
+            uint ig;InterlockedAdd(_RefineStats[1],1u,ig);InterlockedAdd(_RefineStats[4],8u,ig);
+        }
+    }
+}
+uint OctVertexId(uint cellV,uint idx){
+    uint4 m=_MetaRO[cellV];
+    uint mask=m.y&0xFFu;
+    if((mask&(1u<<idx))==0u){ Error(128); return cellV; }
+    uint rank=Pop8(mask&((1u<<idx)-1u));
+    return m.w+rank;
+}
+uint NearestActive(uint activeMask,uint idx,uint reason){
+    if((activeMask&(1u<<idx))!=0u)return idx;
+    uint ignored;
+    InterlockedAdd(_State[11],1u,ignored);
+    if(reason==1u)InterlockedAdd(_State[12],1u,ignored);
+    else if(reason==2u)InterlockedAdd(_State[13],1u,ignored);
+    else InterlockedAdd(_State[14],1u,ignored);
+    if(activeMask==0u){ InterlockedAdd(_State[15],1u,ignored); return 0u; }
+    uint best=0u; uint bestD=99u; uint ib=OctBits(idx);
+    [loop] for(uint o=0;o<8u;o++){
+        if((activeMask&(1u<<o))==0u)continue;
+        uint h=Pop8(OctBits(o)^ib);
+        if(h<bestD){ bestD=h; best=o; }
+    }
+    return best;
+}
+uint FaceOctant(uint cellV,int3 qk,uint axis,uint k,uint z){
+    uint4 key=_CellKeysRO[_SurfaceRO[cellV]];
+    int3 lo=int3(key.xyz); uint lv=key.w; uint w=Width(lv);
+    uint4 m=_MetaRO[cellV];
+    if((m.x&0x80000000u)==0u)return cellV;
+    uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+    int bx=0,by=0,bz=0;
+    int bAxis=(GetI3(qk,axis)>=GetI3(lo,axis)+(int)(w/2))?1:0;
+    if(axis==0u)bx=bAxis; else if(axis==1u)by=bAxis; else bz=bAxis;
+    int sgnU=(k==1u||k==2u)?1:-1;
+    int sgnV=(k>=2u)?1:-1;
+    int pu=GetI3(qk,u); int pv=GetI3(qk,v);
+    int lu=GetI3(lo,u); int lvCoord=GetI3(lo,v);
+    bool intU=false; bool intV=false; uint sideU=0u; uint sideV=0u;
+    int bitU=0; int bitV=0;
+    if(pu==lu){bitU=0;sideU=0u;}
+    else if(pu==lu+(int)w){bitU=1;sideU=1u;}
+    else {bitU=(sgnU>0)?1:0;intU=true;}
+    if(pv==lvCoord){bitV=0;sideV=0u;}
+    else if(pv==lvCoord+(int)w){bitV=1;sideV=1u;}
+    else {bitV=(sgnV>0)?1:0;intV=true;}
+    if(u==0u)bx=bitU; else if(u==1u)by=bitU; else bz=bitU;
+    if(v==0u)bx=bitV; else if(v==1u)by=bitV; else bz=bitV;
+    uint idx=OctIndex((uint)bx,(uint)by,(uint)bz);
+    uint activeMask=m.y&0xFFu;
+    bool internal=(z==u)?intU:intV;
+    if(internal)return OctVertexId(cellV,NearestActive(activeMask,idx,1u));
+    uint side=(z==u)?sideU:sideV;
+    uint d=z; uint f=d*2u+side;
+    uint z1=(z+1u)%3u,z2=(z+2u)%3u;
+    uint su=(z1==0u)?(uint)bx:((z1==1u)?(uint)by:(uint)bz);
+    uint sv=(z2==0u)?(uint)bx:((z2==1u)?(uint)by:(uint)bz);
+    uint fineMask=m.x&0x00FFFFFFu;
+    if((fineMask&(1u<<(f*4u+su*2u+sv)))!=0u)return OctVertexId(cellV,NearestActive(activeMask,idx,2u));
+    uint rep=(m.z>>(f*4u))&0xFu;
+    if(rep<8u)return OctVertexId(cellV,NearestActive(activeMask,rep,3u));
+    return cellV;
+}
+uint BuildSeamPoly(int3 qk,uint axis,uint span,uint base){
+    uint4 cs; IncidentRO(qk,axis,span,cs);
+    uint C=_State[4];
+    uint n=0u;
+    [loop] for(uint k=0;k<4u;k++){
+        uint ci=GetI4(cs,k);
+        if(ci==NONE || ci>=(uint)_SurfaceCapacity){ Error(8); return 0u; }
+        uint cv=_CellVertRO[ci];
+        if(cv>=C){ Error(8); return 0u; }
+        uint ru=FaceOctant(cv,qk,axis,k,(axis+1u)%3u);
+        uint rv=FaceOctant(cv,qk,axis,k,(axis+2u)%3u);
+        uint prev; uint nxt;
+        if(k==0u){prev=rv;nxt=ru;}
+        else if(k==1u){prev=ru;nxt=rv;}
+        else if(k==2u){prev=rv;nxt=ru;}
+        else{prev=ru;nxt=rv;}
+        if(n==0u){ if(n>=8u){ Error(32); return 0u; } _PolyBuf[base+0u]=prev; n=1u; }
+        else if(_PolyBuf[base+n-1u]!=prev){ if(n>=8u){ Error(32); return 0u; } _PolyBuf[base+n]=prev; n++; }
+        if(nxt!=prev){
+            if(n==0u){ if(n>=8u){ Error(32); return 0u; } _PolyBuf[base+0u]=nxt; n=1u; }
+            else if(_PolyBuf[base+n-1u]!=nxt){ if(n>=8u){ Error(32); return 0u; } _PolyBuf[base+n]=nxt; n++; }
+        }
+    }
+    if(n>1u && _PolyBuf[base]==_PolyBuf[base+n-1u])n--;
+    if(n<3u)return 0u;
+    if(!Inside(qk)){
+        uint halfN=n>>1;
+        [loop] for(uint i=0;i<halfN;i++){
+            uint j=n-1u-i;
+            uint t=_PolyBuf[base+i]; _PolyBuf[base+i]=_PolyBuf[base+j]; _PolyBuf[base+j]=t;
+        }
+    }
+    return n;
+}
+uint SegmentPoly(uint ownerCellKey,int3 q,uint axis,uint span,uint base){
+    int3 end=AddI3(q,axis,(int)span);
+    if(Inside(q)==Inside(end))return 0u;
+    uint4 cs; uint minW=IncidentRO(q,axis,span,cs);
+    if(any(cs==NONE)){ Error(4); return 0u; }
+    if(minW<span)return 0u;
+    uint best=NONE,bestW=NONE;
+    [loop] for(uint k=0;k<4u;k++){
+        uint ci=GetI4(cs,k); uint4 key=_CellKeysRO[ci]; uint w=Width(key.w);
+        if(HasEdge(key,q,axis)&&(w<bestW || (w==bestW && ci<best))){ best=ci; bestW=w; }
+    }
+    if(best!=ownerCellKey)return 0u;
+    uint n=BuildSeamPoly(q,axis,span,base);
+    if(n==0u)return 0u;
+    if(IsDupPoly8(base,n))return 0u;
+    return n;
+}
+uint SegmentCount(uint ownerCellKey,int3 q,uint axis,uint span,uint base,bool collect){
+    uint n=SegmentPoly(ownerCellKey,q,axis,span,base);
+    if(n==0u)return 0u;
+    uint C=_State[4];
+    if(collect){
+        [loop] for(uint i=0;i<n;i++){
+            uint a=_PolyBuf[base+i]; uint b=_PolyBuf[base+((i+1u)%n)];
+            uint oa=(a<C)?a:_VertexOwnerRO[a];
+            uint ob=(b<C)?b:_VertexOwnerRO[b];
+            if(oa==ob && (a>=C || b>=C)){
+                uint4 mo=_MetaRO[oa];
+                if((mo.x&0x80000000u)!=0u){
+                    uint ti=mo.y>>16;
+                    if(ti>=(uint)_TransCapacity){ Error(32); }
+                    else{
+                        uint slot; InterlockedAdd(_TransCounts[ti],1u,slot);
+                        if(slot<(uint)_EdgeStride){
+                            _TransEdges[ti*(uint)_EdgeStride+slot]=uint2(a,b);
+                            uint ig; InterlockedAdd(_State[7],1u,ig);
+                        } else { Error(32); }
+                    }
+                }
+            }
+        }
+    }
+    return n-2u;
+}
+uint SegmentEmit(uint ownerCellKey,int3 q,uint axis,uint span,uint base,inout uint dst){
+    uint n=SegmentPoly(ownerCellKey,q,axis,span,base);
+    if(n==0u)return 0u;
+    uint tris=n-2u;
+    if(dst>(uint)_IndexCapacity || 3u*tris>(uint)_IndexCapacity-dst){ Error(32); return 0u; }
+    Triangulate8(base,n,dst,true);
+    dst+=3u*tris;
+    return tris;
+}
+uint VisitSeamCount(uint cellV,bool collect){
+    uint ownerCellKey=_SurfaceRO[cellV];
+    uint4 key=_CellKeysRO[ownerCellKey]; int3 lo=int3(key.xyz); uint w=Width(key.w);
+    uint base=ownerCellKey*8u; uint total=0u;
+    [loop] for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        [loop] for(uint b=0;b<2u;b++) [loop] for(uint c=0;c<2u;c++){
+            int3 p=AddI3(AddI3(lo,u,(int)(b*w)),v,(int)(c*w));
+            uint parts=1u;
+            if(w>1u){
+                uint4 a,z; uint m0=IncidentRO(p,axis,w>>1,a);
+                int3 mid=AddI3(p,axis,(int)(w>>1));
+                uint m1=IncidentRO(mid,axis,w>>1,z);
+                if(min(m0,m1)<w)parts=2u;
+            }
+            uint span=w/parts;
+            [loop] for(uint s=0;s<parts;s++){
+                int3 q=AddI3(p,axis,(int)(s*span));
+                total+=SegmentCount(ownerCellKey,q,axis,span,base,collect);
+            }
+        }
+    }
+    return total;
+}
+uint VisitSeamEmit(uint cellV,inout uint dst){
+    uint ownerCellKey=_SurfaceRO[cellV];
+    uint4 key=_CellKeysRO[ownerCellKey]; int3 lo=int3(key.xyz); uint w=Width(key.w);
+    uint base=ownerCellKey*8u; uint total=0u;
+    [loop] for(uint axis=0;axis<3u;axis++){
+        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+        [loop] for(uint b=0;b<2u;b++) [loop] for(uint c=0;c<2u;c++){
+            int3 p=AddI3(AddI3(lo,u,(int)(b*w)),v,(int)(c*w));
+            uint parts=1u;
+            if(w>1u){
+                uint4 a,z; uint m0=IncidentRO(p,axis,w>>1,a);
+                int3 mid=AddI3(p,axis,(int)(w>>1));
+                uint m1=IncidentRO(mid,axis,w>>1,z);
+                if(min(m0,m1)<w)parts=2u;
+            }
+            uint span=w/parts;
+            [loop] for(uint s=0;s<parts;s++){
+                int3 q=AddI3(p,axis,(int)(s*span));
+                total+=SegmentEmit(ownerCellKey,q,axis,span,base,dst);
+            }
+        }
+    }
+    return total;
+}
+bool EdgeLess(uint2 a,uint2 b){ return (a.x<b.x)||(a.x==b.x && a.y<b.y); }
+uint SortAndKeepCount(uint t){
+    uint n=_TransCountsRO[t];
+    if(n>32u || n>(uint)_EdgeStride){ Error(32); return 0u; }
+    uint base=t*(uint)_EdgeStride;
+    for(uint i=0;i<n;i++){ _CapWork[base+i]=_TransEdgesRO[base+i]; }
+    for(uint a=0;a<n;a++){
+        for(uint b=a+1u;b<n;b++){
+            uint2 ea=_CapWork[base+a]; uint2 eb=_CapWork[base+b];
+            if(EdgeLess(eb,ea)){ _CapWork[base+a]=eb; _CapWork[base+b]=ea; }
+        }
+    }
+    uint keep=(n>=32u)?0xFFFFFFFFu:((1u<<n)-1u);
+    for(uint i=0;i<n;i++){
+        if(((keep>>i)&1u)==0u)continue;
+        uint2 ei=_CapWork[base+i];
+        for(uint j=i+1u;j<n;j++){
+            if(((keep>>j)&1u)!=0u){
+                uint2 ej=_CapWork[base+j];
+                if(ej.x==ei.y && ej.y==ei.x){
+                    keep&=~(1u<<i); keep&=~(1u<<j); break;
+                }
+            }
+        }
+    }
+    return keep;
+}
+uint KeepFromSorted(uint t){
+    uint n=_TransCountsRO[t];
+    if(n>32u || n>(uint)_EdgeStride){ Error(32); return 0u; }
+    uint base=t*(uint)_EdgeStride;
+    uint keep=(n>=32u)?0xFFFFFFFFu:((1u<<n)-1u);
+    for(uint i=0;i<n;i++){
+        if(((keep>>i)&1u)==0u)continue;
+        uint2 ei=_CapWorkRO[base+i];
+        for(uint j=i+1u;j<n;j++){
+            if(((keep>>j)&1u)!=0u){
+                uint2 ej=_CapWorkRO[base+j];
+                if(ej.x==ei.y && ej.y==ei.x){
+                    keep&=~(1u<<i); keep&=~(1u<<j); break;
+                }
+            }
+        }
+    }
+    return keep;
+}
+
+uint TraverseCapsCount(uint t,uint keep,uint dst){
+    uint n=_TransCountsRO[t];
+    uint base=t*(uint)_EdgeStride;
+    uint used=0u; uint total=0u; uint d=dst;
+    for(uint i0=0;i0<n;i0++){
+        if(((keep>>i0)&1u)==0u || ((used>>i0)&1u)!=0u)continue;
+        uint a0=_CapWork[base+i0].y;
+        uint ei=i0; uint k=0u; bool closed=false; bool active=true; Poly10 poly;
+        poly.v0=0u;poly.v1=0u;poly.v2=0u;poly.v3=0u;poly.v4=0u;poly.v5=0u;poly.v6=0u;poly.v7=0u;poly.v8=0u;poly.v9=0u;
+        for(uint step=0;step<32u;step++){
+            if(active){
+                if(((used>>ei)&1u)!=0u || k>=10u){ Error(32); active=false; }
+                else{
+                    used|=(1u<<ei);
+                    Set10(poly,k,_CapWork[base+ei].y); k++;
+                    uint cur=_CapWork[base+ei].x;
+                    if(cur==a0){ closed=true; active=false; }
+                    else{
+                        uint bestJ=NONE; uint bestA=0xffffffffu;
+                        for(uint j=0;j<n;j++){
+                            if(((keep>>j)&1u)!=0u && ((used>>j)&1u)==0u && _CapWork[base+j].y==cur){
+                                uint aj=_CapWork[base+j].x;
+                                if(aj<bestA || (aj==bestA && j<bestJ)){ bestA=aj; bestJ=j; }
+                            }
+                        }
+                        if(bestJ==NONE){ Error(32); active=false; } else ei=bestJ;
+                    }
+                }
+            }
+        }
+        if(!closed)continue;
+        if(k<=2u)continue;
+        if(IsDup10(poly,k)){ Error(128); continue; }
+        uint tris=k-2u;
+        total+=tris;
+    }
+    return total;
+}
+uint TraverseCapsEmit(uint t,uint keep,uint dst){
+    uint n=_TransCountsRO[t];
+    uint base=t*(uint)_EdgeStride;
+    uint used=0u; uint total=0u; uint d=dst;
+    for(uint i0=0;i0<n;i0++){
+        if(((keep>>i0)&1u)==0u || ((used>>i0)&1u)!=0u)continue;
+        uint a0=_CapWorkRO[base+i0].y;
+        uint ei=i0; uint k=0u; bool closed=false; bool active=true; Poly10 poly;
+        poly.v0=0u;poly.v1=0u;poly.v2=0u;poly.v3=0u;poly.v4=0u;poly.v5=0u;poly.v6=0u;poly.v7=0u;poly.v8=0u;poly.v9=0u;
+        for(uint step=0;step<32u;step++){
+            if(active){
+                if(((used>>ei)&1u)!=0u || k>=10u){ Error(32); active=false; }
+                else{
+                    used|=(1u<<ei);
+                    Set10(poly,k,_CapWorkRO[base+ei].y); k++;
+                    uint cur=_CapWorkRO[base+ei].x;
+                    if(cur==a0){ closed=true; active=false; }
+                    else{
+                        uint bestJ=NONE; uint bestA=0xffffffffu;
+                        for(uint j=0;j<n;j++){
+                            if(((keep>>j)&1u)!=0u && ((used>>j)&1u)==0u && _CapWorkRO[base+j].y==cur){
+                                uint aj=_CapWorkRO[base+j].x;
+                                if(aj<bestA || (aj==bestA && j<bestJ)){ bestA=aj; bestJ=j; }
+                            }
+                        }
+                        if(bestJ==NONE){ Error(32); active=false; } else ei=bestJ;
+                    }
+                }
+            }
+        }
+        if(!closed)continue;
+        if(k<=2u)continue;
+        if(IsDup10(poly,k)){ Error(128); continue; }
+        uint tris=k-2u;
+        total+=tris;
+        if(d>(uint)_IndexCapacity || 3u*tris>(uint)_IndexCapacity-d){ Error(32); }
+        else{ Triangulate10(poly,k,d,true); d+=3u*tris; }
+    }
+    return total;
+}
+
+uint CapsCount(uint t){
+    if(t>=_State[6])return 0u;
+    uint keep=SortAndKeepCount(t);
+    return TraverseCapsCount(t,keep,0u);
+}
+uint CapsEmit(uint t,uint dst){
+    if(t>=_State[6])return 0u;
+    uint keep=KeepFromSorted(t);
+    return TraverseCapsEmit(t,keep,dst);
+}
+uint FaceCandidate(int3 lo,uint w,uint d,uint side,uint mask){
+    uint u=(d+1u)%3u,v=(d+2u)%3u;
+    uint half=w>>1;
+    uint octs=0u;
+    for(uint pair=0;pair<2u;pair++){
+        uint edgeAxis=(pair==0u)?u:v;
+        uint edgeOther=(pair==0u)?v:u;
+        for(uint ef=0;ef<2u;ef++){
+            int3 p0=AddI3(AddI3(lo,d,(int)(side*w)),edgeOther,(int)(ef*w));
+            for(uint sidx=0;sidx<2u;sidx++){
+                int3 q=AddI3(p0,edgeAxis,(int)(sidx*half));
+                int3 qe=AddI3(q,edgeAxis,(int)half);
+                if(Inside(q)==Inside(qe))continue;
+                bool s0=Inside(q);
+                double tRoot;
+                if(_FieldMode==0) {
+                    double3 qd=double3((double)q.x,(double)q.y,(double)q.z);
+                    double3 ed=double3((double)(qe.x-q.x),(double)(qe.y-q.y),(double)(qe.z-q.z));
+                    double loT=0.0, hiT=1.0;
+                    for(uint it=0;it<24u;it++){
+                        double mid=(loT+hiT)*0.5;
+                        double3 p=qd+ed*mid;
+                        double dx=p.x-2048.0; double dy=p.y-2048.0; double dz=p.z-2048.0;
+                        bool ins=(dx*dx+dy*dy+dz*dz)<4000000.0;
+                        if(ins==s0)loT=mid; else hiT=mid;
+                    }
+                    tRoot=(loT+hiT)*0.5;
+                } else {
+                    float3 qf=(float3)q, ef=(float3)(qe-q);
+                    float loT=0.0, hiT=1.0;
+                    for(uint it=0;it<24u;it++){
+                        float mid=(loT+hiT)*0.5;
+                        float3 p=qf+ef*mid;
+                        bool ins=FieldDensityCentered(p-2048.0)<0.0;
+                        if(ins==s0)loT=mid; else hiT=mid;
+                    }
+                    tRoot=(double)((loT+hiT)*0.5);
+                }
+                double rootLat=(double)GetI3(q,edgeAxis)+tRoot*(double)half;
+                int bx=0,by=0,bz=0;
+                if(d==0u)bx=(int)side; else if(d==1u)by=(int)side; else bz=(int)side;
+                if(edgeOther==0u)bx=(int)ef; else if(edgeOther==1u)by=(int)ef; else bz=(int)ef;
+                int rb=(rootLat>=(double)GetI3(lo,edgeAxis)+(double)half)?1:0;
+                if(edgeAxis==0u)bx=rb; else if(edgeAxis==1u)by=rb; else bz=rb;
+                uint idx=OctIndex((uint)bx,(uint)by,(uint)bz);
+                octs|=1u<<idx;
+            }
+        }
+    }
+    return octs&mask;
+}
+[numthreads(1,1,1)]
+void PrepareMeta(uint3 id:SV_DispatchThreadID){
+    if(id.x==0u){
+        _State[4]=_State[0];
+        _State[5]=0u;_State[6]=0u;_State[7]=0u;_State[8]=0u;_State[9]=0u;
+        _State[10]=0u;_State[11]=0u;_State[12]=0u;_State[13]=0u;_State[14]=0u;_State[15]=0u;
+    }
+}
+[numthreads(256,1,1)]
+void BuildMetaCount(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base; uint count=0u;
+    if(i<(uint)_SurfaceCapacity){
+        if(i<_State[4]){
+            uint4 key=_CellKeysRO[_SurfaceRO[i]]; int3 lo=int3(key.xyz); uint lv=key.w; uint w=Width(lv);
+            uint fine=FineQuadMaskE(lo,lv);
+            uint active=0u; uint ref=0u;
+            if(fine!=0u && w>1u && lv<14u){
+                for(uint o=0;o<8u;o++){
+                    int3 olo=OctLow(lo,lv,o);
+                    if(HasQefSamples(olo,lv+1u))active|=1u<<o;
+                }
+            }
+            if(active!=0u){
+                float4 vpos=_VerticesRO[i];
+                float3 lat=vpos.xyz*4.0+float3(2048.0,2048.0,2048.0);
+                float mx=(float)lo.x+(float)w*0.5,my=(float)lo.y+(float)w*0.5,mz=(float)lo.z+(float)w*0.5;
+                uint idx=OctIndex(lat.x>=mx?1u:0u,lat.y>=my?1u:0u,lat.z>=mz?1u:0u);
+                if((active&(1u<<idx))!=0u)ref=idx;
+                else{
+                    float best=1e30;
+                    for(uint o=0;o<8u;o++){
+                        if((active&(1u<<o))==0u)continue;
+                        float3 c=OctCenter(lo,lv,o);
+                        float3 d=c-lat; float dd=dot(d,d);
+                        if(dd<best){ best=dd; ref=o; }
+                    }
+                }
+            }
+            _Meta[i]=uint4((fine&0x00FFFFFFu)|(fine!=0u?0x80000000u:0u),active|(ref<<8),0u,0u);
+            count=Pop8(active);
+        } else {
+            _Meta[i]=uint4(0u,0u,0u,0u);
+        }
+        _Counts[i]=count;
+    }
+    Inclusive(lane,count);
+    if(lane==255u && group.x+(uint)_Base/256u<(uint)_SurfaceGroups)
+        _Groups[group.x+(uint)_Base/256u]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanOctants(uint lane:SV_GroupIndex){
+    uint chunk=((uint)_SurfaceGroups+255u)/256u,first=lane*chunk,end=min(first+chunk,(uint)_SurfaceGroups),sum=0u;
+    for(uint j=first;j<end;j++)sum+=_GroupsRO[j];
+    Inclusive(lane,sum); uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){
+        uint v=_GroupsRO[j];
+        _Counts[(uint)_SurfaceCapacity+j]=prefix;
+        prefix+=v;
+    }
+    if(lane==255u){
+        _State[5]=Scan[255];
+        if(_State[4]+Scan[255]>(uint)_SurfaceCapacity)Error(32);
+    }
+}
+[numthreads(256,1,1)]
+void AssignOctants(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base; uint C=_State[4];
+    uint mask=0u; uint n=0u;
+    if(i<C){ mask=_Meta[i].y&0xFFu; n=Pop8(mask); }
+    Inclusive(lane,n);
+    if(i<C){
+        uint g=(uint)_Base/256u+group.x;
+        uint base=C+_CountsRO[(uint)_SurfaceCapacity+g]+(Scan[lane]-n);
+        uint4 m=_Meta[i]; m.w=base; _Meta[i]=m;
+        uint4 key=_CellKeysRO[_SurfaceRO[i]]; int3 lo=int3(key.xyz); uint lv=key.w; uint w=Width(lv);
+        if(mask!=0u){
+            uint rank=0u;
+            for(uint o=0;o<8u;o++){
+                if((mask&(1u<<o))==0u)continue;
+                int3 olo=OctLow(lo,lv,o);
+                float4 v; bool ok=ComputeQef(olo,lv+1u,v);
+                if(!ok){ Error(128); }
+                else if(base+rank<(uint)_SurfaceCapacity){
+                    _Vertices[base+rank]=v;
+                    _VertexKeys[base+rank]=uint4((uint)olo.x,(uint)olo.y,(uint)olo.z,lv+1u);
+                    _VertexOwner[base+rank]=i;
+                } else Error(32);
+                rank++;
+            }
+        }
+        uint fine=m.x&0x00FFFFFFu;
+        uint ref=(m.y>>8)&7u;
+        Faces6 fc; fc.f0=0u;fc.f1=0u;fc.f2=0u;fc.f3=0u;fc.f4=0u;fc.f5=0u;
+        uint faceHasFine=0u;
+        for(uint f=0;f<6u;f++){
+            if(((fine>>(f*4u))&0xFu)!=0u)faceHasFine|=1u<<f;
+        }
+        if(w>1u && lv<14u){
+            for(uint f=0;f<6u;f++){
+                if((faceHasFine&(1u<<f))!=0u)continue;
+                uint d=f>>1u; uint side=f&1u;
+                SetF6(fc,f,FaceCandidate(lo,w,d,side,mask));
+            }
+        }
+        uint reps=0u;
+        for(uint f=0;f<6u;f++){
+            uint rep=8u;
+            if((faceHasFine&(1u<<f))!=0u)rep=9u;
+            else{
+                uint cand=GetF6(fc,f);
+                if(cand!=0u){
+                    if((cand&(1u<<ref))!=0u)rep=ref;
+                    else{
+                        uint maxShared=0u;
+                        for(uint o=0;o<8u;o++){
+                            if((cand&(1u<<o))==0u)continue;
+                            uint sc=0u;
+                            for(uint f2=0;f2<6u;f2++){
+                                if(f2!=f && GetF6(fc,f2)!=0u && (GetF6(fc,f2)&(1u<<o))!=0u)sc++;
+                            }
+                            if(sc>maxShared)maxShared=sc;
+                        }
+                        uint refs=OctBits(ref);
+                        uint bestO=0u; uint bestHam=99u; bool found=false;
+                        for(uint o=0;o<8u;o++){
+                            if((cand&(1u<<o))==0u)continue;
+                            uint sc=0u;
+                            for(uint f2=0;f2<6u;f2++){
+                                if(f2!=f && GetF6(fc,f2)!=0u && (GetF6(fc,f2)&(1u<<o))!=0u)sc++;
+                            }
+                            if(sc!=maxShared)continue;
+                            uint ob=OctBits(o);
+                            uint h=Pop8(ob^refs);
+                            if(!found || h<bestHam || (h==bestHam && o<bestO)){ found=true; bestHam=h; bestO=o; }
+                        }
+                        if(found)rep=bestO;
+                    }
+                }
+            }
+            reps|=(rep&0xFu)<<(f*4u);
+        }
+        m=_Meta[i]; m.z=reps; _Meta[i]=m;
+    }
+}
+[numthreads(256,1,1)]
+void MarkTrans(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base; uint flag=0u;
+    if(i<(uint)_SurfaceCapacity){
+        if(i<_State[4])flag=(_MetaRO[i].x>>31)&1u;
+        _Counts[i]=flag;
+    }
+    Inclusive(lane,flag);
+    if(lane==255u && group.x+(uint)_Base/256u<(uint)_SurfaceGroups)
+        _Groups[group.x+(uint)_Base/256u]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanTrans(uint lane:SV_GroupIndex){
+    uint chunk=((uint)_SurfaceGroups+255u)/256u,first=lane*chunk,end=min(first+chunk,(uint)_SurfaceGroups),sum=0u;
+    for(uint j=first;j<end;j++)sum+=_GroupsRO[j];
+    Inclusive(lane,sum); uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){
+        uint v=_GroupsRO[j];
+        _Counts[(uint)_SurfaceCapacity+j]=prefix;
+        prefix+=v;
+    }
+    if(lane==255u){
+        _State[6]=Scan[255];
+        if(Scan[255]>(uint)_TransCapacity)Error(32);
+    }
+}
+[numthreads(256,1,1)]
+void AssignTrans(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base; uint C=_State[4]; uint flag=0u;
+    if(i<C)flag=(_Meta[i].x>>31)&1u;
+    Inclusive(lane,flag);
+    if(i<C && flag!=0u){
+        uint g=(uint)_Base/256u+group.x;
+        uint ti=_CountsRO[(uint)_SurfaceCapacity+g]+(Scan[lane]-flag);
+        if(ti<(uint)_TransCapacity){
+            _TransCells[ti]=i;
+            uint4 m=_Meta[i]; m.y=(m.y&0xFFFFu)|(ti<<16); _Meta[i]=m;
+        } else Error(32);
+    }
+}
+[numthreads(256,1,1)]
+void ClearTrans(uint3 id:SV_DispatchThreadID){
+    uint i=id.x+(uint)_Base;
+    if(i<(uint)_TransCapacity)_TransCounts[i]=0u;
+    if(i==0u)_State[7]=0u;
+}
+[numthreads(256,1,1)]
+void CollectTransitions(uint3 id:SV_DispatchThreadID){
+    uint i=id.x+(uint)_Base;
+    if(i<_State[4] && i<(uint)_SurfaceCapacity && _State[2]==0u){
+        VisitSeamCount(i,true);
+    }
+}
+[numthreads(256,1,1)]
+void CountSeam(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base; uint n=0u;
+    if(i<(uint)_SurfaceCapacity){
+        if(i<_State[4] && _State[2]==0u)n=VisitSeamCount(i,false);
+        _Counts[i]=n;
+    }
+    Inclusive(lane,n);
+    if(lane==255u && group.x+(uint)_Base/256u<(uint)_SurfaceGroups)
+        _Groups[group.x+(uint)_Base/256u]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanSeam(uint lane:SV_GroupIndex){
+    uint chunk=((uint)_SurfaceGroups+255u)/256u,first=lane*chunk,end=min(first+chunk,(uint)_SurfaceGroups),sum=0u;
+    for(uint j=first;j<end;j++)sum+=_GroupsRO[j];
+    Inclusive(lane,sum); uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){
+        uint v=_GroupsRO[j];
+        _Counts[(uint)_SurfaceCapacity+j]=prefix;
+        prefix+=v;
+    }
+    if(lane==255u){
+        _State[8]=Scan[255];
+        if(3u*Scan[255]>(uint)_IndexCapacity)Error(32);
+    }
+}
+[numthreads(256,1,1)]
+void EmitSeam(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint i=id.x+(uint)_Base; uint n=(i<(uint)_SurfaceCapacity)?_CountsRO[i]:0u;
+    Inclusive(lane,n);
+    if(i<_State[4] && i<(uint)_SurfaceCapacity && _State[2]==0u && n>0u){
+        uint g=(uint)_Base/256u+group.x;
+        uint start=3u*(_CountsRO[(uint)_SurfaceCapacity+g]+(Scan[lane]-n));
+        uint dst=start;
+        uint got=VisitSeamEmit(i,dst);
+        if(got!=n)Error(64);
+    }
+}
+[numthreads(256,1,1)]
+void CountCaps(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint t=id.x+(uint)_Base; uint n=0u;
+    if(t<(uint)_TransCapacity){
+        if(t<_State[6] && _State[2]==0u)n=CapsCount(t);
+        _CapCounts[t]=n;
+    }
+    Inclusive(lane,n);
+    uint ng=((uint)_TransCapacity+255u)/256u;
+    if(lane==255u && group.x+(uint)_Base/256u<ng)
+        _Groups[group.x+(uint)_Base/256u]=Scan[255];
+}
+[numthreads(256,1,1)]
+void ScanCapGroups(uint lane:SV_GroupIndex){
+    uint ng=((uint)_TransCapacity+255u)/256u;
+    uint chunk=(ng+255u)/256u,first=lane*chunk,end=min(first+chunk,ng),sum=0u;
+    for(uint j=first;j<end;j++)sum+=_GroupsRO[j];
+    Inclusive(lane,sum); uint prefix=Scan[lane]-sum;
+    for(uint j=first;j<end;j++){
+        uint v=_GroupsRO[j];
+        _CapCounts[(uint)_TransCapacity+j]=prefix;
+        prefix+=v;
+    }
+    if(lane==255u){
+        _State[9]=Scan[255];
+        if(3u*(_State[8]+Scan[255])>(uint)_IndexCapacity)Error(32);
+    }
+}
+[numthreads(256,1,1)]
+void EmitCaps(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint t=id.x+(uint)_Base; uint n=(t<(uint)_TransCapacity)?_CapCountsRO[t]:0u;
+    Inclusive(lane,n);
+    if(t<(uint)_TransCapacity && t<_State[6] && _State[2]==0u && n>0u){
+        uint g=(uint)_Base/256u+group.x;
+        uint off=_State[8]+_CapCountsRO[(uint)_TransCapacity+g]+(Scan[lane]-n);
+        uint dst=3u*off;
+        uint got=CapsEmit(t,dst);
+        if(got!=n)Error(64);
+    }
+}
+[numthreads(1,1,1)]
+void FinishE(uint3 id:SV_DispatchThreadID){
+    if(id.x==0u){
+        _State[0]=_State[4]+_State[5];
+        _State[1]=_State[8]+_State[9];
+        _State[10]=(_State[2]==0u)?3u*_State[1]:0u;
+        _Args.Store(0,_State[10]);
+        _Args.Store(4,1);_Args.Store(8,0);_Args.Store(12,0);
+    }
+}

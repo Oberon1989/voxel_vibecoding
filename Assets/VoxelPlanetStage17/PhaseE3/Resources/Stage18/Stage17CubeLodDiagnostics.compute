@@ -1,0 +1,142 @@
+#pragma kernel ResetDiag
+#pragma kernel AnalyzeNodes
+
+// Independent diagnostic pass over the published Stage18 octree (L5..L14).
+// Read-only: never changes nodes, leaves, marks or geometry.
+struct StageCNode { uint4 box; uint4 link; };
+StructuredBuffer<StageCNode> _Nodes;
+StructuredBuffer<uint> _TreeState;
+StructuredBuffer<int> _ZoneHalf;
+RWStructuredBuffer<uint> _Diag;
+int _Capacity, _DispatchBase, _PolicyMode;
+int3 _PlayerFixed;
+static const uint NONE=0xffffffffu;
+uint Width(uint level) { return 1u<<(14u-level); }
+
+// Layout of _Diag (96 words):
+// 0 invalid nodes, 1 processed nodes,
+// 2..11 leaf count L5..L14, 12..21 internal count L5..L14,
+// 22/23/24 face/edge/corner unordered neighbor pairs,
+// 25/26/27 face/edge/corner 2:1 violations (level difference > 1),
+// 29 directed contacts, 30 unordered pairs, 32..41 level-difference histogram (0..9),
+// 48..74 per zone L6..L14: intersecting, fully inside, crossing.
+
+uint FindLeafDiag(int3 q,out uint bad)
+{
+    bad=0u;
+    if(any(q<0) || any(q>=8192))return NONE;
+    uint3 u=(uint3)q;
+    uint index=(u.x/1024)*64+(u.y/1024)*8+u.z/1024;
+    uint count=_TreeState[0];
+    for(uint depth=0;depth<=9;depth++) {
+        if(index>=count || index>=(uint)_Capacity){bad=1u;return NONE;}
+        StageCNode n=_Nodes[index];
+        if(n.box.w<5 || n.box.w>14){bad=1u;return NONE;}
+        if(n.link.x==NONE)return index;
+        if(n.box.w>=14 || n.link.x>count-8){bad=1u;return NONE;}
+        uint3 mid=2*n.box.xyz+Width(n.box.w);
+        uint child=(u.x>=mid.x?1u:0u)|(u.y>=mid.y?2u:0u)|(u.z>=mid.z?4u:0u);
+        index=n.link.x+child;
+    }
+    bad=1u;return NONE;
+}
+
+bool ContactDiag(StageCNode a,StageCNode b,out uint fixedCount)
+{
+    uint3 lo=max(a.box.xyz,b.box.xyz);
+    uint3 hi=min(a.box.xyz+Width(a.box.w),b.box.xyz+Width(b.box.w));
+    fixedCount=0u;
+    if(any(hi<lo))return false;
+    uint3 delta=hi-lo;
+    for(uint d=0;d<3;d++)if(delta[d]==0)fixedCount++;
+    return fixedCount>=1u && fixedCount<=3u;
+}
+
+groupshared uint S[96];
+
+[numthreads(256,1,1)]
+void ResetDiag(uint3 id:SV_DispatchThreadID)
+{
+    if(id.x<96u)_Diag[id.x]=0u;
+}
+
+[numthreads(256,1,1)]
+void AnalyzeNodes(uint3 id:SV_DispatchThreadID,uint lane:SV_GroupIndex)
+{
+    if(lane<96u)S[lane]=0u;
+    GroupMemoryBarrierWithGroupSync();
+    uint i=id.x+(uint)_DispatchBase;
+    uint count=_TreeState[0];
+    if(i<(uint)_Capacity && i<count && _TreeState[1]==0u) {
+        StageCNode n=_Nodes[i];
+        if(n.box.w<5u || n.box.w>14u) {
+            InterlockedAdd(S[0],1u);
+        } else {
+            InterlockedAdd(S[1],1u);
+            if(n.link.x==NONE)InterlockedAdd(S[2u+n.box.w-5u],1u);
+            else InterlockedAdd(S[12u+n.box.w-5u],1u);
+            if(_PolicyMode==1) {
+                int w=(int)Width(n.box.w);
+                for(uint z=0;z<9u;z++) {
+                    uint level=6u+z;
+                    int H=_ZoneHalf[level];
+                    if(H<=0)continue;
+                    int Hf=H*1024;
+                    bool inter=true,inside=true;
+                    for(uint d=0;d<3u;d++) {
+                        int lo=((int)n.box[d]-2048)*1024;
+                        int hi=lo+w*1024;
+                        int p=(d==0u)?_PlayerFixed.x:((d==1u)?_PlayerFixed.y:_PlayerFixed.z);
+                        if(p<lo-Hf || p>hi+Hf)inter=false;
+                        if(lo<p-Hf || hi>p+Hf)inside=false;
+                    }
+                    if(inter) {
+                        InterlockedAdd(S[48u+3u*z],1u);
+                        if(inside)InterlockedAdd(S[48u+3u*z+1u],1u);
+                        else InterlockedAdd(S[48u+3u*z+2u],1u);
+                    }
+                }
+            }
+            if(n.link.x==NONE) {
+                // Independent 26-direction neighbor discovery on the published tree.
+                uint seen[26]; uint found=0u; uint badAny=0u;
+                for(int dx=-1;dx<=1;dx++)for(int dy=-1;dy<=1;dy++)for(int dz=-1;dz<=1;dz++) {
+                    if(dx==0 && dy==0 && dz==0)continue;
+                    int3 dir=int3(dx,dy,dz),q;
+                    for(uint d=0;d<3u;d++)q[d]=dir[d]<0?(int)(2*n.box[d])-1:
+                        dir[d]>0?(int)(2*(n.box[d]+Width(n.box.w)))+1:(int)(2*n.box[d]+Width(n.box.w));
+                    uint bad=0u;
+                    uint other=FindLeafDiag(q,bad);
+                    badAny|=bad;
+                    if(other==NONE || other==i)continue;
+                    StageCNode b=_Nodes[other];
+                    if(b.link.x!=NONE)continue;
+                    bool duplicate=false;
+                    for(uint k=0u;k<found;k++)if(seen[k]==other)duplicate=true;
+                    if(duplicate)continue;
+                    seen[found++]=other;
+                    if(i>=other)continue;
+                    uint fixedCount;
+                    if(!ContactDiag(n,b,fixedCount))continue;
+                    uint diff=(n.box.w>b.box.w)?(n.box.w-b.box.w):(b.box.w-n.box.w);
+                    InterlockedAdd(S[30],1u);
+                    if((n.box.w==13u && b.box.w==14u)||(n.box.w==14u && b.box.w==13u))InterlockedAdd(S[28],1u);
+                    if((n.box.w==12u && b.box.w==13u)||(n.box.w==13u && b.box.w==12u))InterlockedAdd(S[31],1u);
+                    if(diff>1u) {
+                        if(fixedCount==1u)InterlockedAdd(S[25],1u);
+                        else if(fixedCount==2u)InterlockedAdd(S[26],1u);
+                        else InterlockedAdd(S[27],1u);
+                    }
+                    if(fixedCount==1u)InterlockedAdd(S[22],1u);
+                    else if(fixedCount==2u)InterlockedAdd(S[23],1u);
+                    else InterlockedAdd(S[24],1u);
+                    InterlockedAdd(S[32u+min(diff,9u)],1u);
+                }
+                InterlockedAdd(S[29],found);
+                if(badAny!=0u)InterlockedAdd(S[0],1u);
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<96u && S[lane]!=0u)InterlockedAdd(_Diag[lane],S[lane]);
+}

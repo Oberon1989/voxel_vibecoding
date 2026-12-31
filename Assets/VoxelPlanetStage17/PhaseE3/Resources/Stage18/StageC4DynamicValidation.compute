@@ -1,0 +1,72 @@
+#pragma kernel ResetValidation
+#pragma kernel ValidateNodes
+#pragma kernel FinishValidation
+#pragma kernel PackDiagnostics
+
+struct StageCNode { uint4 box; uint4 link; };
+StructuredBuffer<StageCNode> _Nodes;
+RWStructuredBuffer<uint> _TreeState, _Validation;
+StructuredBuffer<uint> _LeafDiagnostics, _NeighborDiagnostics;
+RWStructuredBuffer<uint> _Packet;
+int _Capacity, _DispatchBase;
+static const uint NONE=0xffffffffu;
+void Fail(uint bit) { uint ignored;InterlockedOr(_Validation[0],bit,ignored); }
+uint Width(uint level) { return 1u<<(14u-level); }
+bool ValidBox(StageCNode n)
+{
+    if(n.box.w<5 || n.box.w>14)return false;
+    uint w=Width(n.box.w);
+    return all(n.box.xyz<=4096u-w) && all((n.box.xyz & (w-1))==0);
+}
+[numthreads(1,1,1)]
+void ResetValidation(uint3 id:SV_DispatchThreadID)
+{
+    for(uint i=0;i<4;i++)_Validation[i]=0;
+    if(_TreeState[1]!=0 || _TreeState[5]!=1 || _TreeState[0]<512 || _TreeState[0]>(uint)_Capacity)Fail(1);
+}
+[numthreads(256,1,1)]
+void ValidateNodes(uint3 id:SV_DispatchThreadID)
+{
+    uint i=id.x+(uint)_DispatchBase,count=_TreeState[0];
+    if(_Validation[0]!=0 || i>=(uint)_Capacity || i>=count)return;
+    StageCNode n=_Nodes[i];uint ignored;
+    InterlockedAdd(_Validation[1],1,ignored);
+    if(!ValidBox(n) || n.link.z!=0 || n.link.w!=0){Fail(2);return;}
+    if(i<512) {
+        uint3 root=uint3(i/64,(i/8)%8,i%8)*512;
+        if(n.box.w!=5 || n.link.y!=NONE || any(n.box.xyz!=root))Fail(4);
+    }else{
+        uint p=n.link.y;if(p>=count){Fail(4);return;}
+        uint first=_Nodes[p].link.x;
+        if(first==NONE || i<first || i-first>=8)Fail(4);
+    }
+    uint first=n.link.x;
+    if(first==NONE){InterlockedAdd(_Validation[2],1,ignored);return;}
+    InterlockedAdd(_Validation[3],1,ignored);
+    if(n.box.w>=14 || first<512 || first>count || count-first<8){Fail(8);return;}
+    uint halfWidth=Width(n.box.w+1);
+    for(uint c=0;c<8;c++) {
+        StageCNode child=_Nodes[first+c];
+        uint3 offset=uint3(c&1,(c>>1)&1,(c>>2)&1)*halfWidth;
+        if(child.link.y!=i || child.box.w!=n.box.w+1 || any(child.box.xyz!=n.box.xyz+offset))Fail(8);
+    }
+}
+[numthreads(1,1,1)]
+void FinishValidation(uint3 id:SV_DispatchThreadID)
+{
+    if(_Validation[0]!=0 || _Validation[1]!=_TreeState[0] ||
+       _Validation[2]+_Validation[3]!=_TreeState[0] || _Validation[3]*8!=_TreeState[0]-512) {
+        if(_TreeState[1]==0)_TreeState[1]=16;
+        _TreeState[5]=0;
+    }
+}
+[numthreads(1,1,1)]
+void PackDiagnostics(uint3 id:SV_DispatchThreadID)
+{
+    for(uint i=0;i<8;i++)_Packet[i]=_TreeState[i];
+    for(uint j=0;j<4;j++){
+        _Packet[8+j]=_LeafDiagnostics[j];
+        _Packet[12+j]=_NeighborDiagnostics[j];
+        _Packet[16+j]=_Validation[j];
+    }
+}
