@@ -40,7 +40,12 @@ namespace VoxelPlanetStage17.Stage19
         Stage18CubeLodPolicy policy;
         Stage18PlayerLodPolicy radialSettings;
         Material material;
+        Material wireMaterial;
+        Shader wireShader;
         CommandBuffer draw;
+        RenderParams srpParams, wireParams;
+        bool useSrp;
+        int srpDrawVertexCount;
         Camera eyeCamera;
         RenderTexture captureTarget;
         Mesh colliderMeshA, colliderMeshB;
@@ -197,7 +202,7 @@ namespace VoxelPlanetStage17.Stage19
                     output = Path.Combine(EvidenceRoot, run);
                     Directory.CreateDirectory(output);
                 }
-                if (automated && SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11) throw new Exception("Direct3D11 required for automated batch validation");
+                if (automated && SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 && SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12) throw new Exception("Direct3D11 or Direct3D12 required for automated batch validation");
                 Mark("graphicsDevice=" + SystemInfo.graphicsDeviceType + " gpu=" + SystemInfo.graphicsDeviceName);
                 Stage18CubeLodPolicy.VerifyLevelRepresentation();
                 policy = Stage18CubeLodPolicy.Default();
@@ -290,8 +295,23 @@ namespace VoxelPlanetStage17.Stage19
             material = new Material(Shader.Find("Stage17/SphereDrawE3"));
             if (material.shader == null || material.shader.name != "Stage17/SphereDrawE3") throw new Exception("Missing Stage17/SphereDrawE3 shader");
             material.SetFloat("_Wire", wireframeOn ? 1f : 0f);
-            draw = new CommandBuffer { name = "Stage19 Stage18 GPU terrain" };
-            eyeCamera.AddCommandBuffer(CameraEvent.AfterForwardOpaque, draw);
+            // RenderPrimitives works with both the built-in renderer and SRPs (URP/HDRP).
+            // It replaces Camera.AddCommandBuffer, which is built-in only.
+            useSrp = true;
+            srpParams = new RenderParams(material);
+            srpParams.camera = eyeCamera;
+            srpParams.worldBounds = new Bounds(Vector3.zero, Vector3.one * 2000f);
+            srpParams.layer = 0;
+            srpParams.shadowCastingMode = ShadowCastingMode.Off;
+            srpParams.receiveShadows = false;
+            wireShader = Resources.Load<Shader>("Stage19/Stage19TriangleWire");
+            if (wireShader == null) wireShader = Shader.Find("Stage19/TriangleWire");
+            if (wireShader == null) throw new Exception("Missing Stage19/TriangleWire shader");
+            wireMaterial = new Material(wireShader);
+            wireMaterial.SetFloat("_Wire", wireframeOn ? 1f : 0f);
+            wireParams = srpParams;
+            wireParams.material = wireMaterial;
+            Mark("renderPath=RenderPrimitives (+single-pass wire material) pipeline=" + (GraphicsSettings.currentRenderPipeline != null ? GraphicsSettings.currentRenderPipeline.GetType().Name : "Built-in"));
         }
 
         void RefreshRenderDraw()
@@ -300,9 +320,22 @@ namespace VoxelPlanetStage17.Stage19
             material.SetBuffer("_Vertices", mesh.Vertices);
             material.SetBuffer("_Indices", mesh.Indices);
             material.SetFloat("_Wire", wireframeOn ? 1f : 0f);
-            draw.Clear();
-            draw.DrawProceduralIndirect(Matrix4x4.identity, material, 0, MeshTopology.Triangles, mesh.Args);
-            draw.DrawProceduralIndirect(Matrix4x4.identity, material, 1, MeshTopology.Triangles, mesh.Args);
+            if (wireMaterial != null)
+            {
+                wireMaterial.SetBuffer("_Vertices", mesh.Vertices);
+                wireMaterial.SetBuffer("_Indices", mesh.Indices);
+                wireMaterial.SetFloat("_Wire", wireframeOn ? 1f : 0f);
+            }
+            srpDrawVertexCount = checked((int)(mesh.PublishedTriangleCount * 3u));
+        }
+
+        void SubmitSrpDraw()
+        {
+            if (material == null || srpDrawVertexCount <= 0) return;
+            // Both passes of Stage17/SphereDrawE3 use the same GPU _Vertices/_Indices buffers.
+            Graphics.RenderPrimitives(srpParams, MeshTopology.Triangles, srpDrawVertexCount, 1);
+            // Same _Vertices/_Indices and exact barycentric edge formula as Stage17 pass 1.
+            Graphics.RenderPrimitives(wireParams, MeshTopology.Triangles, srpDrawVertexCount, 1);
         }
 
         void SpawnPlayerAt(Vector3 spawnPosition, bool initial)
@@ -369,11 +402,13 @@ namespace VoxelPlanetStage17.Stage19
         {
             wireframeOn = !wireframeOn;
             if (material != null) material.SetFloat("_Wire", wireframeOn ? 1f : 0f);
+            if (wireMaterial != null) wireMaterial.SetFloat("_Wire", wireframeOn ? 1f : 0f);
         }
         public void SetWireframe(bool on)
         {
             wireframeOn = on;
             if (material != null) material.SetFloat("_Wire", wireframeOn ? 1f : 0f);
+            if (wireMaterial != null) wireMaterial.SetFloat("_Wire", wireframeOn ? 1f : 0f);
         }
 
         public void LookDelta(float dxUnits, float dyUnits)
@@ -537,6 +572,7 @@ namespace VoxelPlanetStage17.Stage19
         {
             if (eyeCamera != null) UpdateCameraTransform();
             UpdateHud();
+            SubmitSrpDraw();
         }
 
         void UpdateHud()
@@ -679,7 +715,25 @@ namespace VoxelPlanetStage17.Stage19
             if (lastHierarchyBytes > peakHierarchyBytes) peakHierarchyBytes = lastHierarchyBytes;
 
             var meshWatch = System.Diagnostics.Stopwatch.StartNew();
-            yield return mesh.Build(tree);
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                yield return mesh.Build(tree);
+                if (mesh.Error != null && mesh.Error.StartsWith("Invalid max surface LOD"))
+                {
+                    // Stage 18 initializes its private maxLevel scratch buffer only for approach B.
+                    // On DX12 a newly allocated buffer is not zeroed. Stage 19 clears it through
+                    // reflection and retries, without editing the accepted Stage 18 source file.
+                    var mlField = typeof(Stage18Generator).GetField("maxLevel", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    var mlBuffer = mlField != null ? mlField.GetValue(mesh) as ComputeBuffer : null;
+                    if (mlBuffer != null)
+                    {
+                        mlBuffer.SetData(new uint[] { 0u });
+                        Mark("cleared uninitialized Stage18 maxLevel scratch buffer for API compatibility, attempt=" + (attempt + 1));
+                        continue;
+                    }
+                }
+                break;
+            }
             lastMeshDispatchMs = mesh.DispatchMs;
             lastMeshAllocationMs = mesh.AllocationMs;
             double meshWall = meshWatch.Elapsed.TotalMilliseconds;
@@ -906,6 +960,7 @@ namespace VoxelPlanetStage17.Stage19
             UpdateHud();
             eyeCamera.targetTexture = captureTarget;
             eyeCamera.aspect = 16f / 9f;
+            SubmitSrpDraw();
             eyeCamera.Render();
             var old = RenderTexture.active; RenderTexture.active = captureTarget;
             var tex = new Texture2D(captureTarget.width, captureTarget.height, TextureFormat.RGBA32, false);
@@ -1206,22 +1261,22 @@ namespace VoxelPlanetStage17.Stage19
                 // F. Wireframe toggle.
                 yield return StartCoroutine(SettleAt(initialSpawnPos));
                 yield return StartCoroutine(WaitRebuildDone(20f));
-                bool defaultWire = wireframeOn && Mathf.Abs(material.GetFloat("_Wire") - 1f) < 1e-4f;
+                bool defaultWire = wireframeOn && Mathf.Abs(material.GetFloat("_Wire") - 1f) < 1e-4f && wireMaterial != null && Mathf.Abs(wireMaterial.GetFloat("_Wire") - 1f) < 1e-4f;
                 int tvBefore = terrainVersion, crBefore = colliderRebuilds, hrBefore = hierarchyUpdates;
                 string geomBeforeWire = lastGeometryHash, hierBeforeWire = lastHierarchyHash;
                 int bufVertId = mesh.Vertices.GetHashCode(); int bufIdxId = mesh.Indices.GetHashCode();
                 ToggleWireframe(); yield return null;
-                bool shadedState = !wireframeOn && Mathf.Abs(material.GetFloat("_Wire") - 0f) < 1e-4f;
+                bool shadedState = !wireframeOn && Mathf.Abs(material.GetFloat("_Wire") - 0f) < 1e-4f && Mathf.Abs(wireMaterial.GetFloat("_Wire") - 0f) < 1e-4f;
                 bool unchanged1 = terrainVersion == tvBefore && colliderRebuilds == crBefore && hierarchyUpdates == hrBefore && lastGeometryHash == geomBeforeWire && lastHierarchyHash == hierBeforeWire &&
                     mesh.Vertices.GetHashCode() == bufVertId && mesh.Indices.GetHashCode() == bufIdxId;
                 CaptureShot("shaded-firstperson", "First-person shaded terrain without wireframe and HUD", true);
                 ToggleWireframe(); yield return null;
-                bool wireAgain = wireframeOn && Mathf.Abs(material.GetFloat("_Wire") - 1f) < 1e-4f;
+                bool wireAgain = wireframeOn && Mathf.Abs(material.GetFloat("_Wire") - 1f) < 1e-4f && Mathf.Abs(wireMaterial.GetFloat("_Wire") - 1f) < 1e-4f;
                 bool unchanged2 = terrainVersion == tvBefore && colliderRebuilds == crBefore && lastGeometryHash == geomBeforeWire;
                 RecordTest("F1", "F3 toggles actual triangle wireframe without rebuilding terrain", defaultWire && shadedState && wireAgain && unchanged1 && unchanged2,
                     "defaultWire=" + defaultWire + " shaded=" + shadedState + " wireAgain=" + wireAgain + " terrainDelta=" + (terrainVersion - tvBefore) + " sameBuffers=" + unchanged1);
-                RecordTest("F2", "mixed L13/L14 actual triangle wireframe present", l14TransitionPresent && l13L14MixedTriangles > 0 && material.shader.name == "Stage17/SphereDrawE3" && material.passCount == 2,
-                    "mixed13-14Triangles=" + l13L14MixedTriangles + " shader=" + material.shader.name + " passes=" + material.passCount + " activeLevels=" + activeLevels);
+                RecordTest("F2", "mixed L13/L14 actual triangle wireframe present", l14TransitionPresent && l13L14MixedTriangles > 0 && material.shader.name == "Stage17/SphereDrawE3" && material.passCount == 2 && wireMaterial.shader.name == "Stage19/TriangleWire",
+                    "mixed13-14Triangles=" + l13L14MixedTriangles + " solidShader=" + material.shader.name + " passes=" + material.passCount + " wireShader=" + wireMaterial.shader.name + " activeLevels=" + activeLevels);
                 summary.wireDefaultOn = defaultWire; summary.wireToggleWorks = defaultWire && shadedState && wireAgain && unchanged1; summary.l14TransitionVisible = l14TransitionPresent && l13L14MixedTriangles > 0;
                 SetWireframe(true);
 
@@ -1304,6 +1359,7 @@ namespace VoxelPlanetStage17.Stage19
         void OnDestroy()
         {
             if (eyeCamera != null && draw != null) eyeCamera.RemoveCommandBuffer(CameraEvent.AfterForwardOpaque, draw);
+            if (material != null) material.SetBuffer("_Vertices", (ComputeBuffer)null);
             draw?.Dispose();
             if (mesh != null) mesh.Dispose();
             if (tree != null) tree.Dispose();

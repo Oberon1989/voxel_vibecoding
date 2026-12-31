@@ -4,7 +4,7 @@ Status: implemented and validated on branch `feature/stage19-planetary-gameplay`
 
 ## Play
 
-1. Open the project in Unity `6000.6.0f1`. Normal play works with the editor's current graphics device (the Stage 19 controller, render path and collider do not require D3D11). Automated batch validation still runs with `-force-d3d11`.
+1. Open the project in Unity `6000.6.0f1`. Play works with the built-in renderer and with URP, and with D3D11 or D3D12 (no D3D11 requirement for normal play).
 2. Open `Assets/VoxelPlanetStage17/PhaseE3/Stage19/Scenes/Stage19PlanetaryGameplay.unity`.
 3. Press Play. Wait for `COLLISION READY` and the player to land (about 25 s on the first run, because the Stage 18 compute shader pipeline warms up; later runs are faster).
 4. Click the Game view if the cursor is not locked.
@@ -25,7 +25,9 @@ Controls:
 - Hierarchy update path per reference position: `tree.Begin(reference, radialSettings)` → `tree.Tick()` until `Published` → `mesh.Build(tree)` → read back `WorkVertices`, `WorkKeys`, `WorkIndices` → `mesh.Publish()`.
 - LOD reference source: **`playerPosition`** (player feet world position) passed to `tree.Begin`. There is one hierarchy and one LOD path. Camera position and camera rotation are never passed to the tree or generator.
 - Cubic LOD zones come from the accepted `Stage18CubeLodPolicy.Default()`: zone target 32 cells, L14 cubic zone half extent 8 m (32 × 0.25 m cells) around the reference position, 5-cell hysteresis. Active levels observed: L7–L14 including L14 everywhere tested.
-- Rendering output: `mesh.Vertices`, `mesh.Indices`, `mesh.Args` are bound to `Resources/Stage17SphereDrawE3.shader` (`Stage17/SphereDrawE3`) and drawn with two `DrawProceduralIndirect` calls in a `CommandBuffer` (`AfterForwardOpaque`) on the first-person camera. Pass 0 is shaded, pass 1 draws the barycentric wireframe using `_Wire`. The same GPU buffers and indices are used for both modes; F3 only sets `_Wire` to 1 or 0.
+- Rendering output: shaded terrain uses the accepted `Resources/Stage17SphereDrawE3.shader` (`Stage17/SphereDrawE3`, pass 0) bound to `mesh.Vertices`/`mesh.Indices`. Wireframe uses the rendering-only `Resources/Stage19/Stage19TriangleWire.shader` (`Stage19/TriangleWire`) with the exact same `_Vertices`/`_Indices` GPU buffers and the same barycentric edge formula as Stage 17 pass 1. Both are submitted with `Graphics.RenderPrimitives` (works in built-in and URP; `Camera.AddCommandBuffer` is not used). F3 only sets `_Wire` to 1 or 0; no terrain rebuild, no second mesh, no second density field.
+- Stage 19 `Stage19/TriangleWire` is a single-pass rendering-only copy of the existing wire overlay because URP draws only the first pass of a multi-pass `RenderPrimitives` material. The accepted Stage 17 shader file is unchanged.
+- DX12 compatibility: Stage 18 initializes its private `maxLevel` scratch buffer only for approach B. On DX12 a newly allocated buffer can contain garbage (`Invalid max surface LOD ...`). Stage 19 catches that specific mesh error, clears the private buffer through reflection, and retries the same unmodified Stage 18 `Build` call. No Stage 18 file is changed.
 - Existing Stage 18 code has no movement, camera, collision, or gameplay wireframe toggle. Stage 19 adds these without editing Stage 18.
 - Reused validation/diagnostics data: emitted vertex count, triangle count, active level counts, leaf counts, node count, GPU mesh geometry SHA-256 over vertices+indices, surface-hierarchy SHA-256 over vertex cell keys/levels+geometry, per-run capacity/timing metrics.
 
@@ -59,7 +61,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'Assets/VoxelPlanetStage
 
 This copies `Assets/VoxelPlanetStage17` to a fresh temp project, uses a separate `Library`, runs `Stage19Runner.Run` in batchmode with `STAGE19_RUN=<run-id>`, opens the actual Stage 19 scene, and writes evidence to `Logs/TerrainDelivery/MultiRegion/ComponentDCProtoNext/Stage19/Evidence/<run-id>`.
 
-Final run `s19-h`: **21/21 checks passed, exit code 0, 0 errors, 0 capacity rejections**. Tests: A1–A3 scene/init/camera/L14/A3 mixed levels; B1–B2 gravity and orientation at south pole, two equator positions, north/opposite side, pitch clamp; C1–C5 walk tangent/curvature, sprint speed ratio, all four directions, jump, mouse look does not move player; D1–D5 camera full yaw and horizon/surface pitch does not rebuild, player movement changes reference, multiple cubic zones, return determinism, detached evidence camera does not affect LOD; E1–E4 grounded actual contact, collider scope/validity, zero standing rebuilds, walking during collider updates without falling; F1–F2 wireframe default/toggle/no rebuild/same buffers/mixed L13–L14; D5 runs after screenshot capture.
+Final runs: built-in D3D11 `s19-l` and URP + D3D12 `s19-urp-d3d12-d`: **21/21 checks passed, exit code 0, 0 errors, 0 capacity rejections** in both. URP run used `Tools~/RunStage19Urp.ps1 -Run s19-urp-d3d12-d -D3D12`, which copies the project URP assets and packages into a temp project and forces D3D12. Both rendering paths were inspected in screenshots (HUD and wireframe visible in both). Tests: A1–A3 scene/init/camera/L14/A3 mixed levels; B1–B2 gravity and orientation at south pole, two equator positions, north/opposite side, pitch clamp; C1–C5 walk tangent/curvature, sprint speed ratio, all four directions, jump, mouse look does not move player; D1–D5 camera full yaw and horizon/surface pitch does not rebuild, player movement changes reference, multiple cubic zones, return determinism, detached evidence camera does not affect LOD; E1–E4 grounded actual contact, collider scope/validity, zero standing rebuilds, walking during collider updates without falling; F1–F2 wireframe default/toggle/no rebuild/same buffers/mixed L13–L14; D5 runs after screenshot capture.
 
 Key measured values (`s19-h`):
 
@@ -108,6 +110,7 @@ Note: shot 03 shaded mode is an almost flat magenta horizon because the accepted
 ## Known limitations / unsupported
 
 - No L15, no terrain editing, mining, building, inventory, crafting, weapons, enemies, survival, multiplayer, planet streaming, or second LOD manager (all out of scope).
+- URP and built-in paths use the same `Graphics.RenderPrimitives` submission; URP needs the separate single-pass wire material because it does not draw the second pass of the old material. The screenshots of the URP/DX12 run were inspected and match the built-in look.
 - The accepted Stage 18 hierarchy is dynamic and retains extra non-surface leaf records after long multi-zone trips (see D4 note). Emitted surface hierarchy, geometry, and collision are deterministic on return; raw leaf pool count is not equal to a fresh process at the same position.
 - First run startup is slow because Stage 18 mesh compute shader compilation happens on first use.
 - Collider covers only L14 triangles within ±8.5 m of the reference; movement is clamped to ±6 m so no collision is needed outside L14.
