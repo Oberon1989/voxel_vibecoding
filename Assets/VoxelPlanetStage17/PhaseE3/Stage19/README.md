@@ -4,7 +4,7 @@ Status: implemented and validated on branch `feature/stage19-planetary-gameplay`
 
 ## Play
 
-1. Open the project in Unity `6000.6.0f1` (D3D11).
+1. Open the project in Unity `6000.6.0f1`. Normal play works with the editor's current graphics device (the Stage 19 controller, render path and collider do not require D3D11). Automated batch validation still runs with `-force-d3d11`.
 2. Open `Assets/VoxelPlanetStage17/PhaseE3/Stage19/Scenes/Stage19PlanetaryGameplay.unity`.
 3. Press Play. Wait for `COLLISION READY` and the player to land (about 25 s on the first run, because the Stage 18 compute shader pipeline warms up; later runs are faster).
 4. Click the Game view if the cursor is not locked.

@@ -197,7 +197,8 @@ namespace VoxelPlanetStage17.Stage19
                     output = Path.Combine(EvidenceRoot, run);
                     Directory.CreateDirectory(output);
                 }
-                if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11) throw new Exception("Direct3D11 required");
+                if (automated && SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11) throw new Exception("Direct3D11 required for automated batch validation");
+                Mark("graphicsDevice=" + SystemInfo.graphicsDeviceType + " gpu=" + SystemInfo.graphicsDeviceName);
                 Stage18CubeLodPolicy.VerifyLevelRepresentation();
                 policy = Stage18CubeLodPolicy.Default();
                 radialSettings = new Stage18PlayerLodPolicy(new float[] { 6400, 3200, 1600, 800, 400, 200, 100, 50, 25 }, 5);
