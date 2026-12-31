@@ -18,11 +18,12 @@ namespace VoxelPlanetStage17.Stage19
     public sealed class Stage19Gameplay : MonoBehaviour
     {
         public const string EvidenceRoot = "C:/unitydev/voxel/Logs/TerrainDelivery/MultiRegion/ComponentDCProtoNext/Stage19/Evidence";
-        const int SurfaceCapacity = 1048576, IndexCapacity = 16777216;
+        const int SurfaceCapacity = 4194304, IndexCapacity = 67108864;
         const float PlanetRadius = 500f;
-        const float L14ZoneHalfExtent = 8f;
-        const float GameplayHalfExtent = 6f; // inside the +/-8 m L14 cube, 2 m nominal margin
-        const float RebuildDistance = 3f;
+        float L14ZoneHalfExtent = 8f;
+        float GameplayHalfExtent = 6f; // inside the L14 cube, with a 2 m nominal margin
+        float RebuildDistance = 3f;
+        float RegionHalfExtentMeters = 8f;
         const float SpawnAltitude = 2f;
         const int TerrainLayer = 8;
 
@@ -67,6 +68,7 @@ namespace VoxelPlanetStage17.Stage19
         bool collisionReady;
         bool movementEnabled;
         bool rebuilding;
+        int regionGeneration;
         bool wireframeOn = true;
         bool automated;
         bool ready, done, failed, cameraAttached = true;
@@ -236,7 +238,36 @@ namespace VoxelPlanetStage17.Stage19
                 try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency; } catch { }
                 Mark("graphicsDevice=" + SystemInfo.graphicsDeviceType + " gpu=" + SystemInfo.graphicsDeviceName);
                 Stage18CubeLodPolicy.VerifyLevelRepresentation();
-                policy = Stage18CubeLodPolicy.Default();
+                string regionEnv = Environment.GetEnvironmentVariable("STAGE19_REGION_HALF");
+                if (string.IsNullOrEmpty(regionEnv)) regionEnv = Environment.GetEnvironmentVariable("STAGE19_REGION");
+                float requestedHalf = 8f;
+                if (!string.IsNullOrEmpty(regionEnv))
+                {
+                    string r = regionEnv.Trim().ToLowerInvariant();
+                    if (r == "current") requestedHalf = 8f;
+                    else if (r == "medium" || r == "50") requestedHalf = 25f;
+                    else if (r == "large" || r == "100") requestedHalf = 50f;
+                    else if (!float.TryParse(regionEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out requestedHalf)) requestedHalf = 8f;
+                }
+                if (requestedHalf < 8f) requestedHalf = 8f;
+                RegionHalfExtentMeters = requestedHalf;
+                L14ZoneHalfExtent = requestedHalf;
+                float margin = 2f;
+                string marginEnv = Environment.GetEnvironmentVariable("STAGE19_REGION_MARGIN");
+                if (!string.IsNullOrEmpty(marginEnv) && float.TryParse(marginEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out float m)) margin = m;
+                GameplayHalfExtent = requestedHalf - margin;
+                if (GameplayHalfExtent < 1f) GameplayHalfExtent = 1f;
+                RebuildDistance = GameplayHalfExtent * 0.5f;
+                int l14Lattice = Mathf.RoundToInt(requestedHalf * 4f);
+                int[] extents = new int[15];
+                for (int l = 6; l <= 14; l++)
+                {
+                    int e = l14Lattice * (1 << (14 - l));
+                    if (e > 32768) e = 32768;
+                    extents[l] = e;
+                }
+                policy = Stage18CubeLodPolicy.FromLatticeExtents(extents, 1);
+                Mark("regionHalf=" + F(requestedHalf) + " gameplayHalf=" + F(GameplayHalfExtent) + " rebuildDistance=" + F(RebuildDistance));
                 radialSettings = new Stage18PlayerLodPolicy(new float[] { 6400, 3200, 1600, 800, 400, 200, 100, 50, 25 }, 5);
                 tree = new Stage18DynamicCapacity(Load("Stage18/StageC4DynamicHierarchy"), Load("Stage18/StageC4DynamicNeighbors"),
                     Load("Stage18/StageC4DynamicLeaves"), Load("Stage18/StageC4DynamicStats"), Load("Stage18/StageC4DynamicValidation"),
@@ -387,7 +418,8 @@ namespace VoxelPlanetStage17.Stage19
         IEnumerator InitializeRoutine()
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            yield return StartCoroutine(RebuildTerrainRoutine(hierarchyReference));
+            regionGeneration++;
+            yield return StartCoroutine(RebuildTerrainRoutine(hierarchyReference, regionGeneration));
             if (failed) yield break;
             movementEnabled = true;
             collisionReady = true;
@@ -565,8 +597,39 @@ namespace VoxelPlanetStage17.Stage19
                 // Never allow progression below the terrain surface.
                 Vector3 fixUp = LocalUp; playerPosition = fixUp * (PlanetRadius + 0.25f); velocity = Vector3.zero;
             }
-            if (!rebuilding && movementEnabled && Vector3.Distance(playerPosition, hierarchyReference) > RebuildDistance)
-                StartCoroutine(RebuildTerrainRoutine(playerPosition));
+            if (!rebuilding && movementEnabled)
+            {
+                Vector3 offset = playerPosition - hierarchyReference;
+                Vector3 vel = velocity;
+                float maxRemaining = float.MaxValue;
+                bool movingOutward = false;
+                for (int a = 0; a < 3; a++)
+                {
+                    if (Mathf.Abs(vel[a]) > 1e-3f && Mathf.Sign(vel[a]) == Mathf.Sign(offset[a]))
+                    {
+                        movingOutward = true;
+                        float remaining = GameplayHalfExtent - Mathf.Abs(offset[a]);
+                        if (remaining < maxRemaining) maxRemaining = remaining;
+                    }
+                }
+                bool trigger = false;
+                if (!movingOutward)
+                {
+                    trigger = MaxAbsOffset(offset) > RebuildDistance;
+                }
+                else
+                {
+                    if (maxRemaining == float.MaxValue) maxRemaining = GameplayHalfExtent - MaxAbsOffset(offset);
+                    trigger = maxRemaining <= RebuildDistance;
+                }
+                // Fallback: if the player is already outside the guaranteed movement cube.
+                if (MaxAbsOffset(offset) > GameplayHalfExtent) trigger = true;
+                if (trigger)
+                {
+                    regionGeneration++;
+                    StartCoroutine(RebuildTerrainRoutine(playerPosition, regionGeneration));
+                }
+            }
         }
 
         void Update()
@@ -733,8 +796,11 @@ namespace VoxelPlanetStage17.Stage19
             activeColliderCount = n;
         }
 
-        IEnumerator RebuildTerrainRoutine(Vector3 reference)
+        IEnumerator RebuildTerrainRoutine(Vector3 reference, int requestedGeneration = -1)
         {
+            if (requestedGeneration < 0) requestedGeneration = ++regionGeneration;
+            int myGeneration = requestedGeneration;
+            if (myGeneration > regionGeneration) regionGeneration = myGeneration;
             if (rebuilding) yield break;
             rebuilding = true;
             perfInRebuild = true;
@@ -951,6 +1017,11 @@ namespace VoxelPlanetStage17.Stage19
                 }
             }
 
+            // Reject stale preparation results.
+            if (myGeneration != regionGeneration)
+            {
+                rebuilding = false; FinalizeRebuildPerf(false, "Stale generation"); yield break;
+            }
             // Publish the GPU mesh used by rendering.
             mesh.Publish();
             lastGeometryHash = geomHash; lastHierarchyHash = hierHash;
@@ -1082,7 +1153,8 @@ namespace VoxelPlanetStage17.Stage19
         {
             yield return StartCoroutine(WaitRebuildDone(20f));
             SpawnPlayerAt(spawnPos, false);
-            yield return StartCoroutine(RebuildTerrainRoutine(spawnPos));
+            regionGeneration++;
+            yield return StartCoroutine(RebuildTerrainRoutine(spawnPos, regionGeneration));
             if (failed) yield break;
             movementEnabled = true;
             float guard = 0f;
@@ -1348,7 +1420,8 @@ namespace VoxelPlanetStage17.Stage19
                 string returnedSurfaceHierarchy = lastSurfaceHierarchyHash;
                 string returnedGeometry = lastGeometryHash;
                 int returnedLeafTotal = lastLeafTotal, returnedPubNodes = lastPubNodes;
-                yield return StartCoroutine(RebuildTerrainRoutine(initialSpawnPos));
+                regionGeneration++;
+                yield return StartCoroutine(RebuildTerrainRoutine(initialSpawnPos, regionGeneration));
                 bool stableAfterReturn = lastHierarchyHash == returnedHierarchy && lastGeometryHash == returnedGeometry;
                 int diffLeaves = -1; int minLen = Mathf.Min(initialLeafTotal, returnedLeafTotal);
                 var a0 = (uint[])initialLeafSnapshot.Clone(); var a1 = lastLeafSnapshot != null ? (uint[])lastLeafSnapshot.Clone() : new uint[0];
