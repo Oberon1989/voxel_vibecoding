@@ -237,6 +237,7 @@ namespace VoxelPlanetStage17.Stage18
                     if(maxLod<5 || maxLod>14){Error="Invalid max surface LOD "+maxLod;yield break;}
                     if(maxLod>10 && !approachE)maxLod=10;
                     shader.SetInt("_MaxLod",maxLod);
+                    yield return null;
                     refEligible=approachE && localRefinement && densityComponents!=null && densityComponents.Length>0;
                     int extractMax=refEligible?Math.Min(14,maxLod+Math.Max(1,localRefinePasses)):maxLod;
                     if(approachD || approachE){shader.SetInt("_ExpansionMode",1);shader.SetInt("_MinExtractLod",5);shader.SetInt("_MaxExtractLod",extractMax);}
@@ -250,6 +251,7 @@ namespace VoxelPlanetStage17.Stage18
                         Linear(exm,surfaceCapacity);shader.Dispatch(exs,1,1,1);Linear(exsc,surfaceCapacity);shader.Dispatch(excommit,1,1,1);
                         var swap=cellKeys;cellKeys=cellKeys2;cellKeys2=swap;
                     }
+                    yield return null;
                     B(mu,"_CellKeys",cellKeys);B(mu,"_HashSlots",hashSlots);B(mu,"_Marks",marks);
                     B(mu,"_Groups",groups);B(mu,"_State",state);
                     B(exsc,"_CellKeys",cellKeys);B(exsc,"_CellKeysOut",cellKeys2);
@@ -303,11 +305,13 @@ namespace VoxelPlanetStage17.Stage18
                             RefineRestoreCount++;
                         }
                     }
+                    yield return null;
                     B(cc,"_CellKeys",cellKeys);B(vertices,"_CellKeys",cellKeys);B(count,"_CellKeys",cellKeys);B(emit,"_CellKeys",cellKeys);
                     Linear(cc,surfaceCapacity);shader.Dispatch(scl,1,1,1);Linear(ss,surfaceCapacity);
                     Linear(vertices,surfaceCapacity);
                     if(qefDiagnostics)Linear(diagnose,surfaceCapacity);
                     if(approachE){
+                        yield return null;
                         int prep=K("PrepareMeta"),bm=K("BuildMetaCount"),so=K("ScanOctants"),ao=K("AssignOctants"),
                             mt=K("MarkTrans"),str=K("ScanTrans"),at=K("AssignTrans"),ct=K("ClearTrans"),collect=K("CollectTransitions"),
                             cseam=K("CountSeam"),sseam=K("ScanSeam"),eseam=K("EmitSeam"),
@@ -344,6 +348,7 @@ namespace VoxelPlanetStage17.Stage18
                         B(ecaps,"_TransCountsRO",transCounts);B(ecaps,"_CapWorkRO",capWork);B(ecaps,"_VerticesRO",work.Vertices);
                         Linear(ecaps,TransCapacity);
                         B(finE,"_State",state);B(finE,"_Args",work.Args);shader.Dispatch(finE,1,1,1);
+                        yield return null;
                     } else {
                         Linear(count,surfaceCapacity);shader.Dispatch(st,1,1,1);
                         Linear(emit,surfaceCapacity);shader.Dispatch(finish,1,1,1);

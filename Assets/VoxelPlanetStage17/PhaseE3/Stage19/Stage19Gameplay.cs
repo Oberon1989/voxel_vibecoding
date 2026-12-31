@@ -99,6 +99,13 @@ namespace VoxelPlanetStage17.Stage19
         readonly List<TestResult> testResults = new List<TestResult>();
         readonly List<ScreenshotRecord> screenshots = new List<ScreenshotRecord>();
         readonly List<double> frameTimesMs = new List<double>();
+        int[] rebuildRemap = Array.Empty<int>();
+        string rebuildSubPhase = "idle";
+        int lastGcCountForHitch = 0;
+        Vector4[] rebuildVerts = Array.Empty<Vector4>();
+        Stage18Validator.Box[] rebuildKeys = Array.Empty<Stage18Validator.Box>();
+        uint[] rebuildIndices = Array.Empty<uint>();
+        uint[] rebuildLeaves = Array.Empty<uint>();
         readonly List<double> rebuildFrameTimesMs = new List<double>();
         readonly List<double> steadyFrameTimesMs = new List<double>();
         readonly List<RebuildPerfRecord> rebuildPerf = new List<RebuildPerfRecord>();
@@ -666,9 +673,12 @@ namespace VoxelPlanetStage17.Stage19
         {
             double dtMs = Time.unscaledDeltaTime * 1000.0;
             if (dtMs > 0 && dtMs < 10000) { frameTimesMs.Add(dtMs); if (perfInRebuild) rebuildFrameTimesMs.Add(dtMs); else steadyFrameTimesMs.Add(dtMs); }
+            int gcNow = GC.CollectionCount(0);
+            int gcDelta = gcNow - lastGcCountForHitch;
+            lastGcCountForHitch = gcNow;
             if (dtMs > 100.0)
             {
-                hitchRecords.Add(DateTime.UtcNow.ToString("O") + " dtMs=" + dtMs.ToString("F1", CultureInfo.InvariantCulture) + " phase=" + rebuildPhase + " rebuilding=" + rebuilding + " terrainVersion=" + terrainVersion + " gc0=" + GC.CollectionCount(0));
+                hitchRecords.Add(DateTime.UtcNow.ToString("O") + " dtMs=" + dtMs.ToString("F1", CultureInfo.InvariantCulture) + " phase=" + rebuildPhase + " sub=" + rebuildSubPhase + " rebuilding=" + rebuilding + " terrainVersion=" + terrainVersion + " gc0=" + gcNow + " gcDelta=" + gcDelta);
             }
             if (eyeCamera != null) UpdateCameraTransform();
             UpdateHud();
@@ -683,16 +693,17 @@ namespace VoxelPlanetStage17.Stage19
             float margin = DistanceToL14Boundary;
             bool inside = InsideGuaranteedL14Zones;
             int colliders = terrainCollider != null ? 1 : 0;
-            string text =
-                "STAGE 19  ALT " + F(alt) + "m  POS " + F(playerPosition.x) + "," + F(playerPosition.y) + "," + F(playerPosition.z) + "\n" +
-                "LOD L" + PlayerLod + "  IN L14 ZONE " + (inside ? "YES" : "NO") + "  BOUNDARY MARGIN " + F(margin) + "m\n" +
-                "COLLISION " + (collisionReady ? "READY" : "LOADING") + "  COLLIDERS " + colliders + "  WIRE " + (wireframeOn ? "ON" : "OFF") + "\n" +
-                "HIER REF " + F(hierarchyReference.x) + "," + F(hierarchyReference.y) + "," + F(hierarchyReference.z) + "\n" +
-                "CAM!=REF " + (CameraDiffersFromHierarchyReference != 0) + "  CAMERA-LOD INDEPENDENT";
+            var sb = new System.Text.StringBuilder(256);
+            sb.Append("STAGE 19  ALT ").Append(F(alt)).Append("m  POS ").Append(F(playerPosition.x)).Append(',').Append(F(playerPosition.y)).Append(',').Append(F(playerPosition.z)).Append('\n');
+            sb.Append("LOD L").Append(PlayerLod).Append("  IN L14 ZONE ").Append(inside ? "YES" : "NO").Append("  BOUNDARY MARGIN ").Append(F(margin)).Append("m\n");
+            sb.Append("COLLISION ").Append(collisionReady ? "READY" : "LOADING").Append("  COLLIDERS ").Append(colliders).Append("  WIRE ").Append(wireframeOn ? "ON" : "OFF").Append('\n');
+            sb.Append("HIER REF ").Append(F(hierarchyReference.x)).Append(',').Append(F(hierarchyReference.y)).Append(',').Append(F(hierarchyReference.z)).Append('\n');
+            sb.Append("CAM!=REF ").Append(CameraDiffersFromHierarchyReference != 0).Append("  CAMERA-LOD INDEPENDENT");
+            string text = sb.ToString();
             if (hudText.text != text) hudText.text = text;
         }
 
-        string ComputeHash(Vector4[] verts, uint[] indices)
+        string ComputeHash(Vector4[] verts, int vertCount, uint[] indices, int indexCount)
         {
             using (var sha = SHA256.Create())
             {
@@ -700,7 +711,7 @@ namespace VoxelPlanetStage17.Stage19
                 int pos = 0;
                 Action flush = () => { if (pos > 0) { sha.TransformBlock(buf, 0, pos, buf, 0); pos = 0; } };
                 byte[] tmp = new byte[4];
-                for (int i = 0; i < verts.Length; i++)
+                for (int i = 0; i < vertCount; i++)
                 {
                     if (pos + 16 > buf.Length) flush();
                     Vector4 v = verts[i];
@@ -709,7 +720,7 @@ namespace VoxelPlanetStage17.Stage19
                     int bz = BitConverter.SingleToInt32Bits(v.z); buf[pos] = (byte)(bz & 0xFF); buf[pos + 1] = (byte)((bz >> 8) & 0xFF); buf[pos + 2] = (byte)((bz >> 16) & 0xFF); buf[pos + 3] = (byte)((bz >> 24) & 0xFF); pos += 4;
                     int bw = BitConverter.SingleToInt32Bits(v.w); buf[pos] = (byte)(bw & 0xFF); buf[pos + 1] = (byte)((bw >> 8) & 0xFF); buf[pos + 2] = (byte)((bw >> 16) & 0xFF); buf[pos + 3] = (byte)((bw >> 24) & 0xFF); pos += 4;
                 }
-                for (int i = 0; i < indices.Length; i++)
+                for (int i = 0; i < indexCount; i++)
                 {
                     if (pos + 4 > buf.Length) flush();
                     uint x = indices[i];
@@ -755,14 +766,14 @@ namespace VoxelPlanetStage17.Stage19
                 return Hex(sha.Hash);
             }
         }
-        string ComputeSurfaceKeyHash(Stage18Validator.Box[] keys, string geomHash)
+        string ComputeSurfaceKeyHash(Stage18Validator.Box[] keys, int keyCount, string geomHash)
         {
             using (var sha = SHA256.Create())
             {
                 byte[] buf = new byte[65536];
                 int pos = 0;
                 Action flush = () => { if (pos > 0) { sha.TransformBlock(buf, 0, pos, buf, 0); pos = 0; } };
-                for (int i = 0; i < keys.Length; i++)
+                for (int i = 0; i < keyCount; i++)
                 {
                     if (pos + 16 > buf.Length) flush();
                     Stage18Validator.Box k = keys[i];
@@ -805,6 +816,7 @@ namespace VoxelPlanetStage17.Stage19
             rebuilding = true;
             perfInRebuild = true;
             rebuildPhase = "hierarchy-submit";
+            rebuildSubPhase = "hierarchy-submit";
             gcBeforeRebuild = GC.CollectionCount(0);
             rebuildFrameTimesMs.Clear();
             activePerf = new RebuildPerfRecord { id = rebuildPerf.Count + 1, utc = DateTime.UtcNow.ToString("O"), reference = reference, playerPosition = playerPosition };
@@ -832,6 +844,7 @@ namespace VoxelPlanetStage17.Stage19
                 Fail("Hierarchy submit rejected at " + reference + ": " + tree.Metrics.Error); yield break;
             }
             rebuildPhase = "hierarchy-running";
+            rebuildSubPhase = "hierarchy-running";
             double maxTreeTickMs = 0; int growthTicks = 0;
             while (tree.State == Stage18DynamicCapacity.UpdateState.Running)
             {
@@ -867,6 +880,7 @@ namespace VoxelPlanetStage17.Stage19
             if (lastHierarchyBytes > peakHierarchyBytes) peakHierarchyBytes = lastHierarchyBytes;
 
             rebuildPhase = "mesh-build";
+            rebuildSubPhase = "mesh-build";
             var meshWatch = System.Diagnostics.Stopwatch.StartNew();
             for (int attempt = 0; attempt < 3; attempt++)
             {
@@ -912,22 +926,36 @@ namespace VoxelPlanetStage17.Stage19
             if (lastMeshBytes > peakMeshBytes) peakMeshBytes = lastMeshBytes;
 
             rebuildPhase = "readback";
+            rebuildSubPhase = "readback-verts";
             int V = checked((int)mesh.SurfaceCount), T = checked((int)mesh.TriangleCount);
+            rebuildSubPhase = "readback-verts";
             var vr = AsyncGPUReadback.Request(mesh.WorkVertices, checked(V * 16), 0);
             while (!vr.done) yield return null;
             if (vr.hasError) { rebuilding = false; FinalizeRebuildPerf(false, "Vertex readback failed"); Fail("Vertex readback failed"); yield break; }
-            var rawVerts = vr.GetData<Vector4>().ToArray(); yield return null;
+            if (rebuildVerts.Length < V) rebuildVerts = new Vector4[V];
+            var srcV = vr.GetData<Vector4>();
+            for (int i = 0; i < V; i++) rebuildVerts[i] = srcV[i];
+            var rawVerts = rebuildVerts;
 
+            rebuildSubPhase = "readback-keys";
             var kr = AsyncGPUReadback.Request(mesh.WorkKeys, checked(V * 16), 0);
             while (!kr.done) yield return null;
             if (kr.hasError) { rebuilding = false; FinalizeRebuildPerf(false, "Key readback failed"); Fail("Key readback failed"); yield break; }
-            var keys = kr.GetData<Stage18Validator.Box>().ToArray(); yield return null;
+            if (rebuildKeys.Length < V) rebuildKeys = new Stage18Validator.Box[V];
+            var srcK = kr.GetData<Stage18Validator.Box>();
+            for (int i = 0; i < V; i++) rebuildKeys[i] = srcK[i];
+            var keys = rebuildKeys;
 
+            rebuildSubPhase = "readback-indices";
             var ir = AsyncGPUReadback.Request(mesh.WorkIndices, checked(T * 12), 0);
             while (!ir.done) yield return null;
             if (ir.hasError) { rebuilding = false; FinalizeRebuildPerf(false, "Index readback failed"); Fail("Index readback failed"); yield break; }
-            var rawIndices = ir.GetData<uint>().ToArray(); yield return null;
+            if (rebuildIndices.Length < T * 3) rebuildIndices = new uint[T * 3];
+            var srcI = ir.GetData<uint>();
+            for (int i = 0; i < T * 3; i++) rebuildIndices[i] = srcI[i];
+            var rawIndices = rebuildIndices;
 
+            rebuildSubPhase = "readback-stats";
             uint[] leaves = null; uint pubNodes = 0;
             var sr = AsyncGPUReadback.Request(tree.PublishedStats);
             while (!sr.done) yield return null;
@@ -940,17 +968,21 @@ namespace VoxelPlanetStage17.Stage19
             }
             if (leaves == null) { rebuilding = false; FinalizeRebuildPerf(false, "Missing Stage18 stats layout"); Fail("Missing Stage18 stats layout"); yield break; }
             activeLevels = ActiveLevelsString(leaves);
-            string geomHash = ComputeHash(rawVerts, rawIndices);
+            rebuildSubPhase = "hash-geom";
+            string geomHash = ComputeHash(rawVerts, V, rawIndices, T * 3);
+            yield return null;
             string hierHash = "";
             int leafTotal = 0; for (int i = 0; i < leaves.Length; i++) leafTotal = checked(leafTotal + (int)leaves[i]);
             if (leafTotal > 0 && tree.PublishedLeaves != null)
             {
+            rebuildSubPhase = "readback-leaves";
                 var lr = AsyncGPUReadback.Request(tree.PublishedLeaves, checked(leafTotal * 4), 0);
                 while (!lr.done) yield return null;
                 if (!lr.hasError)
                 {
                     var ld = lr.GetData<uint>().ToArray();
                     lastPubNodes = (int)pubNodes; lastLeafTotal = ld.Length; lastLeafSnapshot = (uint[])ld.Clone();
+            rebuildSubPhase = "hash-hier";
                     lastHierarchyRawHash = ComputeHierarchyHash(pubNodes, ld);
                     // Canonical deterministic hierarchy hash: GPU leaf-slot allocation order is ignored.
                     var sorted = (uint[])ld.Clone(); Array.Sort(sorted);
@@ -960,7 +992,8 @@ namespace VoxelPlanetStage17.Stage19
             if (hierHash.Length == 0) hierHash = ComputeHierarchyHash(pubNodes, new uint[0]);
 
             // Count actual mixed L13/L14 triangles in the emitted Stage18 index buffer.
-            lastSurfaceHierarchyHash = ComputeSurfaceKeyHash(keys, geomHash);
+            rebuildSubPhase = "mixed";
+            lastSurfaceHierarchyHash = ComputeSurfaceKeyHash(keys, V, geomHash);
             int mixed = 0;
             for (int t = 0; t < T; t++)
             {
@@ -972,11 +1005,15 @@ namespace VoxelPlanetStage17.Stage19
             }
             l13L14MixedTriangles = mixed;
             l14TransitionPresent = mixed > 0;
+            yield return null;
 
             rebuildPhase = "collision";
+            rebuildSubPhase = "collision";
             // Collision mesh: only actual Stage18 emitted L14 triangles inside the local L14 cube plus 0.5 m shape margin.
             var cw = System.Diagnostics.Stopwatch.StartNew();
-            var remap = new int[V]; for (int i = 0; i < V; i++) remap[i] = -1;
+            if (rebuildRemap.Length < V) rebuildRemap = new int[V];
+            Array.Fill(rebuildRemap, -1, 0, V);
+            var remap = rebuildRemap;
             var cVerts = new List<Vector3>(8192);
             var cIdx = new List<int>(32768);
             lastCollisionAllLevel14 = true; int maskLevels = 0; int worldL14 = 0;
@@ -990,6 +1027,7 @@ namespace VoxelPlanetStage17.Stage19
                 remap[i] = cVerts.Count; cVerts.Add(p);
             }
             l14TrianglesWorld = worldL14;
+            yield return null;
             bool usedNonL14 = false;
             for (int t = 0; t < T; t++)
             {
@@ -1003,6 +1041,7 @@ namespace VoxelPlanetStage17.Stage19
             }
             lastCollisionLevelsMask = maskLevels;
             if (usedNonL14) lastCollisionAllLevel14 = false;
+            yield return null;
             var collisionVerts = cVerts; var collisionIdx = cIdx;
             string subsetHash = ComputeCollisionHash(collisionVerts, collisionIdx);
             bool validMesh = collisionVerts.Count >= 3 && collisionIdx.Count >= 3 && (collisionIdx.Count % 3) == 0;
@@ -1085,6 +1124,7 @@ namespace VoxelPlanetStage17.Stage19
         {
             perfInRebuild = false;
             rebuildPhase = "idle";
+            rebuildSubPhase = "idle";
             if (activePerf == null) return;
             activePerf.success = success;
             activePerf.error = err;
