@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.IO;
 using UnityEngine;
 using UnityEngine.Rendering;
 using VoxelPlanetStage17.PhaseC;
@@ -89,7 +90,7 @@ namespace VoxelPlanetStage17.PhaseE3
                 shader.SetFloat("_NoisePhase"+i,phase);
                 shader.SetVector("_NoiseK"+i,new Vector4(k.x,k.y,k.z,0f));
             }
-            shader.SetInt("_RefineMode",(approachE && localRefinement && n>0)?1:0);
+            shader.SetInt("_RefineMode",(approachE && n>0)?1:0);
         }
         public int QefSubdivision => qefSubdivision;
         public bool ApproachB => approachB;
@@ -237,7 +238,7 @@ namespace VoxelPlanetStage17.PhaseE3
                     if(maxLod<5 || maxLod>13){Error="Invalid max surface LOD "+maxLod;yield break;}
                     if(maxLod>10 && !approachE)maxLod=10;
                     shader.SetInt("_MaxLod",maxLod);
-                    refEligible=approachE && localRefinement && densityComponents!=null && densityComponents.Length>0;
+                    refEligible=approachE && densityComponents!=null && densityComponents.Length>0;
                     int extractMax=refEligible?Math.Min(13,maxLod+Math.Max(1,localRefinePasses)):maxLod;
                     if(approachD || approachE){shader.SetInt("_ExpansionMode",1);shader.SetInt("_MinExtractLod",5);shader.SetInt("_MaxExtractLod",extractMax);}
                     else {shader.SetInt("_ExpansionMode",0);shader.SetInt("_MinExtractLod",maxLod);shader.SetInt("_MaxExtractLod",maxLod);}
@@ -439,6 +440,49 @@ namespace VoxelPlanetStage17.PhaseE3
         public uint CellKeyCount { get; private set; }
         public ComputeBuffer WorkBaseVertices => baseVertices;
         public ComputeBuffer WorkQefDiag => qefDiag;
+        // Diagnostic-only dump of the completed work state for independent CPU
+        // offline analysis. It does not feed any data back into production.
+        public IEnumerator DumpWorkState(string path)
+        {
+            if(busy || Error!=null || state==null || work==null || keys==null || cellKeys==null || meta==null || surface==null) yield break;
+            var sr=AsyncGPUReadback.Request(state);while(!sr.done)yield return null;
+            if(sr.hasError)yield break;
+            uint[] st=sr.GetData<uint>().ToArray();yield return null;
+            int cellCount=checked((int)st[3]),surfaceC=checked((int)st[4]),vertCount=checked((int)st[0]),idxCount=checked((int)(3u*st[1]));
+            using(var fs=new FileStream(path,FileMode.Create,FileAccess.Write))
+            using(var bw=new BinaryWriter(fs))
+            {
+                foreach(uint v in st)bw.Write(v);
+                bw.Write(cellCount);bw.Write(surfaceC);bw.Write(vertCount);bw.Write(idxCount);
+                var cr=AsyncGPUReadback.Request(cellKeys,checked(cellCount*16),0);while(!cr.done)yield return null;
+                if(cr.hasError){bw.Write(-1);yield break;}
+                var ck=cr.GetData<uint>().ToArray();bw.Write(ck.Length);foreach(uint v in ck)bw.Write(v);yield return null;
+                var sr2=AsyncGPUReadback.Request(surface,checked(surfaceC*4),0);while(!sr2.done)yield return null;
+                if(sr2.hasError){bw.Write(-1);yield break;}
+                var su=sr2.GetData<uint>().ToArray();bw.Write(su.Length);foreach(uint v in su)bw.Write(v);yield return null;
+                var mr=AsyncGPUReadback.Request(meta,checked(surfaceC*16),0);while(!mr.done)yield return null;
+                if(mr.hasError){bw.Write(-1);yield break;}
+                var me=mr.GetData<uint>().ToArray();bw.Write(me.Length);foreach(uint v in me)bw.Write(v);yield return null;
+                var vr=AsyncGPUReadback.Request(cellVert,checked(cellCount*4),0);while(!vr.done)yield return null;
+                if(vr.hasError){bw.Write(-1);yield break;}
+                var cv=vr.GetData<uint>().ToArray();bw.Write(cv.Length);foreach(uint v in cv)bw.Write(v);yield return null;
+                var or=AsyncGPUReadback.Request(vertexOwner,checked(vertCount*4),0);while(!or.done)yield return null;
+                if(or.hasError){bw.Write(-1);yield break;}
+                var vo=or.GetData<uint>().ToArray();bw.Write(vo.Length);foreach(uint v in vo)bw.Write(v);yield return null;
+                var wr=AsyncGPUReadback.Request(work.Vertices,checked(vertCount*16),0);while(!wr.done)yield return null;
+                if(wr.hasError){bw.Write(-1);yield break;}
+                var vv=wr.GetData<Vector4>().ToArray();bw.Write(vv.Length);foreach(var v in vv){bw.Write(v.x);bw.Write(v.y);bw.Write(v.z);bw.Write(v.w);}yield return null;
+                var kr=AsyncGPUReadback.Request(keys,checked(vertCount*16),0);while(!kr.done)yield return null;
+                if(kr.hasError){bw.Write(-1);yield break;}
+                var kk=kr.GetData<Stage17E3Validator.Box>().ToArray();bw.Write(kk.Length);foreach(var k in kk){bw.Write(k.x);bw.Write(k.y);bw.Write(k.z);bw.Write(k.level);}yield return null;
+                var ir=AsyncGPUReadback.Request(work.Indices,checked(idxCount*4),0);while(!ir.done)yield return null;
+                if(ir.hasError){bw.Write(-1);yield break;}
+                var ix=ir.GetData<uint>().ToArray();bw.Write(ix.Length);foreach(uint v in ix)bw.Write(v);yield return null;
+                var hr=AsyncGPUReadback.Request(hashSlots);while(!hr.done)yield return null;
+                if(hr.hasError){bw.Write(-1);yield break;}
+                var hs=hr.GetData<uint>().ToArray();bw.Write(hs.Length);foreach(uint v in hs)bw.Write(v);
+            }
+        }
         public void Publish()
         {
             if(busy || Error!=null || SurfaceCount==0 || TriangleCount==0)

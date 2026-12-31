@@ -257,7 +257,7 @@ namespace VoxelPlanetStage17.PhaseE3
                     defaultCubePolicy=CubeLodPolicy.FromLatticeExtents(table,cubeHysteresis);
                     cubeDiag=new Stage17CubeLodGpuDiagnostics(Load("ApproachE/Stage17CubeLodDiagnostics"));
                 }
-                int refinePassEnv=3;int.TryParse(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_REFINE_PASSES")??"3",out refinePassEnv);
+                string passDefault=runMode=="route"?"5":"3";int refinePassEnv=runMode=="route"?5:3;int.TryParse(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_REFINE_PASSES")??passDefault,out refinePassEnv);
                 string refineEnv=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_REFINE");
                 bool refineEnabled=refineEnv=="1" || (refineEnv!="0" && runMode!="route");
                 mesh.SetLocalRefinement(refineEnabled,refinePassEnv);
@@ -833,15 +833,32 @@ namespace VoxelPlanetStage17.PhaseE3
             route.Add(arc15);
             route.Add(new Point("D-surface",SurfaceArc(30,15),p,60,true));
             route.Add(new Point("D-surface",SurfaceArc(45,15),p,60,true));
-            route.Add(new Point("D-surface",SurfaceArc(60,15),p,60,true));
+            var arc60=new Point("D-surface",SurfaceArc(60,15),p,60,true);
+            route.Add(arc60);
             // F: keep moving along the surface across multiple L5 root boundaries.
-            route.Add(new Point("F-roots",SurfaceArc(75,15),p,120,true));
-            route.Add(new Point("F-roots",SurfaceArc(90,15),p,120,true));
-            route.Add(new Point("F-roots",SurfaceArc(105,15),p,120,true));
-            route.Add(new Point("F-roots",SurfaceArc(120,15),p,120,true));
+            var root75=new Point("F-roots",SurfaceArc(75,15),p,120,true);
+            var root90=new Point("F-roots",SurfaceArc(90,15),p,120,true);
+            var root105=new Point("F-roots",SurfaceArc(105,15),p,120,true);
+            var root120=new Point("F-roots",SurfaceArc(120,15),p,120,true);
+            route.Add(root75);route.Add(root90);route.Add(root105);route.Add(root120);
             // G: slow radial retreat allowing coarsening.
             Vector3 dir120=new Vector3(Mathf.Sin(120f*Mathf.Deg2Rad),0,-Mathf.Cos(120f*Mathf.Deg2Rad));
-            route.Add(new Point("G-retreat",dir120*900f,p,300));
+            var retreat900=new Point("G-retreat",dir120*900f,p,300);
+            route.Add(retreat900);
+            if(Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_TRANSITION_SHOTS")=="1"){
+                int n=14;
+                foreach(var pair in new[]{Tuple.Create(arc60,60f),Tuple.Create(root75,75f),Tuple.Create(root90,90f),Tuple.Create(root105,105f),Tuple.Create(root120,120f),Tuple.Create(retreat900,120f)}){
+                    var pt=pair.Item1;float a=pair.Item2*Mathf.Deg2Rad;
+                    Vector3 pos=pt.position;Vector3 outward=pos.normalized;
+                    Vector3 tangent=new Vector3(Mathf.Cos(a),0,Mathf.Sin(a));
+                    Vector3 forward=(Mathf.Cos(35f*Mathf.Deg2Rad)*tangent+Mathf.Sin(35f*Mathf.Deg2Rad)*(-outward)).normalized;
+                    string tag=pt.test+"-"+Mathf.RoundToInt(pair.Item2)+"deg";
+                    bool highAltitude=pt==retreat900;
+                    Vector3 look=highAltitude?Vector3.zero:pos+forward*100f;bool tangentUp=!highAltitude;
+                    AddShot(pt,n++,tag+"-shaded","Transition position "+tag,"Shaded geometry at transition route position "+tag+".",look,45f,false,tangentUp,"shaded");
+                    AddShot(pt,n++,tag+"-wire","Transition position "+tag,"Actual emitted triangle wireframe at transition route position "+tag+".",look,45f,false,tangentUp,"shaded+wire");
+                }
+            }
             route.Add(new Point("G-retreat",dir120*1500f,p,300));
             route.Add(new Point("G-retreat",dir120*2200f,p,300));
             // Return over the outside of the planet at high altitude (no chord through the sphere).
@@ -1105,6 +1122,12 @@ namespace VoxelPlanetStage17.PhaseE3
             Mark("stats-read");
             if(point.test=="H-stationary-refined" && point.shots.Count>0) yield return HashPublishedLeaves(rec);
             if(!validation.passed){
+                string dumpTrans=Environment.GetEnvironmentVariable("STAGE17_PHASE_E3_DUMP_TRANS");
+                if(!string.IsNullOrEmpty(dumpTrans) && mesh.ApproachE && (dumpTrans=="1" || dumpTrans=="all" || dumpTrans==step.ToString())){
+                    string dumpPath=Path.Combine(output,$"work-state-{step:D3}.bin");
+                    yield return mesh.DumpWorkState(dumpPath);
+                    Mark("work-state-dumped step="+step+" path="+dumpPath);
+                }
                 yield return DumpQefDiagnostics(mesh.SurfaceCount,step);
                 if(continueOnFailure){
                     diagnosticRejections++;

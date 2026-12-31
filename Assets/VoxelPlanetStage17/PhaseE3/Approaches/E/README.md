@@ -207,3 +207,91 @@ Route-04 has sample-for-sample identical geometry hashes to route-02, so the ins
 - Final route run: `Logs/TerrainDelivery/MultiRegion/ComponentDCProtoNext/Stage17/PhaseE3_Evidence/e3-E-route-04`
 - Final uniform run: `Logs/TerrainDelivery/MultiRegion/ComponentDCProtoNext/Stage17/PhaseE3_Evidence/e3-E-uniform-02`
 - Determinism runs: `e3-E-hist-22..25`, `e3-E-route-02..04`, `e3-E-uniform-01..02` under `Logs/TerrainDelivery/MultiRegion/ComponentDCProtoNext/Stage17/PhaseE3_Evidence/`
+## 14. Final coarse/fine transition topology resolution (route-03/route-05)
+
+Status: **ACCEPTED against the documented L5-L13 suites**; L14/L15 remain unsupported. Base accepted commit: `c44df4b` on `feature/stage17-local-mixed-lod`.
+
+### 14.1 Root causes
+
+1. **Coincident/folded seam polygon near a coarse/fine transition.** At route-03 step 32, a shared four-vertex seam chain `G-C-B-A` produced duplicate/inward/non-manifold seam triangles. Coarse face representatives selected high-z octants on a low-z primal edge, so polygon2 had no all-outward triangulation and folded against the seam.
+2. **Ambiguous checkerboard primal face plus folded multi-octant seam polygons.** With refinement off, route-03 failures combined primal faces whose four boundary edges all cross (checkerboard ambiguity) with folded multi-octant transition seam polygons around complex coarse cells.
+
+### 14.2 Shared cause
+
+Both defects occur when a coarse transition cell is too complex for the single-level octant/seam transition complex: folded or coincident seam polygons and ambiguous primal faces cannot be consistently oriented by the existing triangulation alone. The fix therefore increases local resolution of the coarse host cell, not the seam triangulator heuristics.
+
+### 14.3 Evidence
+
+- Python replay of the step-32 work state reproduced the GPU seam count exactly (`81175`) and the cap count exactly (`1885`), confirming the folded seam mechanism rather than a validator artifact.
+- Previous cubic route-03 baseline: 55/59 refine-on (failures at steps 32-35) and 53/59 refine-off. Previous route-05 was 59/59.
+- Work-state dumps (`STAGE17_PHASE_E3_DUMP_TRANS`) and independent cell/seam analysis are preserved under the PhaseE3 evidence directory.
+
+### 14.4 Correction
+
+- Use the existing GPU `CellComplexRefine` complexity detector and the existing GPU refinement/coarsening + 2:1 balance pipeline as a topology-driven local subdivision pass for Approach E noisy fields.
+- Bounded default: **5 passes in route mode** (3 passes for density/uniform/historical/cube modes to preserve accepted density behavior); activate topology polishing for Approach E noise even when `STAGE17_PHASE_E3_REFINE=0`.
+- The compute shader `Stage17SphereMeshE3E.compute` is unchanged from `c44df4b`; all geometry/topology/QEF/polygon/index/LOD work remains GPU-native. No Marching Cubes, CPU production mesh, smoothing, arbitrary vertex movement, triangle deletion, validator weakening, global smooth fallback, or capacity increase was added.
+- Diagnostics added: work-state dump in the failure branch (`STAGE17_PHASE_E3_DUMP_TRANS`) and env-gated transition screenshots (`STAGE17_PHASE_E3_TRANSITION_SHOTS=1`); neither changes default production geometry.
+
+### 14.5 Topological validity
+
+Final route-03 and route-05 runs: **59/59 each, refine OFF and ON**, independent validator `Stage17E3Validator` unchanged; boundary edges 0, non-manifold edges 0, winding conflicts 0, flipped triangles 0, degenerate 0, duplicate 0, invalid indices 0, components 1, Euler 2 on every sample; `NearestActive` fallback total 0.
+
+### 14.6 Files changed
+
+- `Assets/VoxelPlanetStage17/PhaseE3/Stage17E3Generator.cs`: topology refinement policy for Approach E noise (`_RefineMode` / `refEligible`), bounded pass handling, diagnostic work-state dump.
+- `Assets/VoxelPlanetStage17/PhaseE3/Stage17PhaseE3Demo.cs`: route default refine passes 5 (others 3), diagnostic dump hook, env-gated transition shot capture.
+- `Assets/VoxelPlanetStage17/PhaseE3/Approaches/E/DensityExperiment/cube-lod-summary.json` and this section: final evidence/report.
+- Shader and validator are unchanged from `c44df4b`.
+
+### 14.7 Regression
+
+- Historical cubic: **11/11 passed**, all 11 hashes/counts exactly equal to `cube-historical-cubic-10`.
+- Uniform: L5-L10 **VALIDATED**; L11-L13 remain explicitly capacity-rejected (`Capacity 153391616 exceeds 67108863 at stride 32`), not silently truncated.
+- Density: **65 classified cases**; all 64 previously recorded cases have identical geometry hashes and classification; the additional `sweep-L10-r1p5-a0p5` is recorded as `REJECTED` (previously GPU-rejected without a result row). Counts: RESOLVED 24, MARGINALLY_RESOLVED 7, UNDERSAMPLED 3, REJECTED 31.
+- Movement: **71/71 passed**, 0 errors, all 71 geometry and hierarchy hashes equal to `cube-move-03`, cubic policy.
+
+### 14.8 Route comparisons
+
+- Route-03 cubic refine OFF (`inv-r03-off-final1`) and refine ON (`inv-r03-on-final2` and final-code repeat `inv-r03-det-final1/2`): **59/59 each**, all geometry, vertex/triangle counts and hierarchy hashes identical between modes. Geometry hash at step 31 `fbf053ee1f05…`, step 32 `1e2f7bfff2d0…`, step 33 `8400027c586f…`, step 34 `8eecfe09cf6c…`, step 35 `e1ba1cb43bd9…`.
+- Route-05 field: cubic refine OFF (`inv-r05-off-final1`) **59/59**, ON (`inv-r05-on-final1`) **59/59**, identical geometry, max 43,952 vertices / 83,982 triangles.
+- Note: because topology polish is intentionally active in both refine modes, OFF/ON equality is expected and is not an independent test of the refinement toggle.
+
+### 14.9 Movement
+
+Cubic movement suite `inv-move-final1`: 71/71 mesh validations passed, 0 errors; exact equality with accepted `cube-move-03`; max 40,766 vertices / 78,188 triangles; memory/capacity within budget.
+
+### 14.10 Density
+
+`inv-dens-final2` exit 0, all 65 cases classified; existing 64 geometry hashes unchanged from `cube-density-sweep-01`, classification counts preserved, one formerly unrecorded GPU-rejected case now has explicit `REJECTED` result. High-frequency L10 cases remain rejected as before; no density acceptance was weakened.
+
+### 14.11 Determinism
+
+Fresh processes on final code: `inv-r03-visual1` (PID 23904), `inv-r03-visual2` (PID 25096), `inv-r03-det-final1` (PID 27000), `inv-r03-det-final2` (PID 23508); plus earlier `inv-r03-on-final2` (PID reported in evidence) — all 59 geometry hashes, vertex/triangle counts and hierarchy hashes per step identical; standard runs (`on-final2`, `det-final1`, `det-final2`) also identical in all non-timing diagnostic counters. (Extra screenshot captures can add a small diagnostic refine-counter delta at step 32; geometry/hierarchy hashes remain identical.)
+
+### 14.12 Capacity and memory
+
+- Route-03 max: 45,045 vertices / 85,652 triangles; surface capacity 1,048,576 (**1,003,531 vertex headroom**), index capacity 16,777,216 (**16,520,260 index headroom**); mesh peak 365,716,624 B, hierarchy peak 138,510,976 B, total peak 504,227,600 B vs budget 5,368,709,120 B (headroom ~4.86 GB); 0 refine-capacity rejections, 0 restores, max 41 balance splits.
+- Route-05 max: 43,952 vertices / 83,982 triangles; same capacities; 0 refine-capacity rejections; budget respected.
+- Historical cubic max: 11,284 vertices / 21,600 triangles; movement max 40,766 / 78,188; all within capacity/budget.
+- GPU timestamps are unavailable; no GPU speedup is claimed.
+
+### 14.13 Visual validation
+
+Captured `inv-r03-visual2` shots 14-25 (shaded and actual emitted triangle wireframe `shaded+wire`) at former failures and neighbors: step 31 D-surface 60°, steps 32-35 F-roots 75°/90°/105°/120°, step 36 G-retreat 120°; plus standard shots 03 close-up and 07 mixed-LOD boundary. Inspected downscaled copies of all 14 images: closed continuous surface, visible mixed-LOD facets, no cracks, holes or open boundaries in shaded or wireframe views. Step 33 shows a localized sharp star-like facet cluster on the noisy density boundary; it is finite, closed and passes all independent validation counters (boundary 0, non-manifold 0, flips 0, Euler 2). Step 36 full-planet neighbor view is closed. This is a visual inspection of rendered output, not a new numeric proof.
+
+### 14.14 Limitations
+
+- Topology polish runs for Approach E noise even when `STAGE17_PHASE_E3_REFINE=0`; route OFF/ON outputs are identical by design. Route mode defaults to 5 passes; other modes default to 3 passes to preserve density/uniform behavior.
+- A complex cell already at L13 cannot be subdivided further; L14/L15 remain outside the current dyadic lattice and unsupported.
+- Step-33 sharp facet cluster is noise-field geometry, not smoothed; smoothing is forbidden.
+- Density L10 high-frequency cases still reject where field resolution/accuracy criteria fail, as before.
+- GPU timestamps unavailable; validator is not a universal proof; hysteresis forward/reverse inside exit band can differ; cubic is selectable via `STAGE17_PHASE_E3_SPATIAL_POLICY=cubic`, radial remains historical control.
+
+### 14.15 Decision
+
+- LOD-management architecture (cubic-zone GPU-native octree LOD): **ACCEPTED**.
+- Coarse/fine transition topology on documented route-03/route-05/historical/uniform/density/movement/visual/determinism/capacity suites: **ACCEPTED** (L5-L13).
+- Overall against documented acceptance criteria with the listed limitations: **ACCEPTED**; L14/L15 remain unsupported and are explicitly not claimed.
+
+Evidence runs under `Logs/TerrainDelivery/MultiRegion/ComponentDCProtoNext/Stage17/PhaseE3_Evidence/`: `inv-r03-off-final1`, `inv-r03-on-final2`, `inv-r03-det-final1`, `inv-r03-det-final2`, `inv-r03-visual1`, `inv-r03-visual2`, `inv-r05-off-final1`, `inv-r05-on-final1`, `inv-hist-cubic-final`, `inv-unif-final2`, `inv-dens-final2`, `inv-move-final1`.
